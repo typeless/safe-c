@@ -1545,16 +1545,19 @@ public:
     // literal ('{ .run = fake }'), with no member expression (Fable review
     // 2026-12-01, t3c). Fields the list leaves out are zeroed, as by '= {}'.
     if (const RecordDecl *RD = L->getType()->getAsRecordDecl();
-        RD && isPrivateRecord(RD))
+        RD && isPrivateRecord(RD)) {
+      unsigned Next = 0;
       for (const FieldDecl *F : RD->fields()) {
-        const Expr *I = F->getFieldIndex() < L->getNumInits()
-                            ? L->getInit(F->getFieldIndex())
-                            : nullptr;
+        if (F->isUnnamedBitField())
+          continue;
+        const Expr *I = Next < L->getNumInits() ? L->getInit(Next) : nullptr;
+        ++Next;
         if (I && !isa<ImplicitValueInitExpr>(I)) {
           S.SafeCDiag(I->getBeginLoc(), "private-field") << F << RD;
           break;
         }
       }
+    }
     for (const Expr *I : L->inits()) {
       if (!I)
         continue;
