@@ -43,10 +43,13 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   facts; a call kills facts on globals and on counts reachable through
   pointers.
 - Loops: facts at the head are those stable across the back edge. A bound
-  that weakens rises to the next bound a branch condition of the function
-  states for the same two values (read through integral casts), or to one
-  more than it; with none, it is dropped. `while (i < num - 1)` keeps
-  `i <= num - 1` at the head whatever bound held at entry.
+  that weakens rises to the next bound that a relational comparison (`<`,
+  `<=`, `>`, `>=`) in any branch condition of the function states for the
+  same two values (read through integral casts), or to one more than it;
+  with none, it is dropped. `while (i < num - 1)` keeps `i <= num - 1` at
+  the head whatever bound held at entry; `while (i != num - 1)` gives no
+  bound. A comparison elsewhere in the function can add a candidate; the
+  fixed point checks every candidate, so this changes only what is proved.
 - A bound is proved from a stored fact, from the two variables' own bounds,
   or through one other variable (`i - num <= -1` and `num <= INT_MAX` give
   `i <= INT_MAX - 1`); there is no longer path search.
