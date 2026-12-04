@@ -4992,6 +4992,24 @@ def BuiltinSafeCTake : Builtin {
   let Prototype = "void*(...)";
 }
 
+def BuiltinSafeCTerminated : Builtin {
+  let Spellings = ["__builtin_safec_terminated"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
+def BuiltinSafeCWrites : Builtin {
+  let Spellings = ["__builtin_safec_writes"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
+def BuiltinSafeCWritesZero : Builtin {
+  let Spellings = ["__builtin_safec_writes_zero"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
 def BuiltinFunctionStart : Builtin {
   let Spellings = ["__builtin_function_start"];
   let Attributes = [NoThrow, Const, CustomTypeChecking, Constexpr];

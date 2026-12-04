@@ -353,3 +353,114 @@ void tv_free(struct tv *v) {
   v->len = 0;
   free(_Take(v->p));
 }
+
+// A zero stored in a byte buffer ends every scan that starts before it.
+int scan_after_fill(const char *__counted_by(n) src, size_t n) {
+  char buf[16];
+  size_t i = 0;
+  for (; i < 15 && i < n; i++)
+    buf[i] = src[i];
+  if (i >= 16)
+    return 0;
+  buf[i] = 0;
+  char *p = buf;
+  while (*p && *p != ' ')
+    p++;
+  return *p;
+}
+
+// A zero stored before the known one keeps the farther one.
+int split_at(const char *__counted_by(n) src, size_t n) {
+  char buf[16];
+  size_t i = 0;
+  for (; i < 15 && i < n; i++)
+    buf[i] = src[i];
+  if (i >= 16)
+    return 0;
+  buf[i] = 0;
+  char *end = buf;
+  while (*end && *end != '=')
+    end++;
+  if (*end != '=')
+    return 0;
+  *end = 0;
+  char *value = end + 1;
+  while (*value)
+    value++;
+  return *value;
+}
+
+// _Terminated: the callee scans from a terminated argument and returns a
+// pointer into it; a callee that stores only zeros keeps every terminator.
+static char *__bidi_indexable skip_to(char *__bidi_indexable s, char c)
+    _Pre(_Terminated(s)) _Post(_Terminated(return)) {
+  char *__bidi_indexable p = s;
+  while (*p && *p != c)
+    p++;
+  return p;
+}
+static size_t copy_name(char *__counted_by(size) dest _Noescape,
+                        const char *__null_terminated src _Noescape, size_t size)
+    _Pre(size >= 1) _Post(_Terminated(dest)) {
+  size_t i;
+  for (i = 0; i < size - 1 && *src; i++)
+    dest[i] = *src++;
+  dest[i] = '\0';
+  return i;
+}
+int take_string(const char *s _Noescape);
+int key_value(const char *__counted_by(n) in, size_t n) {
+  char line[64];
+  char key[16] = "";
+  size_t i = 0;
+  for (; i < 63 && i < n; i++)
+    line[i] = in[i];
+  if (i >= 64)
+    return 0;
+  line[i] = 0;
+  char *eq = skip_to(line, '=');
+  if (*eq != '=')
+    return take_string(key);
+  *eq = '\0';
+  char *value = skip_to(eq + 1, ' ');
+  int got = take_string(value);
+  copy_name(key, "k", sizeof key);
+  return got + take_string(key);
+}
+
+// A guarded post gives the fact where the result is not zero; strlen's
+// result is at or before the terminator.
+int read_into(char *__counted_by(n) s, int n)
+    _Post(return == 0 || _Terminated(s));
+int read_checked(void) {
+  char a[8];
+  if (read_into(a, 8))
+    return take_string(a);
+  return 0;
+}
+int last_byte(void) {
+  char a[8] = "x";
+  size_t len = strlen(a);
+  return a[len];
+}
+
+// A scan by index stays within a terminated buffer.
+size_t length_of(const char *__bidi_indexable src) _Pre(_Terminated(src)) {
+  size_t i;
+  for (i = 0; src[i]; i++)
+    ;
+  return i;
+}
+
+// A callee's post gives a terminator to a counted parameter passed on.
+static int clear_first(char *__counted_by(n) d, size_t n) _Pre(n >= 1)
+    _Post(_Terminated(d)) {
+  d[0] = 0;
+  return 1;
+}
+size_t cleared_length(char *__counted_by(n) s, size_t n) {
+  if (n < 1)
+    return 0;
+  clear_first(s, n);
+  return strlen(s);
+}

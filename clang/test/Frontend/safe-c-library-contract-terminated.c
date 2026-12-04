@@ -1,0 +1,83 @@
+// A types file gives a library function a guarded post: where its result is
+// not null, the buffer it filled is terminated. The declaration repeats the
+// header's type, so it adds only the contract; one that changes a bound is
+// still an error.
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/a.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/late.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -include io_types.h -fsyntax-only -Xclang -verify %t/included.c
+
+//--- sys/io.h
+typedef struct FILE FILE;
+char *__null_terminated fgets(char *__restrict __counted_by(n) s, int n,
+                              FILE *f);
+__SIZE_TYPE__ strlen(const char *__null_terminated s);
+
+//--- io_types.h
+#include <io.h>
+#pragma clang safe_c types
+char *__null_terminated fgets(char *__restrict __counted_by(n) s, int n,
+                              FILE *f)
+    _Pre(n >= 1) _Post(return == 0 || _Terminated(s));
+
+//--- a.c
+#include "io_types.h"
+__SIZE_TYPE__ checked(FILE *f) {
+  char line[16];
+  if (fgets(line, sizeof line, f) != 0)
+    return strlen(line);
+  return 0;
+}
+__SIZE_TYPE__ truth(FILE *f) {
+  char line[16];
+  if (fgets(line, sizeof line, f))
+    return strlen(line);
+  return 0;
+}
+__SIZE_TYPE__ counted(FILE *f, char *__counted_by(n) s, int n) {
+  if (n < 1)
+    return 0;
+  if (fgets(s, n, f) != 0)
+    return strlen(s);
+  return 0;
+}
+int forwarded(FILE *f, char *__counted_by(n) s, int n) _Pre(n >= 1)
+    _Post(return == 0 || _Terminated(s)) {
+  return f && fgets(s, n, f) != 0;
+}
+int unchecked_size(FILE *f, char *__counted_by(n) s, int n) {
+  return fgets(s, n, f) != 0; // expected-error {{Safe C cannot prove 'n >= 1' for this call to 'fgets'}} \
+                              // expected-note {{check it before the call, for example: if (n < 1) return -1;}} \
+                              // expected-note@io_types.h:5 {{the precondition is written here}}
+}
+__SIZE_TYPE__ unchecked(FILE *f) {
+  char line[16];
+  fgets(line, sizeof line, f);
+  return strlen(line); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
+}
+
+//--- bounds_types.h
+#include <io.h>
+#pragma clang safe_c types
+char *__null_terminated fgets(char *__restrict __counted_by(n + 1) s, int n, // expected-error {{'fgets' is a library function; include its header, whose declaration says what it accesses}}
+                              FILE *f) _Post(return == 0 || _Terminated(s));
+
+//--- bounds.c
+#include "bounds_types.h"
+
+//--- late.c
+#include <io.h>
+int before(FILE *f, char *__counted_by(n) s, int n) {
+  return fgets(s, n, f) != 0;
+}
+#include "io_types.h" // expected-error@io_types.h:5 {{'fgets' gains a _Pre its first declaration does not have}}
+
+//--- included.c
+// expected-no-diagnostics
+__SIZE_TYPE__ read_line(FILE *f) {
+  char line[16];
+  if (fgets(line, sizeof line, f))
+    return strlen(line);
+  return 0;
+}

@@ -589,6 +589,20 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "two values, each used once, and constants (as in 'off + 4 <= n')"},
     {"contract-type", false,
      "'%0' is not an integer: contracts compare integers"},
+    {"contract-terminated", false,
+     "_Terminated takes a parameter or 'return' that points to bytes"},
+    {"contract-writes", false,
+     "%select{_Writes|_WritesZero}0 takes pointer parameters"},
+    {"contract-writes-body", false,
+     "%0 may store through memory its _Writes does not list"},
+    {"contract-writes-zero", false,
+     "%0 stores a value other than 0 through '%1', which _WritesZero lists"},
+    {"restrict-indirect", false,
+     "%0 has a 'restrict' parameter, which Safe C checks at each call; call "
+     "it directly"},
+    {"restrict-overlap", false,
+     "Safe C cannot prove that '%0' and '%1' point into different objects, "
+     "as 'restrict' on %2 requires"},
     {"contract-field", false,
      "'%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps "
      "when written|it is volatile or atomic, so it can change between "
@@ -1521,8 +1535,11 @@ public:
   }
   bool checkParam(const ParmVarDecl *P) {
     QualType T = P->getType();
-    while (T->isPointerType()) {
-      if (T.isRestrictQualified())
+    const auto *F = dyn_cast<FunctionDecl>(P->getDeclContext());
+    bool ProverChecksTop = F && !F->isExternallyVisible() &&
+                           !S.getLangOpts().SafeCRuntimeBounds;
+    for (bool Top = true; T->isPointerType(); Top = false) {
+      if (T.isRestrictQualified() && !(Top && ProverChecksTop))
         S.SafeCDiag(P->getLocation(), "restrict");
       T = T->getPointeeType();
     }
@@ -1765,6 +1782,12 @@ public:
     if (F && !DirectCallees.contains(E) &&
         F->getFirstDecl()->hasAttr<SafeCPreAttr>())
       S.SafeCDiag(E->getExprLoc(), "contract-pre-pointer") << F;
+    if (F && !DirectCallees.contains(E) &&
+        llvm::any_of(F->getFirstDecl()->parameters(),
+                     [](const ParmVarDecl *P) {
+                       return P->getType().isRestrictQualified();
+                     }))
+      S.SafeCDiag(E->getExprLoc(), "restrict-indirect") << F;
     if (!F || DirectCallees.contains(E) || !F->getIdentifier() ||
         !S.getSourceManager().isInSystemHeader(F->getLocation()))
       return true;
@@ -2890,6 +2913,49 @@ bool clang::checkSafeCTakeBuiltin(Sema &S, CallExpr *TheCall) {
   return false;
 }
 
+bool clang::checkSafeCWritesBuiltin(Sema &S, CallExpr *TheCall) {
+  bool Zero = TheCall->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
+  for (unsigned I = 0; I < TheCall->getNumArgs(); ++I) {
+    ExprResult Arg =
+        S.DefaultFunctionArrayLvalueConversion(TheCall->getArg(I));
+    if (Arg.isInvalid())
+      return true;
+    if (!Arg.get()->getType()->isPointerType()) {
+      S.SafeCDiag(Arg.get()->getExprLoc(), "contract-writes") << int(Zero);
+      return true;
+    }
+    TheCall->setArg(I, Arg.get());
+  }
+  TheCall->setType(S.Context.IntTy);
+  return false;
+}
+
+bool clang::checkSafeCTerminatedBuiltin(Sema &S, CallExpr *TheCall) {
+  if (S.checkArgCount(TheCall, 1))
+    return true;
+  ExprResult Arg = S.DefaultFunctionArrayLvalueConversion(TheCall->getArg(0));
+  if (Arg.isInvalid())
+    return true;
+  QualType T = Arg.get()->getType();
+  const auto *DRE = dyn_cast<DeclRefExpr>(Arg.get()->IgnoreParenImpCasts());
+  const ValueDecl *Named = DRE ? DRE->getDecl() : nullptr;
+  bool IsResult = Named && Named->isImplicit() && Named->getIdentifier() &&
+                  Named->getName() == "__safec_return";
+  if (IsResult) {
+    TheCall->setArg(0, Arg.get());
+    TheCall->setType(S.Context.IntTy);
+    return false;
+  }
+  if (!T->isPointerType() || T->getPointeeType()->isIncompleteType() ||
+      S.Context.getTypeSizeInChars(T->getPointeeType()).getQuantity() != 1) {
+    S.SafeCDiag(Arg.get()->getExprLoc(), "contract-terminated");
+    return true;
+  }
+  TheCall->setArg(0, Arg.get());
+  TheCall->setType(S.Context.IntTy);
+  return false;
+}
+
 /// The kind of type in \p T (at any depth) that Safe C has no rules for, or
 /// null.
 static const char *unknownType(QualType T, unsigned Depth = 0) {
@@ -3097,8 +3163,61 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                  S.getSourceManager().getExpansionLoc(FD->getLocation())) ==
              H.str();
     };
+    const FunctionDecl *Prev = FD->getPreviousDecl();
+    std::function<bool(const Expr *, const Expr *)> SameCount =
+        [&](const Expr *A, const Expr *B) {
+          A = A->IgnoreParenImpCasts();
+          B = B->IgnoreParenImpCasts();
+          if (const auto *DA = dyn_cast<DeclRefExpr>(A)) {
+            const auto *DB = dyn_cast<DeclRefExpr>(B);
+            const auto *PA = dyn_cast<ParmVarDecl>(DA->getDecl());
+            const auto *PB = DB ? dyn_cast<ParmVarDecl>(DB->getDecl()) : nullptr;
+            if (PA && PB)
+              return PA->getFunctionScopeIndex() == PB->getFunctionScopeIndex();
+            return DB && DA->getDecl()->getCanonicalDecl() ==
+                             DB->getDecl()->getCanonicalDecl();
+          }
+          if (const auto *IA = dyn_cast<IntegerLiteral>(A)) {
+            const auto *IB = dyn_cast<IntegerLiteral>(B);
+            return IB && IA->getValue() == IB->getValue();
+          }
+          if (const auto *BA = dyn_cast<BinaryOperator>(A)) {
+            const auto *BB = dyn_cast<BinaryOperator>(B);
+            return BB && BA->getOpcode() == BB->getOpcode() &&
+                   SameCount(BA->getLHS(), BB->getLHS()) &&
+                   SameCount(BA->getRHS(), BB->getRHS());
+          }
+          return false;
+        };
+    auto SameBounds = [&](QualType Mine, QualType Theirs) {
+      const auto *CM = Mine->getAs<CountAttributedType>();
+      const auto *CT = Theirs->getAs<CountAttributedType>();
+      if (!Bounded(Mine) && !Bounded(Theirs))
+        return true;
+      return CM && CT && CM->isCountInBytes() == CT->isCountInBytes() &&
+             CM->isOrNull() == CT->isOrNull() &&
+             SameCount(CM->getCountExpr(), CT->getCountExpr());
+    };
+    bool RestatesHeader =
+        Prev && S.getSourceManager().isInSystemHeader(Prev->getLocation()) &&
+        S.getPreprocessor().isSafeCTypesFile(FD->getLocation()) &&
+        FD->getNumParams() == Prev->getNumParams() &&
+        llvm::all_of(llvm::seq(FD->getNumParams() + 1), [&](unsigned I) {
+          QualType Mine = I ? FD->getParamDecl(I - 1)->getType()
+                            : FD->getReturnType();
+          QualType Theirs = I ? Prev->getParamDecl(I - 1)->getType()
+                              : Prev->getReturnType();
+          if (Mine->isPointerType() && Theirs->isPointerType())
+            return S.Context.hasSameType(Mine->getPointeeType(),
+                                         Theirs->getPointeeType()) &&
+                   SameBounds(Mine, Theirs) &&
+                   Mine->isValueTerminatedType() ==
+                       Theirs->isValueTerminatedType();
+          return S.Context.hasSameType(Mine, Theirs);
+        });
     if (!FD->isThisDeclarationADefinition() && FD->getBuiltinID() &&
-        (Marked || Memory.contains(FD->getName())) && !IsSafeCHeader())
+        (Marked || Memory.contains(FD->getName())) && !IsSafeCHeader() &&
+        !RestatesHeader)
       S.SafeCDiag(FD->getLocation(), "redeclared") << FD;
   }
   if (D->isImplicit() ||

@@ -33,6 +33,7 @@
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -150,6 +151,38 @@ struct State {
   /// Pointer fields of locals (by path key, with the local) a branch showed
   /// hold a terminator within their bounds ('s.p[s.len - 1] == 0').
   llvm::SmallVector<std::pair<std::string, const VarDecl *>, 1> TermPaths;
+  /// What a local pointer may point into: locals of this function (arrays,
+  /// and restrict parameters), and Outside, memory that is not a local of
+  /// this function. A pointer with no entry may point anywhere.
+  struct ObjSet {
+    llvm::SmallVector<const VarDecl *, 2> Locals;
+    bool Outside = false;
+    bool operator==(const ObjSet &O) const {
+      return Outside == O.Outside && Locals == O.Locals;
+    }
+    bool operator!=(const ObjSet &O) const { return !(*this == O); }
+    void add(const VarDecl *VD) {
+      if (!llvm::is_contained(Locals, VD))
+        Locals.insert(llvm::lower_bound(Locals, VD), VD);
+    }
+    void addAll(const ObjSet &O) {
+      for (const VarDecl *VD : O.Locals)
+        add(VD);
+      Outside |= O.Outside;
+    }
+  };
+  llvm::DenseMap<const VarDecl *, ObjSet> Objs;
+  /// Locals whose address was stored in memory, so Outside may reach them.
+  /// Sorted; null stands for every local.
+  llvm::SmallVector<const VarDecl *, 2> Escaped;
+  void escape(const VarDecl *VD) {
+    if (!llvm::is_contained(Escaped, VD))
+      Escaped.insert(llvm::lower_bound(Escaped, VD), VD);
+  }
+  bool escaped(const VarDecl *VD) const {
+    return llvm::is_contained(Escaped, nullptr) ||
+           llvm::is_contained(Escaped, VD);
+  }
 
   static uint64_t key(VarId X, VarId Y) { return (uint64_t(X) << 32) | Y; }
   static VarId fst(uint64_t K) { return VarId(K >> 32); }
@@ -249,7 +282,7 @@ struct State {
     if (!Live)
       return true;
     return D == O.D && Unit == O.Unit && NonTerm == O.NonTerm &&
-           TermPaths == O.TermPaths;
+           TermPaths == O.TermPaths && Objs == O.Objs && Escaped == O.Escaped;
   }
 };
 
@@ -279,6 +312,18 @@ static void joinInto(State &A, const State &B) {
   }
   for (const VarDecl *VD : DelU)
     A.Unit.erase(VD);
+  llvm::SmallVector<const VarDecl *, 4> DelO;
+  for (auto &[VD, O] : A.Objs) {
+    auto It = B.Objs.find(VD);
+    if (It == B.Objs.end())
+      DelO.push_back(VD);
+    else
+      O.addAll(It->second);
+  }
+  for (const VarDecl *VD : DelO)
+    A.Objs.erase(VD);
+  for (const VarDecl *VD : B.Escaped)
+    A.escape(VD);
   A.keepNonTermOf(B);
 }
 
@@ -357,6 +402,10 @@ class CondReader {
 public:
   const Expr *Bad = nullptr;
   CErr Err = CErr::None;
+  llvm::SmallVector<CLeaf, 1> Terminated, TerminatedIfNonZero;
+  bool Guarded = false;
+  bool HasWrites = false;
+  llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   CondReader(const ASTContext &Ctx, SafeCContractKind K, const Decl *Owner)
       : Ctx(Ctx), K(K), Owner(Owner) {}
 
@@ -365,6 +414,18 @@ public:
     const auto *BO = dyn_cast<BinaryOperator>(E);
     if (BO && BO->getOpcode() == BO_LAnd)
       return read(BO->getLHS(), Out) && read(BO->getRHS(), Out);
+    if (BO && BO->getOpcode() == BO_LOr)
+      return readIfNonZero(BO, Out);
+    if (Guarded && !isTerminatedCall(E))
+      return fail(E, CErr::Form);
+    if (const auto *CE = dyn_cast<CallExpr>(E);
+        CE && (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
+               CE->getBuiltinCallee() ==
+                   Builtin::BI__builtin_safec_writes_zero))
+      return readWrites(CE);
+    if (const auto *CE = dyn_cast<CallExpr>(E);
+        CE && CE->getBuiltinCallee() == Builtin::BI__builtin_safec_terminated)
+      return readTerminated(CE);
     if (!BO || !BO->isComparisonOp())
       return fail(E, CErr::Form);
     // A = LHS - RHS.
@@ -431,8 +492,78 @@ public:
     return Ok;
   }
 
-  /// What E names, if it is a leaf.
+  static bool isTerminatedCall(const Expr *E) {
+    const auto *CE = dyn_cast<CallExpr>(E->IgnoreParenImpCasts());
+    return CE &&
+           CE->getBuiltinCallee() == Builtin::BI__builtin_safec_terminated;
+  }
+  bool readIfNonZero(const BinaryOperator *BO, CCond &Out) {
+    const auto *Eq = dyn_cast<BinaryOperator>(BO->getLHS()->IgnoreParenImpCasts());
+    const auto *FD = dyn_cast<FunctionDecl>(Owner);
+    if (K != SafeCContractKind::Post || Guarded || !FD || !Eq ||
+        Eq->getOpcode() != BO_EQ ||
+        !(FD->getReturnType()->isIntegralOrEnumerationType() ||
+          FD->getReturnType()->isPointerType()))
+      return fail(BO, CErr::Form);
+    auto L = name(Eq->getLHS());
+    std::optional<llvm::APSInt> Z =
+        Eq->getRHS()->IgnoreParenCasts()->getIntegerConstantExpr(Ctx);
+    bool RhsIsZero = Z && Z->isZero();
+    if (!L || L->K != CLeaf::Result || !RhsIsZero)
+      return fail(BO, CErr::Form);
+    Guarded = true;
+    bool Ok = read(BO->getRHS(), Out);
+    Guarded = false;
+    return Ok;
+  }
+  bool readWrites(const CallExpr *CE) {
+    if (K != SafeCContractKind::Post || !isa<FunctionDecl>(Owner))
+      return fail(CE, CErr::Form);
+    bool Zero =
+        CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
+    for (const Expr *Arg : CE->arguments()) {
+      auto L = name(Arg);
+      if (!L)
+        return false;
+      if (L->K != CLeaf::Param)
+        return fail(Arg, CErr::Form);
+      (Zero ? WritesZero : Writes).push_back(L->Idx);
+    }
+    HasWrites = true;
+    return true;
+  }
+  bool readTerminated(const CallExpr *CE) {
+    const auto *FD = dyn_cast<FunctionDecl>(Owner);
+    if (K == SafeCContractKind::Invariant || !FD || CE->getNumArgs() != 1 ||
+        (K == SafeCContractKind::Post && FD->getReturnType()->isVoidType()))
+      return fail(CE, CErr::Form);
+    auto L = name(CE->getArg(0));
+    if (!L)
+      return false;
+    if (L->K != CLeaf::Param && L->K != CLeaf::Result)
+      return fail(CE, CErr::Form);
+    QualType T = L->K == CLeaf::Result
+                     ? FD->getReturnType()
+                     : FD->getParamDecl(L->Idx)->getType();
+    if (!T->isPointerType() || T->getPointeeType()->isIncompleteType() ||
+        Ctx.getTypeSizeInChars(T->getPointeeType()).getQuantity() != 1)
+      return fail(CE, CErr::Form);
+    (Guarded ? TerminatedIfNonZero : Terminated).push_back(*L);
+    return true;
+  }
+
   std::optional<CLeaf> leaf(const Expr *E) {
+    auto L = name(E);
+    if (!L || L->K == CLeaf::Result)
+      return L;
+    const auto *DRE = cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    if (!DRE->getDecl()->getType()->isIntegralOrEnumerationType())
+      return failLeaf(E, CErr::Type);
+    return L;
+  }
+
+  /// What E names, if it is a leaf.
+  std::optional<CLeaf> name(const Expr *E) {
     const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     if (!DRE)
       return std::nullopt;
@@ -465,8 +596,6 @@ public:
     } else {
       return failLeaf(E, CErr::Form);
     }
-    if (!VD->getType()->isIntegralOrEnumerationType())
-      return failLeaf(E, CErr::Type);
     return L;
   }
 
@@ -532,15 +661,46 @@ private:
   }
 };
 
+/// What a _Post says besides comparisons and _Terminated: the atoms that
+/// hold when the result is not 0, and what the function stores through.
+struct CExtra {
+  llvm::SmallVector<CLeaf, 1> IfNonZero;
+  bool HasWrites = false;
+  llvm::SmallVector<unsigned, 2> Writes, WritesZero;
+  bool operator==(const CExtra &O) const {
+    return IfNonZero == O.IfNonZero && HasWrites == O.HasWrites &&
+           Writes == O.Writes && WritesZero == O.WritesZero;
+  }
+};
+
 /// The conditions of the attributes of kind A on D, read; false if one does
 /// not read (it was reported where it was written).
 template <typename A>
 static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
-                          const Decl *D, CCond &Out) {
+                          const Decl *D, CCond &Out,
+                          llvm::SmallVectorImpl<CLeaf> &Terminated,
+                          CExtra *Extra = nullptr) {
   for (const auto *At : D->specific_attrs<A>()) {
     CondReader R(Ctx, K, D);
     if (!R.read(At->getCond(), Out))
       return false;
+    Terminated.append(R.Terminated);
+    if (Extra) {
+      Extra->IfNonZero.append(R.TerminatedIfNonZero);
+      Extra->HasWrites |= R.HasWrites;
+      Extra->Writes.append(R.Writes);
+      Extra->WritesZero.append(R.WritesZero);
+    }
+  }
+  if (Extra) {
+    llvm::sort(Extra->Writes);
+    Extra->Writes.erase(llvm::unique(Extra->Writes), Extra->Writes.end());
+    llvm::sort(Extra->WritesZero);
+    Extra->WritesZero.erase(llvm::unique(Extra->WritesZero),
+                            Extra->WritesZero.end());
+    llvm::erase_if(Extra->WritesZero, [&](unsigned I) {
+      return llvm::is_contained(Extra->Writes, I);
+    });
   }
   return true;
 }
@@ -550,6 +710,10 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
 /// function, what Safe C knows of its result.
 struct FnContracts {
   CCond Pre, Post;
+  llvm::SmallVector<CLeaf, 1> PreTerminated, PostTerminated,
+      PostTerminatedIfNonZero;
+  bool HasWrites = false;
+  llvm::SmallVector<unsigned, 2> Writes, WritesZero;
 };
 
 /// Results of C library functions, as if declared with _Post (static-bounds.md,
@@ -603,15 +767,46 @@ static void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
   }
 }
 
-static FnContracts contractsOf(const ASTContext &Ctx, const FunctionDecl *FD) {
+static bool restatesLibraryHeader(const Preprocessor &PP,
+                                  const FunctionDecl *FD) {
+  const SourceManager &SM = PP.getSourceManager();
+  if (!PP.isSafeCTypesFile(FD->getLocation()))
+    return false;
+  for (const FunctionDecl *P = FD->getPreviousDecl(); P;
+       P = P->getPreviousDecl())
+    if (SM.isInSystemHeader(P->getLocation()))
+      return true;
+  return false;
+}
+
+static FnContracts contractsOf(const ASTContext &Ctx, const Preprocessor &PP,
+                               const FunctionDecl *FD) {
   FnContracts C;
   const FunctionDecl *First = FD->getFirstDecl();
-  if (!readContracts<SafeCPreAttr>(Ctx, SafeCContractKind::Pre, First, C.Pre))
+  if (!First->hasAttr<SafeCPreAttr>() && !First->hasAttr<SafeCPostAttr>())
+    for (const FunctionDecl *R : FD->redecls())
+      if (restatesLibraryHeader(PP, R) &&
+          (R->hasAttr<SafeCPreAttr>() || R->hasAttr<SafeCPostAttr>()))
+        First = R;
+  if (!readContracts<SafeCPreAttr>(Ctx, SafeCContractKind::Pre, First, C.Pre,
+                                   C.PreTerminated)) {
     C.Pre.clear();
-  if (!readContracts<SafeCPostAttr>(Ctx, SafeCContractKind::Post, First,
-                                    C.Post))
+    C.PreTerminated.clear();
+  }
+  CExtra X;
+  if (readContracts<SafeCPostAttr>(Ctx, SafeCContractKind::Post, First,
+                                   C.Post, C.PostTerminated, &X)) {
+    C.PostTerminatedIfNonZero = X.IfNonZero;
+    C.HasWrites = X.HasWrites;
+    C.Writes = X.Writes;
+    C.WritesZero = X.WritesZero;
+  } else {
     C.Post.clear();
-  if (C.Pre.empty() && C.Post.empty())
+    C.PostTerminated.clear();
+  }
+  if (C.Pre.empty() && C.Post.empty() && C.PreTerminated.empty() &&
+      C.PostTerminated.empty() && C.PostTerminatedIfNonZero.empty() &&
+      !C.HasWrites)
     libraryPost(Ctx, FD, C);
   return C;
 }
@@ -622,8 +817,9 @@ static CCond invariantOf(const ASTContext &Ctx, const RecordDecl *RD) {
   RD = RD ? RD->getDefinition() : nullptr;
   if (!RD || !RD->hasAttr<SafeCInvariantAttr>())
     return C;
+  llvm::SmallVector<CLeaf, 1> NoTerminated;
   if (!readContracts<SafeCInvariantAttr>(Ctx, SafeCContractKind::Invariant, RD,
-                                         C))
+                                         C, NoTerminated))
     C.clear();
   return C;
 }
@@ -675,7 +871,7 @@ struct Obligation {
 struct PtrVal {
   bool Known = false;
   bool Null = false;
-  Term Off, Cnt;
+  Term Off, Cnt, Nul;
   /// How the count reads in the source, in elements of CountElem bytes.
   std::string CountText;
   int64_t CountElem = 0;
@@ -969,6 +1165,7 @@ struct Failure {
   /// invariant zero bytes break.
   int Cmp = -1;
   unsigned Atom = 0;
+  int Terminated = -1;
   const RecordDecl *ZeroRecord = nullptr;
 };
 
@@ -991,7 +1188,8 @@ class Analyzer {
     const FieldDecl *Field = nullptr;
   };
   std::vector<VarInfo> Vars{VarInfo()};
-  llvm::DenseMap<const VarDecl *, VarId> IntVars, GhostOff, GhostCnt;
+  llvm::DenseMap<const VarDecl *, VarId> IntVars, GhostOff, GhostCnt,
+      GhostNul;
   llvm::StringMap<VarId> Paths;
   llvm::DenseMap<const Expr *, VarId> Temps;
   llvm::SmallVector<VarId, 8> UsedTemps;
@@ -1020,7 +1218,8 @@ public:
   Analyzer(Sema &S, const Decl *D, CFG *G)
       : S(S), Ctx(S.getASTContext()), D(D), G(G) {
     Col.HasPre = [this](const FunctionDecl *FD) {
-      return !contracts(FD).Pre.empty();
+      return !contracts(FD).Pre.empty() ||
+             !contracts(FD).PreTerminated.empty();
     };
     Col.IsInvField = [this](const FieldDecl *FD) { return isInvField(FD); };
     Col.HoldsInv = [this](QualType T) {
@@ -1101,7 +1300,7 @@ private:
   State::DepMap Deps;
   /// Variables assignments use to hold the value stored while the target
   /// (and so whatever reads it) is killed.
-  VarId Scratch[2] = {Zero, Zero};
+  VarId Scratch[3] = {Zero, Zero, Zero};
 
   VarId derived(VarId X, VarId Y, int64_t CY) {
     if (CY > 0 && Y < X)
@@ -1392,7 +1591,7 @@ private:
     auto It = FnCache.find(FD);
     if (It != FnCache.end())
       return It->second;
-    FnContracts C = contractsOf(Ctx, FD);
+    FnContracts C = contractsOf(Ctx, S.getPreprocessor(), FD);
     // A C library function's facts are believed only from its own headers.
     if (C.Pre.empty() && !C.Post.empty() &&
         !FD->getFirstDecl()->hasAttr<SafeCPostAttr>() &&
@@ -1748,6 +1947,15 @@ private:
     LibcWrites W = libcWrites(FD);
     // A local struct whose address is never taken is out of every callee's
     // reach.
+    if (InUnsafeCode) {
+      killNuls();
+    } else if (W == LibcWrites::Unknown) {
+      killNulsMeeting(callWrites(CE, FD));
+      if (!ownershipChecked())
+        for (const Expr *Arg : CE->arguments())
+          if (Arg->getType()->isPointerType())
+            escape(objsOf(Arg));
+    }
     if (W == LibcWrites::Unknown || InUnsafeCode)
       return killPaths([&](const VarInfo &I) {
         return InUnsafeCode || !I.Root || I.Root->getType()->isPointerType() ||
@@ -1775,8 +1983,10 @@ private:
     LV = LV->IgnoreParens();
     if (const VarDecl *VD = localDecl(LV)) {
       killRooted(VD);
-      if (isPtrVar(VD))
+      if (isPtrVar(VD)) {
         assignPtr(VD, PtrVal());
+        setObjs(VD, ObjSet());
+      }
     } else {
       killStore(LV->getType(), freshTarget(LV));
     }
@@ -1812,7 +2022,8 @@ private:
   void transferCall(const CallExpr *CE) {
     const FunctionDecl *FD = CE->getDirectCallee();
     const FnContracts *C = FD ? &contracts(FD) : nullptr;
-    if (!C || C->Post.empty())
+    if (!C || (C->Post.empty() && C->PostTerminated.empty() &&
+               C->PostTerminatedIfNonZero.empty()))
       return callEffect(CE);
     llvm::SmallDenseMap<unsigned, VarId, 4> Snap;
     for (const CCmp &Cmp : C->Post)
@@ -1848,6 +2059,141 @@ private:
           return Term::var(It->second);
       return {};
     });
+    for (const CLeaf &L : C->PostTerminated) {
+      if (L.K == CLeaf::Result) {
+        CallFrame &Fr = callFrame(CE);
+        for (VarId V : {Fr.Off, Fr.Cnt, Fr.Nul})
+          St->kill(V);
+        assumeTerminated(Term::var(Fr.Off), Term::var(Fr.Nul),
+                         Term::var(Fr.Cnt));
+        continue;
+      }
+      if (L.Idx >= CE->getNumArgs())
+        continue;
+      restoreTerminated(CE->getArg(L.Idx));
+    }
+  }
+  void restoreTerminated(const Expr *Arg) {
+    const VarDecl *VD = bytesOf(Arg);
+    PtrVal P = evalPtr(Arg);
+    if (!VD || !P.Known || P.Null || !P.Off.Known)
+      return;
+    VarId GN = ghost(GhostNul, VD);
+    St->kill(GN);
+    PtrVal Whole = wholeOf(VD);
+    if (Whole.Known)
+      assumeTerminated(P.Off, Term::var(GN), Whole.Cnt);
+  }
+  void assumeNonZeroResult(const Expr *E) {
+    while (true) {
+      E = stripOpaque(E);
+      if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+        E = MSE->getWrappedExpr();
+      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
+        E = BCE->getGuardedExpr();
+      else
+        break;
+    }
+    const auto *CE = dyn_cast<CallExpr>(E);
+    const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
+    if (!FD)
+      return;
+    for (const CLeaf &L : contracts(FD).PostTerminatedIfNonZero)
+      if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
+        restoreTerminated(CE->getArg(L.Idx));
+  }
+  struct CallFrame {
+    VarId Off = Zero, Cnt = Zero, Nul = Zero;
+  };
+  llvm::DenseMap<const CallExpr *, CallFrame> CallFrames;
+  CallFrame &callFrame(const CallExpr *CE) {
+    auto [It, New] = CallFrames.try_emplace(CE);
+    if (New) {
+      It->second.Off = newVar(Ctx.getPointerDiffType());
+      It->second.Cnt = newVar(Ctx.getPointerDiffType());
+      It->second.Nul = newVar(Ctx.getPointerDiffType());
+    }
+    return It->second;
+  }
+  void assumeTerminated(Term Off, Term Nul, Term Cnt) {
+    assertLE(Term::cst(0), Off, 0);
+    assertLE(Off, Nul, 0);
+    assertLE(Nul, Cnt, -1);
+  }
+  bool proveTerminated(const PtrVal &P) {
+    return P.Known && !P.Null && proveLE(Term::cst(0), P.Off, 0) &&
+           proveLE(P.Off, P.Nul, 0) && proveLE(P.Nul, P.Cnt, -1);
+  }
+  static const Expr *stripOpaque(const Expr *E) {
+    while (true) {
+      E = E->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+        E = OVE->getSourceExpr();
+      else
+        return E;
+    }
+  }
+  const VarDecl *bytesOf(const Expr *E) {
+    while (true) {
+      E = E->IgnoreParens();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+        E = OVE->getSourceExpr();
+      else if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+        E = PPE->getPointer();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+        E = MSE->getWrappedExpr();
+      else if (const auto *CE = dyn_cast<CastExpr>(E);
+               CE && (CE->getCastKind() == CK_NoOp ||
+                      CE->getCastKind() == CK_LValueToRValue ||
+                      CE->getCastKind() == CK_BitCast ||
+                      CE->getCastKind() == CK_BoundsSafetyPointerCast ||
+                      CE->getCastKind() == CK_ArrayToPointerDecay))
+        E = CE->getSubExpr();
+      else if (const auto *BO = dyn_cast<BinaryOperator>(E);
+               BO && (BO->getOpcode() == BO_Add ||
+                      BO->getOpcode() == BO_Sub) &&
+               BO->getLHS()->getType()->isPointerType())
+        E = BO->getLHS();
+      else
+        break;
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD)
+      return nullptr;
+    if (byteArray(DRE))
+      return VD;
+    if (!isLocal(VD) || !VD->getType()->isPointerType() ||
+        sizeOf(VD->getType()->getPointeeType()) != 1)
+      return nullptr;
+    if (isPtrVar(VD)) {
+      auto U = St->Unit.find(VD);
+      return U != St->Unit.end() && U->second == 1 ? VD : nullptr;
+    }
+    return VD->getType()->getAs<CountAttributedType>() ? VD : nullptr;
+  }
+  PtrVal wholeOf(const VarDecl *VD) {
+    PtrVal P;
+    if (isPtrVar(VD))
+      return readPtrVar(VD);
+    if (const auto *CAT = Ctx.getAsConstantArrayType(VD->getType())) {
+      P.Known = true;
+      P.Off = Term::cst(0);
+      P.Cnt = Term::cst(int64_t(CAT->getZExtSize()));
+      P.Nul = Term::var(ghost(GhostNul, VD));
+      return P;
+    }
+    const auto *CAT = VD->getType()->getAs<CountAttributedType>();
+    if (!CAT || CAT->isOrNull() || CAT->getKind() != CountAttributedType::CountedBy)
+      return P;
+    Term N = evalInt(CAT->getCountExpr());
+    if (!N.Known)
+      return P;
+    P.Known = true;
+    P.Off = Term::cst(0);
+    P.Cnt = N;
+    P.Nul = Term::var(ghost(GhostNul, VD));
+    return P;
   }
 
   /// A parameter's value, as a contract reads it.
@@ -1863,6 +2209,13 @@ private:
   }
 
   bool provePre(const CallExpr *CE, Failure &F) {
+    const auto &PT = contracts(CE->getDirectCallee()).PreTerminated;
+    for (unsigned I = 0; I < PT.size(); ++I)
+      if (PT[I].K != CLeaf::Param || PT[I].Idx >= CE->getNumArgs() ||
+          !proveTerminated(evalPtr(CE->getArg(PT[I].Idx)))) {
+        F.Terminated = I;
+        return false;
+      }
     return proveCond(
         contracts(CE->getDirectCallee()).Pre,
         [&](const CLeaf &L) -> Term {
@@ -1873,6 +2226,36 @@ private:
         F);
   }
   bool provePost(const Expr *RetValue, Failure &F) {
+    const auto *Fn = cast<FunctionDecl>(D);
+    const auto &PT = contracts(Fn).PostTerminated;
+    for (unsigned I = 0; I < PT.size(); ++I) {
+      bool Ok = false;
+      if (PT[I].K == CLeaf::Result)
+        Ok = proveTerminated(evalPtr(RetValue));
+      else if (PT[I].Idx < Fn->getNumParams())
+        Ok = proveTerminated(wholeOf(Fn->getParamDecl(PT[I].Idx)));
+      if (!Ok) {
+        F.Terminated = I;
+        return false;
+      }
+    }
+    const auto &PTZ = contracts(Fn).PostTerminatedIfNonZero;
+    if (!PTZ.empty()) {
+      Term R = evalInt(RetValue);
+      if (!(R.isConst() && R.C == 0)) {
+        State Saved = *St;
+        assume(RetValue, true);
+        for (unsigned I = 0; I < PTZ.size(); ++I)
+          if (St->Live && !(PTZ[I].Idx < Fn->getNumParams() &&
+                            proveTerminated(
+                                wholeOf(Fn->getParamDecl(PTZ[I].Idx))))) {
+            *St = std::move(Saved);
+            F.Terminated = PT.size() + I;
+            return false;
+          }
+        *St = std::move(Saved);
+      }
+    }
     return proveCond(
         contracts(cast<FunctionDecl>(D)).Post,
         [&](const CLeaf &L) -> Term {
@@ -2553,6 +2936,18 @@ private:
           CE->getNumArgs() == 1 && libcWrites(FD) == LibcWrites::Nothing)
         if (auto L = strLenOf(CE->getArg(0)))
           return Term::var(*L);
+      if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
+          CE->getNumArgs() == 1 && libcWrites(FD) == LibcWrites::Nothing) {
+        const Expr *A = stripOpaque(CE->getArg(0));
+        if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(A)) {
+          PtrVal P = evalPtr(TFI->getPointer());
+          Term R = rangeTemp(E, Ty);
+          if (Term End = addTerms(P.Off, R);
+              End.Known && R.Known && proveTerminated(P))
+            assertLE(End, P.Nul, 0);
+          return R;
+        }
+      }
     }
     // A call whose _Post the call's transfer recorded.
     if (const auto *CE = dyn_cast<CallExpr>(E))
@@ -2721,7 +3116,42 @@ private:
     P.Cnt = Term::cst(int64_t(N) * Es);
     P.CountText = std::to_string(N);
     P.CountElem = Es;
+    if (const VarDecl *VD = byteArray(A))
+      P.Nul = Term::var(ghost(GhostNul, VD));
     return P;
+  }
+  std::optional<int64_t> zeroInInit(const VarDecl *VD) {
+    const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(VD->getType());
+    if (!CAT || sizeOf(CAT->getElementType()) != 1 || !VD->getInit() ||
+        !VD->hasLocalStorage())
+      return std::nullopt;
+    int64_t N = int64_t(CAT->getZExtSize());
+    const Expr *Init = VD->getInit()->IgnoreParenImpCasts();
+    if (const auto *IL = dyn_cast<InitListExpr>(Init)) {
+      if (IL->getNumInits() == 1)
+        if (const auto *SL =
+                dyn_cast<StringLiteral>(IL->getInit(0)->IgnoreParenImpCasts()))
+          Init = SL;
+    }
+    if (const auto *SL = dyn_cast<StringLiteral>(Init)) {
+      int64_t L = int64_t(SL->getLength());
+      return L < N ? std::optional<int64_t>(L) : std::nullopt;
+    }
+    const auto *IL = dyn_cast<InitListExpr>(Init);
+    if (!IL)
+      return std::nullopt;
+    for (unsigned I = 0; I < IL->getNumInits(); ++I)
+      if (auto C = constant(IL->getInit(I)); C && *C == 0)
+        return int64_t(I);
+    int64_t Given = int64_t(IL->getNumInits());
+    return Given < N ? std::optional<int64_t>(Given) : std::nullopt;
+  }
+  const VarDecl *byteArray(const Expr *A) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(A->IgnoreParens());
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    const ConstantArrayType *CAT =
+        VD ? Ctx.getAsConstantArrayType(VD->getType()) : nullptr;
+    return CAT && sizeOf(CAT->getElementType()) == 1 ? VD : nullptr;
   }
 
   PtrVal addrOf(const Expr *L) {
@@ -2804,6 +3234,7 @@ private:
     P.Known = true;
     P.Off = Read(ghost(GhostOff, VD));
     P.Cnt = Read(ghost(GhostCnt, VD));
+    P.Nul = Term{true, ghost(GhostNul, VD), U, 0};
     P.CountElem = U;
     // Two reads of the variable in one state have the same lower bound.
     P.Root = VD;
@@ -2991,6 +3422,9 @@ private:
     }
     if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
       return evalPtr(MSE->getWrappedExpr());
+    if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E);
+        BCE && isa<CallExpr>(BCE->getGuardedExpr()->IgnoreParens()))
+      return evalPtr(BCE->getGuardedExpr());
     if (const auto *FE = dyn_cast<FullExpr>(E))
       return evalPtr(FE->getSubExpr());
     // The array up to its terminator: from here, some length of at least 0
@@ -3010,8 +3444,29 @@ private:
       P.CountElem = pointeeSize(E->getType());
       return P;
     }
-    if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
-      return promotion(PPE);
+    if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E)) {
+      P = promotion(PPE);
+      if (const VarDecl *VD = bytesOf(PPE->getPointer());
+          VD && !isPtrVar(VD) && !Ctx.getAsConstantArrayType(VD->getType()) &&
+          isa<DeclRefExpr>(stripOpaque(PPE->getPointer())) &&
+          P.Known && P.Off.isConst() && P.Off.C == 0)
+        P.Nul = Term::var(ghost(GhostNul, VD));
+      return P;
+    }
+    if (const auto *CE = dyn_cast<CallExpr>(E))
+      if (const FunctionDecl *FD = CE->getDirectCallee();
+          FD && llvm::any_of(contracts(FD).PostTerminated, [](const CLeaf &L) {
+            return L.K == CLeaf::Result;
+          })) {
+        CallFrame &Fr = callFrame(CE);
+        P.Known = true;
+        P.Off = Term::var(Fr.Off);
+        P.Cnt = Term::var(Fr.Cnt);
+        P.Nul = Term::var(Fr.Nul);
+        P.CountElem = 1;
+        P.Root = CE;
+        return P;
+      }
     if (const auto *CE = dyn_cast<CastExpr>(E)) {
       switch (CE->getCastKind()) {
       case CK_ArrayToPointerDecay:
@@ -3148,6 +3603,15 @@ private:
       if (Op == BO_Comma)
         return assume(BO->getRHS(), Truth);
       if (BO->isComparisonOp()) {
+        if (BO->getLHS()->getType()->isPointerType() &&
+            (Op == BO_EQ || Op == BO_NE))
+          for (auto [P, Other] : {std::pair(BO->getLHS(), BO->getRHS()),
+                                  {BO->getRHS(), BO->getLHS()}})
+            if (Other->isNullPointerConstant(
+                    Ctx, Expr::NPC_ValueDependentIsNotNull) !=
+                    Expr::NPCK_NotNull &&
+                (Op == BO_NE) == Truth)
+              assumeNonZeroResult(P);
         if (!BO->getLHS()->getType()->isIntegralOrEnumerationType() ||
             !BO->getRHS()->getType()->isIntegralOrEnumerationType())
           return;
@@ -3160,8 +3624,15 @@ private:
               VD && Other.isConst() &&
               ((Op == BO_NE && Other.C == 0) || (Op == BO_EQ && Other.C != 0)))
             St->setNonTerm(VD);
-          if (Op == BO_EQ && Other.isConst() && Other.C == 0)
+          if (Op == BO_EQ && Other.isConst() && Other.C == 0) {
             zeroElement(H);
+            zeroAt(H);
+          }
+          if (Other.isConst() && ((Op == BO_NE && Other.C == 0) ||
+                                  (Op == BO_EQ && Other.C != 0))) {
+            nonZeroAt(H);
+            assumeNonZeroResult(H);
+          }
         }
         switch (Op) {
         case BO_LT:
@@ -3182,10 +3653,18 @@ private:
         }
       }
     }
+    if (E->getType()->isPointerType() && Truth)
+      assumeNonZeroResult(E);
     if (!E->getType()->isIntegralOrEnumerationType())
       return;
     if (const VarDecl *VD = headOf(E); VD && Truth)
       St->setNonTerm(VD);
+    if (Truth) {
+      nonZeroAt(E);
+      assumeNonZeroResult(E);
+    } else {
+      zeroAt(E);
+    }
     Term T = evalInt(E);
     if (Truth)
       assumeNE(T, Term::cst(0));
@@ -3193,6 +3672,71 @@ private:
       assertLE(T, Term::cst(0), 0);
       assertLE(Term::cst(0), T, 0);
     }
+  }
+  struct ByteAt {
+    VarId Nul;
+    Term At;
+    PtrVal P;
+  };
+  std::optional<ByteAt> byteAt(const Expr *E) {
+    E = E->IgnoreParens();
+    while (const auto *CE = dyn_cast<CastExpr>(E)) {
+      if (CE->getCastKind() != CK_LValueToRValue &&
+          (CE->getCastKind() != CK_IntegralCast ||
+           Ctx.getIntWidth(CE->getType()) <
+               Ctx.getIntWidth(CE->getSubExpr()->getType())))
+        return std::nullopt;
+      E = CE->getSubExpr()->IgnoreParens();
+    }
+    const Expr *Base = nullptr;
+    Term I = Term::cst(0);
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && UO->getOpcode() == UO_Deref)
+      Base = UO->getSubExpr();
+    else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+      Base = ASE->getBase();
+      I = evalInt(ASE->getIdx());
+    }
+    if (!Base || sizeOf(E->getType()) != 1 || !I.Known)
+      return std::nullopt;
+    const Expr *Head = Base->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Head))
+      Head = OVE->getSourceExpr()->IgnoreParenImpCasts();
+    const auto *DRE = dyn_cast<DeclRefExpr>(Head);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD)
+      return std::nullopt;
+    if (isPtrVar(VD)) {
+      auto U = St->Unit.find(VD);
+      if (U == St->Unit.end() || U->second != 1)
+        return std::nullopt;
+    } else if (!byteArray(Head) &&
+               !(isLocal(VD) && VD->getType()->getAs<CountAttributedType>() &&
+                 sizeOf(VD->getType()->getPointeeType()) == 1)) {
+      return std::nullopt;
+    }
+    PtrVal P = evalPtr(Base);
+    Term At = add(P.Off, I);
+    if (!P.Known || P.Null || !At.Known)
+      return std::nullopt;
+    return ByteAt{ghost(GhostNul, VD), At, P};
+  }
+  void zeroAt(const Expr *E) {
+    auto B = byteAt(E);
+    if (!B || !proveLE(Term::cst(0), B->At, 0) ||
+        !proveLE(B->At, B->P.Cnt, -1) ||
+        proveLE(B->At, Term::var(B->Nul), 0))
+      return;
+    Term At = snapshot(B->At, 0), Cnt = snapshot(B->P.Cnt, 1);
+    St->kill(B->Nul);
+    assertLE(At, Term::var(B->Nul), 0);
+    assertLE(Term::var(B->Nul), Cnt, -1);
+    assertLE(Term::cst(0), Term::var(B->Nul), 0);
+    dropSnapshots();
+  }
+  void nonZeroAt(const Expr *E) {
+    if (auto B = byteAt(E); B && proveLE(B->At, Term::var(B->Nul), 0))
+      assertLE(B->At, Term::var(B->Nul), -1);
   }
   /// p++, p += 1 or p + 1 where p's current element is not the terminator.
   bool proveTermStep(const Expr *E) {
@@ -3241,6 +3785,15 @@ private:
   /// Locals with an array in them that becomes a pointer other than to be
   /// subscripted: memory a pointer may point into.
   llvm::DenseSet<const VarDecl *> ArrayEscaped;
+  static bool paramIsConst(const CallExpr *CE, unsigned I) {
+    const auto *FPT = CE->getCallee()
+                          ->getType()
+                          ->getPointeeOrArrayElementType()
+                          ->getAs<FunctionProtoType>();
+    return FPT && I < FPT->getNumParams() &&
+           FPT->getParamType(I)->isPointerType() &&
+           FPT->getParamType(I)->getPointeeType().isConstQualified();
+  }
   void findEscapes(const Stmt *S, const Stmt *Parent) {
     if (!S)
       return;
@@ -3658,6 +4211,406 @@ private:
   /// A store of type T through memory, into what the fresh local Fresh
   /// points to when that is known.
   void killStore(QualType T, const VarDecl *Fresh = nullptr) {
+    killNuls();
+    killIntStore(T, Fresh);
+  }
+  using ObjSet = State::ObjSet;
+  static bool ownershipChecked() {
+    auto &Opts = llvm::cl::getRegisteredOptions();
+    auto It = Opts.find("safe-c-ownership");
+    return It != Opts.end() &&
+           static_cast<llvm::cl::opt<bool> *>(It->second)->getValue();
+  }
+  bool restrictParam(const VarDecl *VD) const {
+    const auto *P = dyn_cast<ParmVarDecl>(VD);
+    const auto *FD = dyn_cast<FunctionDecl>(D);
+    if (!P || !FD || P->getDeclContext() != FD ||
+        !P->getType()->isPointerType())
+      return false;
+    const FunctionDecl *First = FD->getFirstDecl();
+    unsigned I = P->getFunctionScopeIndex();
+    return I < First->getNumParams() &&
+           First->getParamDecl(I)->getType().isRestrictQualified();
+  }
+  std::optional<ObjSet> objsOfDecl(const VarDecl *VD) {
+    ObjSet S;
+    if (VD->getType()->isArrayType()) {
+      if (VD->hasLocalStorage() && !isa<ParmVarDecl>(VD))
+        S.add(VD);
+      else
+        S.Outside = true;
+      return S;
+    }
+    if (isPtrVar(VD)) {
+      auto It = St->Objs.find(VD);
+      if (It == St->Objs.end())
+        return std::nullopt;
+      return It->second;
+    }
+    const auto *P = dyn_cast<ParmVarDecl>(VD);
+    if (P && Col.ParamWrites.count(P))
+      return std::nullopt;
+    if (restrictParam(VD))
+      S.add(VD);
+    else if (P || !VD->hasLocalStorage())
+      S.Outside = true;
+    else
+      return std::nullopt;
+    return S;
+  }
+  std::optional<ObjSet> objsOf(const Expr *E) {
+    ObjSet S;
+    while (true) {
+      E = E->IgnoreParens();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+        E = OVE->getSourceExpr();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+        E = MSE->getWrappedExpr();
+      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
+        E = BCE->getGuardedExpr();
+      else if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+        E = PPE->getPointer();
+      else if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(E))
+        E = TFI->getPointer();
+      else if (const auto *TIE = dyn_cast<TerminatedByToIndexableExpr>(E))
+        E = TIE->getPointer();
+      else if (const auto *CE = dyn_cast<CastExpr>(E)) {
+        if (CE->getCastKind() == CK_NullToPointer)
+          return S;
+        if (CE->getCastKind() == CK_IntegralToPointer)
+          return std::nullopt;
+        if (CE->getCastKind() == CK_LValueToRValue &&
+            !isa<DeclRefExpr>(CE->getSubExpr()->IgnoreParens())) {
+          S.Outside = true;
+          return S;
+        }
+        E = CE->getSubExpr();
+      } else {
+        break;
+      }
+    }
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+      const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+      if (!VD) {
+        S.Outside = true;
+        return S;
+      }
+      return objsOfDecl(VD);
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+      if (UO->isIncrementDecrementOp())
+        return objsOf(UO->getSubExpr());
+      if (UO->getOpcode() != UO_AddrOf)
+        return std::nullopt;
+      const Expr *Sub = UO->getSubExpr()->IgnoreParens();
+      if (const VarDecl *R = localRoot(Sub); R && R->hasLocalStorage()) {
+        S.add(R);
+        return S;
+      }
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(Sub))
+        return objsOf(ASE->getBase());
+      if (const auto *In = dyn_cast<UnaryOperator>(Sub);
+          In && In->getOpcode() == UO_Deref)
+        return objsOf(In->getSubExpr());
+      if (const auto *ME = dyn_cast<MemberExpr>(Sub); ME && ME->isArrow())
+        return objsOf(ME->getBase());
+      return std::nullopt;
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->getOpcode() == BO_Comma)
+        return objsOf(BO->getRHS());
+      if ((BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub) &&
+          BO->getType()->isPointerType())
+        return objsOf(BO->getLHS()->getType()->isPointerType()
+                          ? BO->getLHS()
+                          : BO->getRHS());
+      return std::nullopt;
+    }
+    if (const auto *CO = dyn_cast<AbstractConditionalOperator>(E)) {
+      auto T = objsOf(CO->getTrueExpr()), F = objsOf(CO->getFalseExpr());
+      if (!T || !F)
+        return std::nullopt;
+      T->addAll(*F);
+      return T;
+    }
+    if (const auto *CE = dyn_cast<CallExpr>(E)) {
+      S.Outside = true;
+      for (const Expr *Arg : CE->arguments())
+        if (Arg->getType()->isPointerType()) {
+          auto A = objsOf(Arg);
+          if (!A)
+            return std::nullopt;
+          S.addAll(*A);
+        }
+      return S;
+    }
+    if (isa<StringLiteral, PredefinedExpr>(E)) {
+      S.Outside = true;
+      return S;
+    }
+    return std::nullopt;
+  }
+  bool meets(const std::optional<ObjSet> &A, const std::optional<ObjSet> &B) {
+    if (!A || !B)
+      return true;
+    for (const VarDecl *VD : A->Locals)
+      if (llvm::is_contained(B->Locals, VD))
+        return true;
+    if (A->Outside && B->Outside)
+      return true;
+    auto Reached = [&](const ObjSet &O) {
+      return llvm::any_of(O.Locals,
+                          [&](const VarDecl *VD) { return St->escaped(VD); });
+    };
+    return (A->Outside && Reached(*B)) || (B->Outside && Reached(*A));
+  }
+  void killNulsMeeting(const std::optional<ObjSet> &W) {
+    if (W && W->Locals.empty() && !W->Outside)
+      return;
+    for (auto &[VD, G] : GhostNul)
+      if (meets(objsOfDecl(VD), W))
+        St->kill(G);
+    for (auto &[CE, Fr] : CallFrames)
+      St->kill(Fr.Nul);
+  }
+  void escape(const std::optional<ObjSet> &O) {
+    if (!O)
+      return St->escape(nullptr);
+    for (const VarDecl *VD : O->Locals)
+      St->escape(VD);
+  }
+  void escapeInit(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *ILE = dyn_cast<InitListExpr>(E)) {
+      for (const Expr *I : ILE->inits())
+        escapeInit(I);
+      return;
+    }
+    if (E->getType()->isPointerType())
+      escape(objsOf(E));
+  }
+  void setObjs(const VarDecl *VD, const std::optional<ObjSet> &O) {
+    if (O)
+      St->Objs[VD] = *O;
+    else
+      St->Objs.erase(VD);
+  }
+  std::optional<ObjSet> storeBaseObjs(const Expr *L) {
+    L = L->IgnoreParens();
+    if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(L))
+      return objsOf(ASE->getBase());
+    if (const auto *UO = dyn_cast<UnaryOperator>(L);
+        UO && UO->getOpcode() == UO_Deref)
+      return objsOf(UO->getSubExpr());
+    return std::nullopt;
+  }
+  std::optional<ObjSet> callWrites(const CallExpr *CE, const FunctionDecl *FD) {
+    const FnContracts *C = FD ? &contracts(FD) : nullptr;
+    bool Declared = C && C->HasWrites;
+    ObjSet W;
+    W.Outside = !Declared;
+    for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
+      const Expr *Arg = CE->getArg(I);
+      if (!Arg->getType()->isPointerType())
+        continue;
+      if (Declared ? !llvm::is_contained(C->Writes, I) : paramIsConst(CE, I))
+        continue;
+      auto O = objsOf(Arg);
+      if (!O)
+        return std::nullopt;
+      W.addAll(*O);
+    }
+    return W;
+  }
+  llvm::DenseSet<const CallExpr *> RestrictReported;
+  void checkRestrict(const CallExpr *CE) {
+    const FunctionDecl *FD = CE->getDirectCallee();
+    if (!FD || InUnsafeCode)
+      return;
+    const FunctionDecl *First = FD->getFirstDecl();
+    if (!hasRestrictParam(FD))
+      return;
+    for (unsigned I = 0; I < CE->getNumArgs() && I < First->getNumParams();
+         ++I) {
+      QualType PT = First->getParamDecl(I)->getType();
+      if (!PT->isPointerType() || !PT.isRestrictQualified())
+        continue;
+      auto A = objsOf(CE->getArg(I));
+      for (unsigned J = 0; J < CE->getNumArgs(); ++J) {
+        if (J == I || !CE->getArg(J)->getType()->isPointerType())
+          continue;
+        if (A && !meets(A, objsOf(CE->getArg(J))))
+          continue;
+        if (RestrictReported.insert(CE).second)
+          S.SafeCDiag(CE->getArg(I)->getExprLoc(), "restrict-overlap")
+              << text(CE->getArg(I)->IgnoreImpCasts())
+              << text(CE->getArg(J)->IgnoreImpCasts()) << FD;
+        return;
+      }
+    }
+  }
+  static bool hasRestrictParam(const FunctionDecl *FD) {
+    return !FD->isExternallyVisible() &&
+           llvm::any_of(FD->getFirstDecl()->parameters(),
+                        [](const ParmVarDecl *P) {
+                          return P->getType()->isPointerType() &&
+                                 P->getType().isRestrictQualified();
+                        });
+  }
+  llvm::SmallVector<const CallExpr *, 4> RestrictCalls;
+  void findRestrictCalls() {
+    std::function<void(const Stmt *)> Walk = [&](const Stmt *S0) {
+      if (!S0)
+        return;
+      if (const auto *CE = dyn_cast<CallExpr>(S0))
+        if (const FunctionDecl *FD = CE->getDirectCallee();
+            FD && hasRestrictParam(FD))
+          RestrictCalls.push_back(CE);
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S0))
+        Walk(OVE->getSourceExpr());
+      for (const Stmt *Ch : S0->children())
+        Walk(Ch);
+    };
+    Walk(D->getBody());
+  }
+  void reportRestrictCalls() {
+    for (const CallExpr *CE : RestrictCalls)
+        if (RestrictReported.insert(CE).second)
+          S.SafeCDiag(CE->getExprLoc(), "restrict-overlap")
+              << text(CE->getArg(0)->IgnoreImpCasts())
+              << text(CE->getArg(CE->getNumArgs() - 1)->IgnoreImpCasts())
+              << CE->getDirectCallee();
+  }
+  void checkWrites() {
+    const auto *FD = dyn_cast<FunctionDecl>(D);
+    if (!FD)
+      return;
+    const FnContracts &C = contracts(FD);
+    if (!C.HasWrites)
+      return;
+    const Stmt *Bad = nullptr;
+    const ParmVarDecl *NonZero = nullptr;
+    auto ParamOf = [&](const Expr *B) -> const ParmVarDecl * {
+      while (true) {
+        B = B->IgnoreParenImpCasts();
+        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
+          B = OVE->getSourceExpr();
+        else if (const auto *PPE =
+                     dyn_cast<BoundsSafetyPointerPromotionExpr>(B))
+          B = PPE->getPointer();
+        else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(B))
+          B = MSE->getWrappedExpr();
+        else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(B))
+          B = BCE->getGuardedExpr();
+        else if (const auto *UO = dyn_cast<UnaryOperator>(B);
+                 UO && UO->isIncrementDecrementOp())
+          B = UO->getSubExpr();
+        else if (const auto *BO = dyn_cast<BinaryOperator>(B);
+                 BO && (BO->getOpcode() == BO_Add ||
+                        BO->getOpcode() == BO_Sub) &&
+                 BO->getType()->isPointerType())
+          B = BO->getLHS()->getType()->isPointerType() ? BO->getLHS()
+                                                       : BO->getRHS();
+        else
+          break;
+      }
+      const auto *DRE = dyn_cast<DeclRefExpr>(B);
+      const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+      return P && P->getDeclContext() == FD ? P : nullptr;
+    };
+    auto Listed = [&](const ParmVarDecl *P, bool Zero) {
+      unsigned I = P->getFunctionScopeIndex();
+      return llvm::is_contained(C.Writes, I) ||
+             (Zero && llvm::is_contained(C.WritesZero, I));
+    };
+    auto Store = [&](const Expr *L, const Expr *R, bool Plain) {
+      L = L->IgnoreParens();
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
+        const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+        if (!VD || !VD->hasLocalStorage() || VD->getDeclContext() != FD)
+          Bad = L;
+        else if (const auto *P = dyn_cast<ParmVarDecl>(VD);
+                 P && Plain && (Listed(P, true)))
+          Bad = L;
+        return;
+      }
+      if (const VarDecl *Root = localRoot(L);
+          Root && Root->hasLocalStorage() && Root->getDeclContext() == FD)
+        return;
+      const Expr *Base = nullptr;
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(L))
+        Base = ASE->getBase();
+      else if (const auto *UO = dyn_cast<UnaryOperator>(L);
+               UO && UO->getOpcode() == UO_Deref)
+        Base = UO->getSubExpr();
+      else if (const auto *ME = dyn_cast<MemberExpr>(L); ME && ME->isArrow())
+        Base = ME->getBase();
+      const ParmVarDecl *P = Base ? ParamOf(Base) : nullptr;
+      std::optional<int64_t> V = Plain && R ? constant(R) : std::nullopt;
+      bool Zero = V && *V == 0;
+      if (P && !Listed(P, Zero) && Listed(P, true))
+        NonZero = P;
+      else if (!P || !Listed(P, Zero))
+        Bad = L;
+    };
+    std::function<void(const Stmt *)> Walk = [&](const Stmt *S0) {
+      if (!S0 || Bad || NonZero)
+        return;
+      if (isa<GCCAsmStmt, MSAsmStmt, AtomicExpr, PseudoObjectExpr>(S0)) {
+        Bad = S0;
+        return;
+      }
+      if (const auto *BO = dyn_cast<BinaryOperator>(S0);
+          BO && BO->isAssignmentOp())
+        Store(BO->getLHS(), BO->getRHS(), BO->getOpcode() == BO_Assign);
+      if (const auto *UO = dyn_cast<UnaryOperator>(S0);
+          UO && UO->isIncrementDecrementOp())
+        Store(UO->getSubExpr(), nullptr, false);
+      if (const auto *CE = dyn_cast<CallExpr>(S0)) {
+        const FunctionDecl *Callee = CE->getDirectCallee();
+        if (!Callee || CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take) {
+          Bad = CE;
+          return;
+        }
+        unsigned BuiltinID = CE->getBuiltinCallee();
+        bool CompilerBuiltin =
+            BuiltinID && !Ctx.BuiltinInfo.isPredefinedLibFunction(BuiltinID);
+        if (libcWrites(Callee) != LibcWrites::Nothing && !CompilerBuiltin) {
+          const FnContracts &CC = contracts(Callee);
+          if (!CC.HasWrites) {
+            Bad = CE;
+            return;
+          }
+          for (bool Zero : {false, true})
+            for (unsigned I : Zero ? CC.WritesZero : CC.Writes) {
+              const ParmVarDecl *P =
+                  I < CE->getNumArgs() ? ParamOf(CE->getArg(I)) : nullptr;
+              if (!P || !Listed(P, Zero)) {
+                Bad = CE;
+                return;
+              }
+            }
+        }
+      }
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S0))
+        Walk(OVE->getSourceExpr());
+      for (const Stmt *Ch : S0->children())
+        Walk(Ch);
+    };
+    Walk(FD->getBody());
+    if (NonZero)
+      S.SafeCDiag(FD->getLocation(), "contract-writes-zero")
+          << FD << NonZero->getName();
+    else if (Bad)
+      S.SafeCDiag(Bad->getBeginLoc(), "contract-writes-body") << FD;
+  }
+  void killNuls() {
+    for (auto &[VD, G] : GhostNul)
+      St->kill(G);
+    for (auto &[CE, Fr] : CallFrames)
+      St->kill(Fr.Nul);
+  }
+  void killIntStore(QualType T, const VarDecl *Fresh) {
     llvm::SmallSet<uint64_t, 4> Sizes;
     bool Some = !InUnsafeCode && storeSizes(T, Sizes);
     killPaths([&](const VarInfo &I) {
@@ -3680,6 +4633,7 @@ private:
   /// does not read another path (which the store may have changed).
   void storePath(const std::string &Key, const VarDecl *Root,
                  const FieldDecl *FD, QualType Ty, Term T) {
+    killNuls();
     VarId P = pathVar(Key, Ty, Root, FD);
     // Another field of the same object is other bytes (a path never goes
     // through a union), so a store here leaves it alone.
@@ -3744,10 +4698,42 @@ private:
     assertEq(X, T);
     addRange(X, Ty);
     dropSnapshots();
+    if (!T.Known || !T.isConst())
+      return;
+    auto It = Deps.find(X);
+    if (It == Deps.end())
+      return;
+    for (auto [Dv, C] : It->second) {
+      const DerivedInfo &I = DerivedOf.find(Dv)->second;
+      if (I.X == I.Y)
+        continue;
+      if (I.Y == X)
+        assertEq(Dv, Term::var(I.X, I.CY * T.C));
+      else if (I.CY == 1)
+        assertEq(Dv, Term::var(I.Y, T.C));
+    }
+  }
+  void deriveIndexedOffsets(const Stmt *S0) {
+    if (!S0)
+      return;
+    if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(S0)) {
+      const auto *Base = dyn_cast<DeclRefExpr>(stripOpaque(ASE->getBase()));
+      const auto *Idx = dyn_cast<DeclRefExpr>(ASE->getIdx()->IgnoreParenImpCasts());
+      const auto *PV = Base ? dyn_cast<VarDecl>(Base->getDecl()) : nullptr;
+      const auto *IV = Idx ? dyn_cast<VarDecl>(Idx->getDecl()) : nullptr;
+      if (PV && IV && isPtrVar(PV) && sizeOf(ASE->getType()) == 1)
+        if (auto X = intVar(IV))
+          derived(ghost(GhostOff, PV), *X, 1);
+    }
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S0))
+      deriveIndexedOffsets(OVE->getSourceExpr());
+    for (const Stmt *Ch : S0->children())
+      deriveIndexedOffsets(Ch);
   }
 
   void assignPtr(const VarDecl *VD, PtrVal P) {
-    VarId GO = ghost(GhostOff, VD), GC = ghost(GhostCnt, VD);
+    VarId GO = ghost(GhostOff, VD), GC = ghost(GhostCnt, VD),
+          GN = ghost(GhostNul, VD);
     auto Old = St->Unit.find(VD);
     // p = p + k: shift the offset, keep the count.
     if (P.Known && Old != St->Unit.end() && P.Off.V == GO &&
@@ -3760,34 +4746,43 @@ private:
     for (int64_t Cand : {pointeeSize(VD->getType()), int64_t(1)}) {
       if (Cand <= 0 || !P.Known || P.Null)
         continue;
-      auto Ok = [&](Term T) {
+      auto Fits = [&](Term T) {
         return T.C % Cand == 0 && (T.V == Zero || T.S == Cand);
       };
-      if (Ok(P.Off) && Ok(P.Cnt)) {
+      if (Fits(P.Off) && Fits(P.Cnt)) {
         U = Cand;
         break;
       }
     }
+    auto Ok = [&](Term T) {
+      return T.C % U == 0 && (T.V == Zero || T.S == U);
+    };
     auto Div = [&](Term T) {
       return T.V == Zero ? Term::cst(T.C / U) : Term::var(T.V, T.C / U);
     };
     // The new offset and count may read the old ones ('p = p + n'): hold
     // them aside while the ghosts are killed.
-    Term Off, Cnt;
+    Term Off, Cnt, Nul;
     if (U) {
       Off = Div(P.Off);
       Cnt = Div(P.Cnt);
+      if (P.Nul.Known && Ok(P.Nul))
+        Nul = Div(P.Nul);
       unsigned I = 0;
-      for (Term *T : {&Off, &Cnt})
-        if (dependsOn(T->V, GO) || dependsOn(T->V, GC))
+      for (Term *T : {&Off, &Cnt, &Nul})
+        if (T->Known && (dependsOn(T->V, GO) || dependsOn(T->V, GC) ||
+                         dependsOn(T->V, GN)))
           *T = snapshot(*T, I++);
     }
     St->kill(GO);
     St->kill(GC);
+    St->kill(GN);
     St->Unit.erase(VD);
     if (U) {
       assertEq(GO, Off);
       assertEq(GC, Cnt);
+      if (Nul.Known)
+        assertEq(GN, Nul);
       St->Unit[VD] = U;
     }
     dropSnapshots();
@@ -3806,6 +4801,13 @@ private:
         if (!VD)
           continue;
         killRooted(VD);
+        if (auto It = GhostNul.find(VD); It != GhostNul.end())
+          St->kill(It->second);
+        if (auto Z = zeroInInit(VD)) {
+          VarId G = ghost(GhostNul, VD);
+          assertLE(Term::cst(*Z), Term::var(G), 0);
+          assertLE(Term::var(G), wholeOf(VD).Cnt, -1);
+        }
         if (!isLocal(VD) && VD->getInit())
           killStore(VD->getType());
         // A VLA written in the declaration (not through a typedef, whose size
@@ -3823,11 +4825,20 @@ private:
         if (auto X = intVar(VD))
           assignInt(*X, VD->getType(),
                     VD->getInit() ? evalInt(VD->getInit()) : Term());
-        else if (isPtrVar(VD))
+        else if (isPtrVar(VD)) {
+          auto O = VD->getInit() ? objsOf(VD->getInit())
+                                 : std::optional<ObjSet>(ObjSet());
           assignPtr(VD, VD->getInit() ? evalPtr(VD->getInit()) : PtrVal());
+          setObjs(VD, O);
+        } else if (VD->getInit() &&
+                   (!isLocal(VD) || !VD->getType()->isPointerType())) {
+          escapeInit(VD->getInit());
+        }
       }
       return;
     }
+    if (const auto *ILE = dyn_cast<InitListExpr>(St0))
+      return escapeInit(ILE);
     if (isa<GCCAsmStmt, MSAsmStmt>(St0))
       return killPaths([](const VarInfo &) { return true; });
     if (!E)
@@ -3838,8 +4849,13 @@ private:
         BO && BO->isAssignmentOp()) {
       const Expr *LHS = BO->getLHS()->IgnoreParens();
       const VarDecl *VD = localDecl(LHS);
+      if (BO->getRHS()->getType()->isPointerType() && !(VD && isLocal(VD)))
+        escape(objsOf(BO->getRHS()));
       if (VD)
         killRooted(VD);
+      if (VD && !isPtrVar(VD))
+        if (auto It = GhostNul.find(VD); It != GhostNul.end())
+          St->kill(It->second);
       if (auto X = VD ? intVar(VD) : std::nullopt) {
         Term T;
         if (BO->getOpcode() == BO_Assign)
@@ -3860,8 +4876,13 @@ private:
       }
       if (VD && isPtrVar(VD)) {
         PtrVal P;
-        if (BO->getOpcode() == BO_Assign)
+        std::optional<ObjSet> ObjsAfter;
+        bool SetObjs = false;
+        if (BO->getOpcode() == BO_Assign) {
+          ObjsAfter = objsOf(BO->getRHS());
+          SetObjs = true;
           P = evalPtr(BO->getRHS());
+        }
         else if (BO->getOpcode() == BO_AddAssign ||
                  BO->getOpcode() == BO_SubAssign) {
           P = readPtrVar(VD);
@@ -3871,6 +4892,8 @@ private:
           P.Known = P.Known && P.Off.Known;
         }
         assignPtr(VD, P);
+        if (SetObjs)
+          setObjs(VD, ObjsAfter);
         return;
       }
       const VarDecl *Root = nullptr;
@@ -3891,6 +4914,18 @@ private:
             T = Term();
         }
         return storePath(*Key, Root, FD, FT, T);
+      }
+      if (BO->getOpcode() == BO_Assign && !VD) {
+        if (auto C = constant(BO->getRHS()); C && *C == 0) {
+          killIntStore(LHS->getType(), freshTarget(LHS));
+          zeroAt(LHS);
+          return;
+        }
+      }
+      if (auto O = storeBaseObjs(LHS)) {
+        killIntStore(LHS->getType(), freshTarget(LHS));
+        killNulsMeeting(O);
+        return;
       }
       // A variable whose address is taken (or a global) is memory a
       // pointer may read ('*p' paths).
@@ -3936,6 +4971,11 @@ private:
       }
       if (VD)
         killRooted(VD);
+      if (auto O = storeBaseObjs(Sub)) {
+        killIntStore(Sub->getType(), freshTarget(Sub));
+        killNulsMeeting(O);
+        return;
+      }
       if (!VD || !isLocal(VD))
         killStore(Sub->getType(), freshTarget(Sub));
     }
@@ -3957,9 +4997,26 @@ private:
     }
     if (B->succ_size() != 2)
       return;
-    const Stmt *Cond = B->getTerminatorCondition(/*StripParens=*/false);
-    if (const auto *CE = dyn_cast_or_null<Expr>(Cond))
-      assume(CE, SuccIdx == 0);
+    const auto *Cond = dyn_cast_or_null<Expr>(
+        B->getTerminatorCondition(/*StripParens=*/false));
+    bool Truth = SuccIdx == 0;
+    while (Cond) {
+      const Expr *Bare = Cond->IgnoreParenImpCasts();
+      if (const auto *UO = dyn_cast<UnaryOperator>(Bare);
+          UO && UO->getOpcode() == UO_LNot) {
+        Cond = UO->getSubExpr();
+        Truth = !Truth;
+        continue;
+      }
+      if (const auto *BO = dyn_cast<BinaryOperator>(Bare);
+          BO && (BO->isLogicalOp() || BO->isCommaOp())) {
+        Cond = BO->getRHS();
+        continue;
+      }
+      break;
+    }
+    if (Cond)
+      assume(Cond, Truth);
   }
 
   //===--- Obligations
@@ -3973,7 +5030,9 @@ private:
       return false;
     Term Pos = add(P.Off, A);
     F.LowerFails = !proveLE(Term::cst(0), Pos, 0);
-    F.UpperFails = !proveLE(Pos, P.Cnt, -Size);
+    F.UpperFails = !proveLE(Pos, P.Cnt, -Size) &&
+                   !(Size == 1 && proveLE(Pos, P.Nul, 0) &&
+                     proveLE(P.Nul, P.Cnt, -1));
     return !F.LowerFails && !F.UpperFails;
   }
 
@@ -4032,8 +5091,16 @@ private:
       Term T = evalInt(cast<CallExpr>(E)->getArg(0));
       return proveLE(Term::cst(-1), T, 0) && proveLE(T, Term::cst(255), 0);
     }
-    case OblKind::TermFromIndexable:
-      return literalHoldsTerminator(cast<TerminatedByFromIndexableExpr>(E));
+    case OblKind::TermFromIndexable: {
+      const auto *TFI = cast<TerminatedByFromIndexableExpr>(E);
+      if (literalHoldsTerminator(TFI))
+        return true;
+      const auto *VTT = TFI->getType()->getAs<ValueTerminatedType>();
+      return !TFI->getPointerToTerminator() && VTT &&
+             VTT->getTerminatorValue(Ctx) == 0 &&
+             sizeOf(TFI->getType()->getPointeeType()) == 1 &&
+             proveTerminated(evalPtr(TFI->getPointer()));
+    }
     case OblKind::TermStep:
       return proveTermStep(E);
     case OblKind::FlexCount:
@@ -4067,6 +5134,8 @@ private:
         P = OVE->getSourceExpr();
       else if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(P))
         P = PPE->getPointer();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(P))
+        P = MSE->getWrappedExpr();
       else if (const auto *CE = dyn_cast<CastExpr>(P);
                CE && (CE->getCastKind() == CK_NoOp ||
                       CE->getCastKind() == CK_BoundsSafetyPointerCast ||
@@ -4135,8 +5204,11 @@ private:
         continue;
       const Stmt *Elt = CS->getStmt();
       InUnsafeCode = S.isInSafeCUnsafeRegion(Elt->getBeginLoc());
-      if (Check)
+      if (Check) {
         checkAt(Elt);
+        if (const auto *CE = dyn_cast<CallExpr>(Elt); CE && St->Live)
+          checkRestrict(CE);
+      }
       if (St->Live) {
         transfer(Elt);
         armDone(Elt);
@@ -4154,13 +5226,37 @@ private:
   }
 
   void entryFacts() {
-    for (const ParmVarDecl *P : getParams())
+    for (const ParmVarDecl *P : getParams()) {
       if (auto X = intVar(P))
         addRange(*X, P->getType());
+      if (isPtrVar(P)) {
+        ObjSet O;
+        if (restrictParam(P))
+          O.add(P);
+        else
+          O.Outside = true;
+        St->Objs[P] = O;
+      }
+    }
     // Every caller proved the preconditions, as these atoms.
-    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
       assumeCond(contracts(FD).Pre,
                  [&](const CLeaf &L) { return paramTerm(L); });
+      for (const CLeaf &L : contracts(FD).PreTerminated) {
+        if (L.K != CLeaf::Param || L.Idx >= FD->getNumParams())
+          continue;
+        const ParmVarDecl *P = FD->getParamDecl(L.Idx);
+        if (isPtrVar(P)) {
+          VarId GO = ghost(GhostOff, P), GC = ghost(GhostCnt, P);
+          St->Unit[P] = 1;
+          assertLE(Term::cst(0), Term::var(GO), 0);
+          assertLE(Term::var(GO), Term::var(GC), 0);
+        }
+        PtrVal W = wholeOf(P);
+        if (W.Known)
+          assumeTerminated(W.Off, W.Nul, W.Cnt);
+      }
+    }
   }
   ArrayRef<ParmVarDecl *> getParams() const {
     if (const auto *FD = dyn_cast<FunctionDecl>(D))
@@ -4180,15 +5276,20 @@ void Analyzer::run() {
   findFreshVars(D->getBody());
   findArms(D->getBody());
   findEscapes(D->getBody(), nullptr);
+  checkWrites();
+  findRestrictCalls();
+  deriveIndexedOffsets(D->getBody());
   const auto *FD = dyn_cast<FunctionDecl>(D);
-  bool HasPost = FD && !contracts(FD).Post.empty();
+  bool HasPost = FD && (!contracts(FD).Post.empty() ||
+                        !contracts(FD).PostTerminated.empty() ||
+                        !contracts(FD).PostTerminatedIfNonZero.empty());
   if (HasPost) {
     checkPostParams();
     for (const ReturnStmt *RS : Col.Returns)
       if (const Expr *RV = RS->getRetValue())
         Col.Obls.push_back({RV, OblKind::Post, RS});
   }
-  if (Col.Obls.empty() && !HasPost)
+  if (Col.Obls.empty() && !HasPost && RestrictCalls.empty())
     return;
   for (unsigned I = 0; I < Col.Obls.size(); ++I) {
     const Obligation &O = Col.Obls[I];
@@ -4200,6 +5301,7 @@ void Analyzer::run() {
     Triggers[T].push_back(I);
   }
   if (!G) {
+    reportRestrictCalls();
     record();
     return;
   }
@@ -4276,6 +5378,8 @@ void Analyzer::run() {
     }
   }
 
+  if (GaveUp)
+    reportRestrictCalls();
   if (!GaveUp) {
     bool ReportedEnd = false;
     for (const CFGBlock *B : *G) {
@@ -4301,6 +5405,18 @@ void Analyzer::run() {
 void Analyzer::checkPostParams() {
   const auto *FD = cast<FunctionDecl>(D);
   llvm::SmallDenseSet<unsigned, 4> Done;
+  const FnContracts &C = contracts(FD);
+  for (const CLeaf &L : llvm::concat<const CLeaf>(
+           C.PostTerminated, C.PostTerminatedIfNonZero)) {
+    if (L.K != CLeaf::Param || L.Idx >= FD->getNumParams() ||
+        !Done.insert(L.Idx).second)
+      continue;
+    const ParmVarDecl *P = FD->getParamDecl(L.Idx);
+    auto It = Col.ParamWrites.find(P);
+    if (It != Col.ParamWrites.end())
+      S.SafeCDiag(It->second.first, "contract-post-param")
+          << P << FD << (It->second.second ? 1 : 0);
+  }
   for (const CCmp &Cmp : contracts(FD).Post)
     for (const CAtom &A : Cmp.Atoms)
       for (const CLeaf *L : {&A.X, &A.Y}) {
@@ -4607,6 +5723,33 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
     return text(ME->getBase()->IgnoreImpCasts()) +
            (ME->isArrow() ? "->" : ".") + FD->getNameAsString();
   };
+  if (F.Terminated >= 0 && O.Kind == OblKind::Pre) {
+    const auto *CE = cast<CallExpr>(E);
+    const CLeaf &L = contracts(CE->getDirectCallee()).PreTerminated[F.Terminated];
+    S.SafeCDiag(CE->getExprLoc(), "contract-pre")
+        << ("_Terminated(" +
+            (L.Idx < CE->getNumArgs()
+                 ? text(CE->getArg(L.Idx)->IgnoreImpCasts())
+                 : std::string("?")) +
+            ")")
+        << CE->getDirectCallee();
+    return;
+  }
+  if (F.Terminated >= 0 && O.Kind == OblKind::Post) {
+    const auto *Fn = cast<FunctionDecl>(D);
+    const FnContracts &C = contracts(Fn);
+    const CLeaf &L =
+        unsigned(F.Terminated) < C.PostTerminated.size()
+            ? C.PostTerminated[F.Terminated]
+            : C.PostTerminatedIfNonZero[F.Terminated - C.PostTerminated.size()];
+    S.SafeCDiag(cast<ReturnStmt>(O.At)->getReturnLoc(), "contract-post")
+        << ("_Terminated(" +
+            (L.K == CLeaf::Result ? text(E->IgnoreImpCasts())
+                                  : Fn->getParamDecl(L.Idx)->getNameAsString()) +
+            ")")
+        << Fn;
+    return;
+  }
   switch (O.Kind) {
   case OblKind::Pre: {
     const auto *CE = cast<CallExpr>(E);
@@ -4878,15 +6021,33 @@ static void checkRedeclOf(Sema &S, const FunctionDecl *FD,
     return;
   const ASTContext &Ctx = S.getASTContext();
   CCond Mine, Theirs;
-  if (!readContracts<A>(Ctx, K, FD, Mine) ||
-      !readContracts<A>(Ctx, K, First, Theirs))
+  llvm::SmallVector<CLeaf, 1> MineTerminated, TheirTerminated;
+  CExtra MineExtra, TheirExtra;
+  if (!readContracts<A>(Ctx, K, FD, Mine, MineTerminated, &MineExtra) ||
+      !readContracts<A>(Ctx, K, First, Theirs, TheirTerminated, &TheirExtra))
     return;
   SourceLocation Loc = (*Own.begin())->getLocation();
-  if (Theirs.empty()) {
+  const SourceManager &SM = S.getSourceManager();
+  auto NoBodyBefore = [&] {
+    return llvm::none_of(
+        S.getASTContext().getTranslationUnitDecl()->decls(),
+        [&](const Decl *Other) {
+          const auto *Fn = dyn_cast<FunctionDecl>(Other);
+          return Fn && Fn->doesThisDeclarationHaveABody() &&
+                 !SM.isInSystemHeader(Fn->getLocation()) &&
+                 SM.isBeforeInTranslationUnit(Fn->getLocation(),
+                                              FD->getLocation());
+        });
+  };
+  if (restatesLibraryHeader(S.getPreprocessor(), FD) &&
+      (K == SafeCContractKind::Post || NoBodyBefore()))
+    return;
+  if (Theirs.empty() && TheirTerminated.empty() && TheirExtra == CExtra()) {
     S.SafeCDiag(Loc, "contract-redecl") << FD << int(K);
     return;
   }
-  bool Same = Mine.size() == Theirs.size();
+  bool Same = Mine.size() == Theirs.size() &&
+              MineTerminated == TheirTerminated && MineExtra == TheirExtra;
   for (unsigned I = 0; Same && I < Mine.size(); ++I)
     Same = Mine[I].Atoms == Theirs[I].Atoms;
   if (!Same)

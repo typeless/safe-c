@@ -189,4 +189,8 @@ union holds {
   struct one o; // expected-error {{'o' holds 'struct one', which has an invariant, so it cannot be in a union}}
   int i;
 };
+
+// _Terminated names a pointer to bytes.
+int wide_terminated(int *__counted_by(n) b, size_t n) _Pre(_Terminated(b)); // expected-error {{_Terminated takes a parameter or 'return' that points to bytes}} \
+    // expected-error {{'_Terminated(b)' cannot be in a _Pre condition, which compares parameters, integer constants and 'sizeof', added and subtracted, joined by '&&'}}
 #endif

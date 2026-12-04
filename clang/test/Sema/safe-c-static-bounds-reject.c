@@ -81,6 +81,28 @@ int call_kills(struct buf *b, size_t i) {
   return 0;
 }
 
+size_t shrink(struct buf *b);
+int call_in_condition_kills(struct buf *b, size_t i) {
+  if (i < b->len && shrink(b) > 0)
+    return b->data[i]; // expected-error {{Safe C cannot prove 'i < b->len' for 'b->data[i]' ('b->data' holds 'b->len' elements)}} \
+                          expected-note {{'i' is a parameter}}
+  return 0;
+}
+
+int call_in_nested_condition_kills(struct buf *b, size_t i, int k) {
+  if ((i < b->len && shrink(b) > 0) && k)
+    return b->data[i]; // expected-error {{Safe C cannot prove 'i < b->len' for 'b->data[i]' ('b->data' holds 'b->len' elements)}} \
+                          expected-note {{'i' is a parameter}}
+  return 0;
+}
+
+int call_in_negated_condition_kills(struct buf *b, size_t i) {
+  if (!(i >= b->len || shrink(b) == 0))
+    return b->data[i]; // expected-error {{Safe C cannot prove 'i < b->len' for 'b->data[i]' ('b->data' holds 'b->len' elements)}} \
+                          expected-note {{'i' is a parameter}}
+  return 0;
+}
+
 int deref(int i) {
   int a[4] = {0};
   int *p = a;
@@ -413,4 +435,119 @@ void tv_set(struct tv *v, char *_Owned __counted_by(n) q, size_t n) {
     return;
   }
   _Set(v->p, v->cap, q, n); // expected-error {{after this write to 'v->cap'}} expected-note {{}}
+}
+
+// A byte other than zero stored in the buffer may overwrite its terminator.
+int scan_after_overwrite(const char *__counted_by(n) src, size_t n, size_t k) {
+  char buf[16];
+  size_t i = 0;
+  for (; i < 15 && i < n; i++)
+    buf[i] = src[i];
+  if (i >= 16)
+    return 0;
+  buf[i] = 0;
+  if (k < 16)
+    buf[k] = 'x';
+  char *p = buf;
+  while (*p) // expected-error {{Safe C cannot prove '*p' is in bounds: 'p' may point outside its bounds here}} \
+             // expected-note {{index the object from its start ('v[i]') and check the index, as in 'if (i >= n) return -1;'}}
+    p++;
+  return 0;
+}
+
+// A call that receives the buffer may overwrite its terminator.
+void scribble(char *__counted_by(n) b, size_t n);
+int scan_after_call(const char *__counted_by(n) src, size_t n) {
+  char buf[16];
+  size_t i = 0;
+  for (; i < 15 && i < n; i++)
+    buf[i] = src[i];
+  if (i >= 16)
+    return 0;
+  buf[i] = 0;
+  scribble(buf, 16);
+  char *p = buf;
+  while (*p) // expected-error {{Safe C cannot prove '*p' is in bounds: 'p' may point outside its bounds here}} \
+             // expected-note {{index the object from its start ('v[i]') and check the index, as in 'if (i >= n) return -1;'}}
+    p++;
+  return 0;
+}
+
+// _Terminated is checked at each return and at each call.
+static char *__bidi_indexable step_past(char *__bidi_indexable s)
+    _Pre(_Terminated(s)) _Post(_Terminated(return)) {
+  return s + 1; // expected-error {{Safe C cannot prove '_Terminated(s + 1)' at this return from 'step_past'}}
+}
+int unterminated(char *__counted_by(n) b, size_t n) {
+  return *step_past(b); // expected-error {{Safe C cannot prove '_Terminated(b)' for this call to 'step_past'}}
+}
+
+// A call may overwrite the terminator of a buffer it receives, whatever its
+// body does.
+static void put_x(char *__counted_by(n) b, size_t n) {
+  if (n > 0)
+    b[0] = 'x';
+}
+static void copy_x(char *__counted_by(n) b, size_t n) {
+  if (n > 0)
+    memcpy(b, "x", 1);
+}
+static void bump(char *__counted_by(n) b, size_t n) {
+  if (n > 0)
+    ++*b;
+}
+int scan_after_copy(void) {
+  char buf[16] = "";
+  copy_x(buf, sizeof buf);
+  bump(buf, sizeof buf);
+  char *p = buf;
+  while (*p) // expected-error {{Safe C cannot prove '*p' is in bounds: 'p' may point outside its bounds here}} \
+             // expected-note {{index the object from its start ('v[i]') and check the index, as in 'if (i >= n) return -1;'}}
+    p++;
+  return 0;
+}
+int scan_after_bump(void) {
+  char buf[16] = "";
+  bump(buf, sizeof buf);
+  char *p = buf;
+  while (*p) // expected-error {{Safe C cannot prove '*p' is in bounds: 'p' may point outside its bounds here}} \
+             // expected-note {{index the object from its start ('v[i]') and check the index, as in 'if (i >= n) return -1;'}}
+    p++;
+  return 0;
+}
+int scan_after_put(void) {
+  char buf[16] = "";
+  put_x(buf, sizeof buf);
+  char *p = buf;
+  while (*p) // expected-error {{Safe C cannot prove '*p' is in bounds: 'p' may point outside its bounds here}} \
+             // expected-note {{index the object from its start ('v[i]') and check the index, as in 'if (i >= n) return -1;'}}
+    p++;
+  return 0;
+}
+
+// A guarded post gives no fact where the result may be zero, and the callee
+// proves it at each return.
+int read_into(char *__counted_by(n) s, int n)
+    _Post(return == 0 || _Terminated(s));
+int overwrite(char *__counted_by(n) s, int n);
+int take_name(const char *s _Noescape);
+int read_unchecked(void) {
+  char a[8];
+  read_into(a, 8);
+  return take_name(a); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
+}
+int read_then_overwrite(void) {
+  char a[8];
+  if (read_into(a, 8) && overwrite(a, 8))
+    return take_name(a); // expected-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
+  return 0;
+}
+int read_nothing(char *__counted_by(n) s, int n)
+    _Post(return == 0 || _Terminated(s)) {
+  return n; // expected-error {{Safe C cannot prove '_Terminated(s)' at this return from 'read_nothing'}}
+}
+int past_len(void) {
+  char a[8] = "x";
+  return a[strlen(a) + 1]; // expected-error {{Safe C cannot prove}} \
+                           // expected-note {{check it before the access, for example: if (strlen(a) + 1 >= 8) return -1;}}
 }
