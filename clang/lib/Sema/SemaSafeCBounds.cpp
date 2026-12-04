@@ -327,15 +327,28 @@ static void joinInto(State &A, const State &B) {
   A.keepNonTermOf(B);
 }
 
+using Thresholds = llvm::DenseMap<uint64_t, llvm::SmallVector<int64_t, 4>>;
+
 /// Keeps only what Old already said and New still says, unweakened: the facts
-/// at a loop head are the ones the back edge preserves.
-static void widen(State &New, const State &Old) {
+/// at a loop head are the ones the back edge preserves. A weakened bound
+/// rises to the next bound a branch condition states for the same pair
+/// instead, if there is one.
+static void widen(State &New, const State &Old, const Thresholds &Cands) {
   if (!Old.Live || !New.Live)
     return;
   llvm::SmallVector<uint64_t, 8> Del;
   for (auto &[K, V] : New.D) {
     auto It = Old.D.find(K);
-    if (It == Old.D.end() || V > It->second)
+    if (It != Old.D.end() && V <= It->second)
+      continue;
+    std::optional<int64_t> Next;
+    if (auto C = Cands.find(K); C != Cands.end())
+      for (int64_t T : C->second)
+        if (T >= V && (!Next || T < *Next))
+          Next = T;
+    if (Next)
+      V = *Next;
+    else
       Del.push_back(K);
   }
   for (uint64_t K : Del)
@@ -5348,9 +5361,68 @@ void Analyzer::run() {
   entryFacts();
   In[&G->getEntry()] = Entry;
 
+  Thresholds Cands;
+  {
+    State Scratch = Entry;
+    St = &Scratch;
+    auto Bare = [&](const Expr *E) {
+      for (;;) {
+        E = E->IgnoreParens();
+        const auto *CE = dyn_cast<CastExpr>(E);
+        if (!CE ||
+            (CE->getCastKind() != CK_IntegralCast &&
+             CE->getCastKind() != CK_NoOp) ||
+            !CE->getSubExpr()->getType()->isIntegralOrEnumerationType())
+          return E;
+        E = CE->getSubExpr();
+      }
+    };
+    auto Record = [&](Term X, Term Y, int64_t C) {
+      if (!X.Known || !Y.Known || X.V == Y.V || (X.V != Zero && X.S != 1) ||
+          (Y.V != Zero && Y.S != 1))
+        return;
+      int64_t Bound, Past;
+      if (addOv(C, Y.C, Bound) || addOv(Bound, -X.C, Bound) ||
+          addOv(Bound, 1, Past))
+        return;
+      auto &L = Cands[State::key(X.V, Y.V)];
+      L.push_back(Bound);
+      L.push_back(Past);
+    };
+    std::function<void(const Expr *)> Collect = [&](const Expr *E) {
+      E = E->IgnoreParenImpCasts();
+      const auto *BO = dyn_cast<BinaryOperator>(E);
+      if (!BO)
+        return;
+      if (BO->isLogicalOp()) {
+        Collect(BO->getLHS());
+        Collect(BO->getRHS());
+        return;
+      }
+      if (!BO->isRelationalOp())
+        return;
+      const Expr *L = Bare(BO->getLHS()), *R = Bare(BO->getRHS());
+      if (!L->getType()->isIntegralOrEnumerationType() ||
+          !R->getType()->isIntegralOrEnumerationType() ||
+          L->HasSideEffects(Ctx) || R->HasSideEffects(Ctx))
+        return;
+      Term TL = evalInt(L), TR = evalInt(R);
+      bool Strict = BO->getOpcode() == BO_LT || BO->getOpcode() == BO_GT;
+      if (BO->getOpcode() == BO_GT || BO->getOpcode() == BO_GE)
+        std::swap(TL, TR);
+      Record(TL, TR, Strict ? -1 : 0);
+      Record(TR, TL, Strict ? 0 : -1);
+    };
+    for (const CFGBlock *B : RPO)
+      if (B->succ_size() == 2)
+        if (const auto *Cond = dyn_cast_or_null<Expr>(
+                B->getTerminatorCondition(/*StripParens=*/false)))
+          Collect(Cond);
+    dropTemps();
+  }
+
   // Iterate to a fixed point, widening at loop heads.
   llvm::DenseMap<const CFGBlock *, unsigned> Visits;
-  llvm::DenseMap<const CFGBlock *, unsigned> BackEdgeJoins;
   std::set<unsigned> Work{0};
   bool GaveUp = false;
   while (!Work.empty()) {
@@ -5379,8 +5451,8 @@ void Analyzer::run() {
       State &Old = In[Succ];
       State New = Old;
       joinInto(New, Out);
-      if (Index[Succ] <= BI && ++BackEdgeJoins[Succ] > 1)
-        widen(New, Old);
+      if (Index[Succ] <= BI)
+        widen(New, Old, Cands);
       if (!(New == Old)) {
         Old = std::move(New);
         Work.insert(Index[Succ]);

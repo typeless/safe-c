@@ -465,8 +465,8 @@ size_t cleared_length(char *__counted_by(n) s, size_t n) {
   return strlen(s);
 }
 
-// A loop bound that differs at entry (num - 2) and after one pass (num - 1)
-// still holds after the loop, also when the index is read through a cast.
+// A loop bound the condition gives (i <= num - 1) holds after the loop,
+// whatever bound holds at entry, also when the index is read through a cast.
 int fill_and_end(char *__counted_by(num) str, int num) _Pre(num >= 2) {
   int i = 0;
   while (i < num - 1)
@@ -491,5 +491,27 @@ size_t fill_through_cast(char *__counted_by(num) str, int num) _Pre(num >= 2) {
   while ((int)i < num - 1)
     str[i++] = 'a';
   str[i] = 0;
+  return i;
+}
+int fill_from_far(char *__counted_by(num) str, int num) _Pre(num >= 100) {
+  int i = 0;
+  while (i < num - 1)
+    str[i++] = 'a';
+  str[i] = 0;
+  return i;
+}
+size_t fill_after_guard(char *__counted_by(num) str, int num) {
+  size_t i = 0;
+  if (num < 512)
+    return 0;
+  while ((int)i < num - 1)
+    str[i++] = 'a';
+  str[i] = 0;
+  return i;
+}
+size_t fill_whole_through_cast(char *__counted_by(num) str, int num) _Pre(num >= 1) {
+  size_t i = 0;
+  while ((int)i < num)
+    str[i++] = 'a';
   return i;
 }

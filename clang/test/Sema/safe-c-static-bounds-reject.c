@@ -560,3 +560,13 @@ int fill_past_end(char *__counted_by(num) str, int num) _Pre(num >= 2) {
               // expected-note {{check it before the access, for example: if (i >= num) return -1;}}
   return i;
 }
+
+size_t fill_without_room(char *__counted_by(num) str, int num) {
+  size_t i = 0;
+  while ((int)i < num - 1)
+    str[i++] = 'a'; // expected-error {{Safe C cannot prove 'i++ < num' for 'str[i++]'}} \
+                    // expected-note {{check it before the access, for example: if (i++ >= num) return -1;}}
+  str[i] = 0; // expected-error {{Safe C cannot prove 'i < num' for 'str[i]'}} \
+              // expected-note {{check it before the access, for example: if (i >= num) return -1;}}
+  return i;
+}

@@ -42,10 +42,11 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   `i++`/`i += c` updates, shifted); address-taken or escaped variables carry no
   facts; a call kills facts on globals and on counts reachable through
   pointers.
-- Loops: facts at the head are those stable across the back edge. The first
-  back edge into a head is joined; from the second on, widening drops what
-  changed. A bound that moves once (entry `i <= num - 2`, after one pass
-  `i <= num - 1`) is kept.
+- Loops: facts at the head are those stable across the back edge. A bound
+  that weakens rises to the next bound a branch condition of the function
+  states for the same two values (read through integral casts), or to one
+  more than it; with none, it is dropped. `while (i < num - 1)` keeps
+  `i <= num - 1` at the head whatever bound held at entry.
 - A bound is proved from a stored fact, from the two variables' own bounds,
   or through one other variable (`i - num <= -1` and `num <= INT_MAX` give
   `i <= INT_MAX - 1`); there is no longer path search.
