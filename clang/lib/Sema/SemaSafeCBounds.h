@@ -17,6 +17,7 @@
 
 namespace clang {
 class AnalysisDeclContext;
+class CallExpr;
 class ASTContext;
 class Decl;
 class Expr;
@@ -26,6 +27,8 @@ class QualType;
 class RecordDecl;
 class Sema;
 class SourceLocation;
+class ValueDecl;
+class ParmVarDecl;
 class VarDecl;
 
 /// Proves or reports every bounds obligation in one function or block body,
@@ -39,6 +42,30 @@ enum class SafeCContractKind { Pre, Post, Invariant };
 /// sums and differences of parameters, 'return' or fields, and constants);
 /// reports it if not. D is the function or struct it is written on.
 bool checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K, Expr *Cond);
+
+/// The typedef in T whose _Pre and _Post a call through a value of type T
+/// uses, or null.
+const Decl *safeCTypeContract(QualType T);
+
+/// The declaration whose _Pre and _Post a call through VD uses: VD, the same
+/// parameter of another declaration of its function, or a typedef in its
+/// type; null if none has one.
+const Decl *safeCPointerContract(const ValueDecl *VD);
+
+/// The parameter that receives argument I of CE, as its callee's type is
+/// written; or null.
+const ParmVarDecl *safeCArgParam(const CallExpr *CE, unsigned I);
+
+/// The typedef in FD's result type, as written, whose _Pre and _Post a
+/// returned function pointer must have; or null.
+const Decl *safeCResultContract(const FunctionDecl *FD);
+
+/// A and B (each a function or a declaration of a function pointer) promise
+/// and require the same.
+bool safeCSameContracts(Sema &S, const Decl *A, const Decl *B);
+
+/// D (a function or a declaration of a function pointer) has a _Pre.
+bool safeCHasPre(Sema &S, const Decl *D);
 
 /// A redeclaration of a function repeats the contracts of its first
 /// declaration exactly, or has none.

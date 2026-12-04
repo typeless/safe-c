@@ -145,9 +145,10 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
 
 - `_Pre`: each direct call proves it at the call (error at the call, a note
   at the condition, a note with the check); the body starts with it. A
-  function with a `_Pre` is used only by direct calls: taking its address is
-  an error, since a call through the pointer proves nothing (as lock
-  annotations). `main` cannot have one.
+  function with a `_Pre` is used only by direct calls, or stored where the
+  contract is the same (see function pointers below); any other use of its
+  address is an error, since a call through the pointer would prove nothing
+  (as lock annotations). `main` cannot have one.
 - `_Post`: each `return` proves it, with `return` the returned value after
   conversion to the result type and each parameter its value at entry. A
   parameter a `_Post` names may not be assigned, incremented or have its
@@ -156,12 +157,28 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   the argument values are recorded as they were at the call (the call may
   change what an argument expression reads); the atoms relate them, and the
   variable the result is stored in carries them. A call through a pointer
-  gets nothing.
+  without a contract gets nothing.
 - Redeclarations: contracts are read from the first declaration. A later one
   repeats them exactly (same conditions in the same order) or has none;
   anything else is an error at the end of the file, because a call checked
   before the later declaration did not prove what it adds. safec.h is
   included first, so a contract written there is on the first declaration.
+- Function pointers: `_Pre` and `_Post` may also go on a declaration of a
+  pointer to a function (a typedef, a field, a parameter or a variable),
+  where the conditions name the parameters of the pointed-to type. A call
+  through the declaration, or through any value whose type as written names
+  the typedef, proves and gets the contract as a direct call would. A
+  parameter's contract may be written on any declaration of its function.
+  The contract is read from the type as written, because bounds safety
+  rebuilds pointer types without the typedef. Storing into such a
+  declaration (initializer, assignment, field of an initializer list, call
+  argument, `return` from a function whose result type names the typedef, a
+  cast to it) requires a function or pointer with the same contract, the
+  same conditions in the same order; each arm of `?:` is checked, null is
+  allowed, anything else is an error. Copying out of one into a pointer
+  without the contract is an error if it has a `_Pre`; a copy of one with
+  only a `_Post` is allowed and loses the `_Post`. A contract on any other
+  declaration is an error.
 - `_Invariant`: see below.
 - Contracts are checked and used only by the static prover. Under
   `-fsafe-c-bounds=runtime` nothing relies on them. Calls and writes inside

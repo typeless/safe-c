@@ -395,6 +395,31 @@ struct CCmp {
 };
 using CCond = llvm::SmallVector<CCmp, 2>;
 
+/// The parameters and result a contract on D names: D's own if D is a
+/// function, else those of the function D's type points to as written.
+struct Proto {
+  llvm::ArrayRef<ParmVarDecl *> Params;
+  QualType Ret;
+};
+static std::optional<Proto> protoOf(const Decl *D) {
+  if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    return Proto{FD->parameters(), FD->getReturnType()};
+  const TypeSourceInfo *TSI = nullptr;
+  if (const auto *DD = dyn_cast<DeclaratorDecl>(D))
+    TSI = DD->getTypeSourceInfo();
+  else if (const auto *TD = dyn_cast<TypedefNameDecl>(D))
+    TSI = TD->getTypeSourceInfo();
+  if (!TSI)
+    return std::nullopt;
+  auto PTL = TSI->getTypeLoc().getAsAdjusted<PointerTypeLoc>();
+  if (!PTL)
+    return std::nullopt;
+  auto FTL = PTL.getPointeeLoc().getAsAdjusted<FunctionProtoTypeLoc>();
+  if (!FTL)
+    return std::nullopt;
+  return Proto{FTL.getParams(), FTL.getTypePtr()->getReturnType()};
+}
+
 enum class CErr {
   None,
   Form,     // not allowed in a condition
@@ -512,11 +537,10 @@ public:
   }
   bool readIfNonZero(const BinaryOperator *BO, CCond &Out) {
     const auto *Eq = dyn_cast<BinaryOperator>(BO->getLHS()->IgnoreParenImpCasts());
-    const auto *FD = dyn_cast<FunctionDecl>(Owner);
-    if (K != SafeCContractKind::Post || Guarded || !FD || !Eq ||
+    auto P = protoOf(Owner);
+    if (K != SafeCContractKind::Post || Guarded || !P || !Eq ||
         Eq->getOpcode() != BO_EQ ||
-        !(FD->getReturnType()->isIntegralOrEnumerationType() ||
-          FD->getReturnType()->isPointerType()))
+        !(P->Ret->isIntegralOrEnumerationType() || P->Ret->isPointerType()))
       return fail(BO, CErr::Form);
     auto L = name(Eq->getLHS());
     std::optional<llvm::APSInt> Z =
@@ -530,7 +554,7 @@ public:
     return Ok;
   }
   bool readWrites(const CallExpr *CE) {
-    if (K != SafeCContractKind::Post || !isa<FunctionDecl>(Owner))
+    if (K != SafeCContractKind::Post || !protoOf(Owner))
       return fail(CE, CErr::Form);
     bool Zero =
         CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
@@ -546,18 +570,16 @@ public:
     return true;
   }
   bool readTerminated(const CallExpr *CE) {
-    const auto *FD = dyn_cast<FunctionDecl>(Owner);
-    if (K == SafeCContractKind::Invariant || !FD || CE->getNumArgs() != 1 ||
-        (K == SafeCContractKind::Post && FD->getReturnType()->isVoidType()))
+    auto P = protoOf(Owner);
+    if (K == SafeCContractKind::Invariant || !P || CE->getNumArgs() != 1 ||
+        (K == SafeCContractKind::Post && P->Ret->isVoidType()))
       return fail(CE, CErr::Form);
     auto L = name(CE->getArg(0));
     if (!L)
       return false;
     if (L->K != CLeaf::Param && L->K != CLeaf::Result)
       return fail(CE, CErr::Form);
-    QualType T = L->K == CLeaf::Result
-                     ? FD->getReturnType()
-                     : FD->getParamDecl(L->Idx)->getType();
+    QualType T = L->K == CLeaf::Result ? P->Ret : P->Params[L->Idx]->getType();
     if (!T->isPointerType() || T->getPointeeType()->isIncompleteType() ||
         Ctx.getTypeSizeInChars(T->getPointeeType()).getQuantity() != 1)
       return fail(CE, CErr::Form);
@@ -582,14 +604,14 @@ public:
       return std::nullopt;
     const ValueDecl *VD = DRE->getDecl();
     CLeaf L;
-    if (const auto *P = dyn_cast<ParmVarDecl>(VD)) {
-      const auto *FD = dyn_cast<FunctionDecl>(Owner);
-      if (K == SafeCContractKind::Invariant || !FD ||
-          P->getFunctionScopeIndex() >= FD->getNumParams() ||
-          FD->getParamDecl(P->getFunctionScopeIndex()) != P)
+    if (const auto *Parm = dyn_cast<ParmVarDecl>(VD)) {
+      auto P = protoOf(Owner);
+      unsigned I = Parm->getFunctionScopeIndex();
+      if (K == SafeCContractKind::Invariant || !P || I >= P->Params.size() ||
+          P->Params[I] != Parm)
         return failLeaf(E, CErr::Foreign);
       L.K = CLeaf::Param;
-      L.Idx = P->getFunctionScopeIndex();
+      L.Idx = I;
     } else if (isResultDecl(VD)) {
       if (K != SafeCContractKind::Post)
         return failLeaf(E, CErr::Form);
@@ -792,22 +814,21 @@ static bool restatesLibraryHeader(const Preprocessor &PP,
   return false;
 }
 
-static FnContracts contractsOf(const ASTContext &Ctx, const Preprocessor &PP,
-                               const FunctionDecl *FD) {
+static bool hasContract(const Decl *D) {
+  return D->hasAttr<SafeCPreAttr>() || D->hasAttr<SafeCPostAttr>();
+}
+
+/// The _Pre and _Post written on Owner, read; the parts that do not read are
+/// left empty (they were reported where they were written).
+static FnContracts readFnContracts(const ASTContext &Ctx, const Decl *Owner) {
   FnContracts C;
-  const FunctionDecl *First = FD->getFirstDecl();
-  if (!First->hasAttr<SafeCPreAttr>() && !First->hasAttr<SafeCPostAttr>())
-    for (const FunctionDecl *R : FD->redecls())
-      if (restatesLibraryHeader(PP, R) &&
-          (R->hasAttr<SafeCPreAttr>() || R->hasAttr<SafeCPostAttr>()))
-        First = R;
-  if (!readContracts<SafeCPreAttr>(Ctx, SafeCContractKind::Pre, First, C.Pre,
+  if (!readContracts<SafeCPreAttr>(Ctx, SafeCContractKind::Pre, Owner, C.Pre,
                                    C.PreTerminated)) {
     C.Pre.clear();
     C.PreTerminated.clear();
   }
   CExtra X;
-  if (readContracts<SafeCPostAttr>(Ctx, SafeCContractKind::Post, First,
+  if (readContracts<SafeCPostAttr>(Ctx, SafeCContractKind::Post, Owner,
                                    C.Post, C.PostTerminated, &X)) {
     C.PostTerminatedIfNonZero = X.IfNonZero;
     C.HasWrites = X.HasWrites;
@@ -817,11 +838,76 @@ static FnContracts contractsOf(const ASTContext &Ctx, const Preprocessor &PP,
     C.Post.clear();
     C.PostTerminated.clear();
   }
+  return C;
+}
+
+static FnContracts contractsOf(const ASTContext &Ctx, const Preprocessor &PP,
+                               const FunctionDecl *FD) {
+  const FunctionDecl *First = FD->getFirstDecl();
+  if (!hasContract(First))
+    for (const FunctionDecl *R : FD->redecls())
+      if (restatesLibraryHeader(PP, R) && hasContract(R))
+        First = R;
+  FnContracts C = readFnContracts(Ctx, First);
   if (C.Pre.empty() && C.Post.empty() && C.PreTerminated.empty() &&
       C.PostTerminated.empty() && C.PostTerminatedIfNonZero.empty() &&
       !C.HasWrites)
     libraryPost(Ctx, FD, C);
   return C;
+}
+
+/// What a call names as its callee: the function, or the variable, parameter
+/// or field it calls through; null for any other callee expression.
+static const ValueDecl *calleeNamed(const CallExpr *CE) {
+  if (const FunctionDecl *FD = CE->getDirectCallee())
+    return FD;
+  const Expr *E = CE->getCallee();
+  for (;;) {
+    E = E->IgnoreParenImpCasts();
+    const auto *UO = dyn_cast<UnaryOperator>(E);
+    if (!UO || UO->getOpcode() != UO_Deref)
+      break;
+    E = UO->getSubExpr();
+  }
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+    return DRE->getDecl();
+  if (const auto *ME = dyn_cast<MemberExpr>(E))
+    return ME->getMemberDecl();
+  return nullptr;
+}
+
+/// The declaration whose contract a call uses: its callee, or the pointer
+/// declaration it calls through; null if there is none.
+static const Decl *calleeContractDecl(const CallExpr *CE) {
+  const ValueDecl *VD = calleeNamed(CE);
+  if (!VD)
+    return safeCTypeContract(CE->getCallee()->IgnoreParenImpCasts()->getType());
+  if (isa<FunctionDecl>(VD))
+    return VD;
+  return safeCPointerContract(VD);
+}
+
+static bool sameContracts(const FnContracts &A, const FnContracts &B) {
+  auto SameCond = [](const CCond &X, const CCond &Y) {
+    if (X.size() != Y.size())
+      return false;
+    for (size_t I = 0; I < X.size(); ++I)
+      if (X[I].Atoms != Y[I].Atoms)
+        return false;
+    return true;
+  };
+  return SameCond(A.Pre, B.Pre) && SameCond(A.Post, B.Post) &&
+         A.PreTerminated == B.PreTerminated &&
+         A.PostTerminated == B.PostTerminated &&
+         A.PostTerminatedIfNonZero == B.PostTerminatedIfNonZero &&
+         A.HasWrites == B.HasWrites && A.Writes == B.Writes &&
+         A.WritesZero == B.WritesZero;
+}
+
+static FnContracts contractsOfDecl(Sema &S, const Decl *D) {
+  if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    return contractsOf(S.getASTContext(), S.getPreprocessor(), FD);
+  return readFnContracts(S.getASTContext(), D);
 }
 
 /// The conjunction of a struct's _Invariant conditions.
@@ -960,7 +1046,7 @@ public:
   llvm::DenseSet<const Stmt *> Seen;
   /// For contracts: which callees have a _Pre, which fields an _Invariant
   /// names, which types hold a struct with one.
-  std::function<bool(const FunctionDecl *)> HasPre;
+  std::function<bool(const Decl *)> HasPre;
   std::function<bool(const FieldDecl *)> IsInvField;
   std::function<bool(QualType)> HoldsInv;
   llvm::SmallVector<const ReturnStmt *, 4> Returns;
@@ -1125,8 +1211,8 @@ private:
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
       if (isCtypeCall(CE))
         Obls.push_back({E, OblKind::Ctype});
-      if (const FunctionDecl *FD = CE->getDirectCallee();
-          FD && HasPre && HasPre(FD))
+      if (const Decl *Owner = calleeContractDecl(CE);
+          Owner && HasPre && HasPre(Owner))
         Obls.push_back({E, OblKind::Pre});
       // _Take zeroes the count: a write to a field an invariant may name.
       llvm::SmallVector<const FieldDecl *, 2> Counts;
@@ -1220,7 +1306,7 @@ class Analyzer {
   llvm::DenseMap<unsigned, bool> CVerdict;
   llvm::DenseMap<unsigned, Failure> CFailures;
 
-  llvm::DenseMap<const FunctionDecl *, FnContracts> FnCache;
+  llvm::DenseMap<const Decl *, FnContracts> FnCache;
   llvm::DenseMap<const RecordDecl *, CCond> InvCache;
   /// A call's result and its arguments' values, for its _Post.
   llvm::DenseMap<const CallExpr *, VarId> CallResults;
@@ -1230,9 +1316,9 @@ class Analyzer {
 public:
   Analyzer(Sema &S, const Decl *D, CFG *G)
       : S(S), Ctx(S.getASTContext()), D(D), G(G) {
-    Col.HasPre = [this](const FunctionDecl *FD) {
-      return !contracts(FD).Pre.empty() ||
-             !contracts(FD).PreTerminated.empty();
+    Col.HasPre = [this](const Decl *Owner) {
+      return !contracts(Owner).Pre.empty() ||
+             !contracts(Owner).PreTerminated.empty();
     };
     Col.IsInvField = [this](const FieldDecl *FD) { return isInvField(FD); };
     Col.HoldsInv = [this](QualType T) {
@@ -1599,7 +1685,14 @@ private:
   //===--- Contracts
   //--------------------------------------------------------===//
 
-  const FnContracts &contracts(const FunctionDecl *FD) {
+  const FnContracts &contracts(const Decl *Owner) {
+    const auto *FD = dyn_cast<FunctionDecl>(Owner);
+    if (!FD) {
+      auto It = FnCache.find(Owner);
+      if (It != FnCache.end())
+        return It->second;
+      return FnCache[Owner] = readFnContracts(Ctx, Owner);
+    }
     FD = FD->getCanonicalDecl();
     auto It = FnCache.find(FD);
     if (It != FnCache.end())
@@ -1963,7 +2056,7 @@ private:
     if (InUnsafeCode) {
       killNuls();
     } else if (W == LibcWrites::Unknown) {
-      killNulsMeeting(callWrites(CE, FD));
+      killNulsMeeting(callWrites(CE, calleeContractDecl(CE)));
       if (!ownershipChecked())
         for (const Expr *Arg : CE->arguments())
           if (Arg->getType()->isPointerType())
@@ -2033,8 +2126,8 @@ private:
   /// A call's _Post, after it: about its result, and the values its arguments
   /// had (the call may change what an argument expression reads).
   void transferCall(const CallExpr *CE) {
-    const FunctionDecl *FD = CE->getDirectCallee();
-    const FnContracts *C = FD ? &contracts(FD) : nullptr;
+    const Decl *Owner = calleeContractDecl(CE);
+    const FnContracts *C = Owner ? &contracts(Owner) : nullptr;
     if (!C || (C->Post.empty() && C->PostTerminated.empty() &&
                C->PostTerminatedIfNonZero.empty()))
       return callEffect(CE);
@@ -2108,10 +2201,10 @@ private:
         break;
     }
     const auto *CE = dyn_cast<CallExpr>(E);
-    const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
-    if (!FD)
+    const Decl *Owner = CE ? calleeContractDecl(CE) : nullptr;
+    if (!Owner)
       return;
-    for (const CLeaf &L : contracts(FD).PostTerminatedIfNonZero)
+    for (const CLeaf &L : contracts(Owner).PostTerminatedIfNonZero)
       if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
         restoreTerminated(CE->getArg(L.Idx));
   }
@@ -2222,7 +2315,8 @@ private:
   }
 
   bool provePre(const CallExpr *CE, Failure &F) {
-    const auto &PT = contracts(CE->getDirectCallee()).PreTerminated;
+    const FnContracts &C = contracts(calleeContractDecl(CE));
+    const auto &PT = C.PreTerminated;
     for (unsigned I = 0; I < PT.size(); ++I)
       if (PT[I].K != CLeaf::Param || PT[I].Idx >= CE->getNumArgs() ||
           !proveTerminated(evalPtr(CE->getArg(PT[I].Idx)))) {
@@ -2230,7 +2324,7 @@ private:
         return false;
       }
     return proveCond(
-        contracts(CE->getDirectCallee()).Pre,
+        C.Pre,
         [&](const CLeaf &L) -> Term {
           if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
             return evalInt(CE->getArg(L.Idx));
@@ -4426,8 +4520,8 @@ private:
       return objsOf(UO->getSubExpr());
     return std::nullopt;
   }
-  std::optional<ObjSet> callWrites(const CallExpr *CE, const FunctionDecl *FD) {
-    const FnContracts *C = FD ? &contracts(FD) : nullptr;
+  std::optional<ObjSet> callWrites(const CallExpr *CE, const Decl *Owner) {
+    const FnContracts *C = Owner ? &contracts(Owner) : nullptr;
     bool Declared = C && C->HasWrites;
     ObjSet W;
     W.Outside = !Declared;
@@ -5807,14 +5901,15 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
   };
   if (F.Terminated >= 0 && O.Kind == OblKind::Pre) {
     const auto *CE = cast<CallExpr>(E);
-    const CLeaf &L = contracts(CE->getDirectCallee()).PreTerminated[F.Terminated];
+    const Decl *Callee = calleeContractDecl(CE);
+    const CLeaf &L = contracts(Callee).PreTerminated[F.Terminated];
     S.SafeCDiag(CE->getExprLoc(), "contract-pre")
         << ("_Terminated(" +
             (L.Idx < CE->getNumArgs()
                  ? text(CE->getArg(L.Idx)->IgnoreImpCasts())
                  : std::string("?")) +
             ")")
-        << CE->getDirectCallee();
+        << (calleeNamed(CE) ? calleeNamed(CE) : cast<NamedDecl>(Callee));
     return;
   }
   if (F.Terminated >= 0 && O.Kind == OblKind::Post) {
@@ -5835,8 +5930,8 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
   switch (O.Kind) {
   case OblKind::Pre: {
     const auto *CE = cast<CallExpr>(E);
-    const FunctionDecl *FD = CE->getDirectCallee();
-    const CCond &C = contracts(FD).Pre;
+    const Decl *Callee = calleeContractDecl(CE);
+    const CCond &C = contracts(Callee).Pre;
     if (I >= C.size() || !C[I].Src)
       return;
     auto Leaf = [&](const CLeaf &L) -> std::string {
@@ -5844,10 +5939,12 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
         return text(CE->getArg(L.Idx)->IgnoreImpCasts());
       return "?";
     };
-    const Decl *Owner = FD->getFirstDecl();
+    const Decl *Owner = Callee;
+    if (const auto *FD = dyn_cast<FunctionDecl>(Callee))
+      Owner = FD->getFirstDecl();
     S.SafeCDiag(CE->getExprLoc(), "contract-pre")
         << renderCond(C[I].Src, Owner, SafeCContractKind::Pre, Leaf, false)
-        << FD;
+        << (calleeNamed(CE) ? calleeNamed(CE) : cast<NamedDecl>(Callee));
     S.SafeCDiag(C[I].Src->getExprLoc(), "contract-note-pre");
     S.SafeCDiag(CE->getExprLoc(), "contract-note-pre-check")
         << ("if (" +
@@ -6045,8 +6142,60 @@ static std::string srcText(Sema &S, const Expr *E) {
   return Out;
 }
 
+const Decl *clang::safeCTypeContract(QualType T) {
+  while (const auto *TT = T->getAs<TypedefType>()) {
+    if (hasContract(TT->getDecl()))
+      return TT->getDecl();
+    T = TT->desugar();
+  }
+  return nullptr;
+}
+
+const Decl *clang::safeCPointerContract(const ValueDecl *VD) {
+  if (const auto *Parm = dyn_cast<ParmVarDecl>(VD);
+      Parm && Parm->getFunctionScopeDepth() == 0)
+    if (const auto *F = dyn_cast<FunctionDecl>(Parm->getDeclContext()))
+      for (const FunctionDecl *R : F->redecls())
+        if (Parm->getFunctionScopeIndex() < R->getNumParams() &&
+            hasContract(R->getParamDecl(Parm->getFunctionScopeIndex())))
+          return R->getParamDecl(Parm->getFunctionScopeIndex());
+  if (hasContract(VD))
+    return VD;
+  if (const auto *DD = dyn_cast<DeclaratorDecl>(VD))
+    if (const TypeSourceInfo *TSI = DD->getTypeSourceInfo())
+      return safeCTypeContract(TSI->getType());
+  return safeCTypeContract(VD->getType());
+}
+
+const ParmVarDecl *clang::safeCArgParam(const CallExpr *CE, unsigned I) {
+  const ValueDecl *VD = calleeNamed(CE);
+  auto P = VD ? protoOf(VD) : std::nullopt;
+  if (!P || I >= P->Params.size())
+    return nullptr;
+  return P->Params[I];
+}
+
+const Decl *clang::safeCResultContract(const FunctionDecl *FD) {
+  if (FunctionTypeLoc FTL = FD->getFunctionTypeLoc())
+    return safeCTypeContract(FTL.getReturnLoc().getType());
+  return safeCTypeContract(FD->getReturnType());
+}
+
+bool clang::safeCSameContracts(Sema &S, const Decl *A, const Decl *B) {
+  return sameContracts(contractsOfDecl(S, A), contractsOfDecl(S, B));
+}
+
+bool clang::safeCHasPre(Sema &S, const Decl *D) {
+  FnContracts C = contractsOfDecl(S, D);
+  return !C.Pre.empty() || !C.PreTerminated.empty();
+}
+
 bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
                                    Expr *Cond) {
+  if (K != SafeCContractKind::Invariant && !protoOf(D)) {
+    S.SafeCDiag(Cond->getExprLoc(), "contract-target");
+    return false;
+  }
   CondReader R(S.getASTContext(), K, D);
   CCond C;
   int Which = int(K);
@@ -6077,14 +6226,17 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
     }
     return false;
   }
-  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+  if (auto P = protoOf(D)) {
     bool UsesResult = llvm::any_of(C, [](const CCmp &Cmp) {
       return Cmp.uses(CLeaf{CLeaf::Result, 0, nullptr});
     });
-    if (UsesResult && !FD->getReturnType()->isIntegralOrEnumerationType()) {
-      S.SafeCDiag(Cond->getExprLoc(), "contract-return-type") << FD;
+    if (UsesResult && !P->Ret->isIntegralOrEnumerationType()) {
+      S.SafeCDiag(Cond->getExprLoc(), "contract-return-type")
+          << cast<NamedDecl>(D);
       return false;
     }
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
     // Only Safe C code calls a function, and only directly: main is called
     // by the system.
     if (K == SafeCContractKind::Pre && FD->isMain()) {

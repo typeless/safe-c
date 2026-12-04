@@ -626,6 +626,14 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"contract-note-pre", true, "the precondition is written here"},
     {"contract-note-pre-check", true,
      "check it before the call, for example: %0"},
+    {"contract-target", false,
+     "_Pre and _Post apply to a function or a pointer to a function"},
+    {"contract-pointer-bind", false,
+     "%0 does not have the contract of %1; declare it with the same _Pre and "
+     "_Post"},
+    {"contract-pre-copy", false,
+     "%0 has a _Pre, which a call through a pointer without it would not "
+     "prove; copy it only to a declaration with the same contract"},
     {"contract-pre-pointer", false,
      "%0 has a _Pre, which a call through a pointer would not prove; call it "
      "directly, or call it from a function without one"},
@@ -1190,6 +1198,103 @@ public:
   explicit PointerKindChecker(Sema &S, const Stmt *Body = nullptr)
       : S(S), Body(Body) {}
 
+  llvm::SmallPtrSet<const Expr *, 8> ContractKept;
+
+  /// Src stored into Into (null for a parameter or a result named only by its
+  /// type), whose contract is Target: a function or function pointer with the
+  /// same contract is kept; Report says whether to report what is not.
+  void storeFn(const Decl *Target, const NamedDecl *Into, const Expr *Src,
+               bool Report) {
+    if (const auto *CO =
+            dyn_cast<ConditionalOperator>(Src->IgnoreParenImpCasts())) {
+      storeFn(Target, Into, CO->getTrueExpr(), Report);
+      storeFn(Target, Into, CO->getFalseExpr(), Report);
+      return;
+    }
+    QualType ST = Src->getType();
+    if ((!ST->isFunctionPointerType() && !ST->isFunctionType()) ||
+        Src->isNullPointerConstant(S.Context,
+                                   Expr::NPC_ValueDependentIsNotNull))
+      return;
+    const Expr *Ref = Src->IgnoreParenImpCasts();
+    const ValueDecl *VD = nullptr;
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(Ref))
+      VD = DRE->getDecl();
+    else if (const auto *ME = dyn_cast<MemberExpr>(Ref))
+      VD = ME->getMemberDecl();
+    const Decl *Have = !VD                    ? safeCTypeContract(Ref->getType())
+                       : isa<FunctionDecl>(VD) ? VD
+                                               : safeCPointerContract(VD);
+    if (Target) {
+      if (Have && safeCSameContracts(S, Target, Have)) {
+        ContractKept.insert(Ref);
+        return;
+      }
+      if (!Report)
+        return;
+      const NamedDecl *Dst = Into && Into->getDeclName() ? Into
+                                                         : cast<NamedDecl>(Target);
+      if (VD)
+        S.SafeCDiag(Src->getExprLoc(), "contract-pointer-bind") << VD << Dst;
+      else
+        S.SafeCDiag(Src->getExprLoc(), "contract-pointer-bind")
+            << "this value" << Dst;
+      return;
+    }
+    if (Report && VD && Have && !isa<FunctionDecl>(VD) && safeCHasPre(S, Have))
+      S.SafeCDiag(Src->getExprLoc(), "contract-pre-copy") << VD;
+  }
+  /// The function values N stores: into a variable, a field, a parameter, a
+  /// result, or through a cast.
+  void storesIn(const Stmt *N, bool Report) {
+    auto Named = [](const Expr *E) -> const ValueDecl * {
+      E = E->IgnoreParens();
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+        return DRE->getDecl();
+      if (const auto *ME = dyn_cast<MemberExpr>(E))
+        return ME->getMemberDecl();
+      return nullptr;
+    };
+    if (const auto *BO = dyn_cast<BinaryOperator>(N);
+        BO && BO->getOpcode() == BO_Assign) {
+      const ValueDecl *VD = Named(BO->getLHS());
+      storeFn(VD ? safeCPointerContract(VD)
+                 : safeCTypeContract(BO->getLHS()->getType()),
+              VD, BO->getRHS(), Report);
+    } else if (const auto *CE = dyn_cast<CallExpr>(N)) {
+      for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
+        const ParmVarDecl *P = safeCArgParam(CE, I);
+        storeFn(P ? safeCPointerContract(P) : nullptr, P, CE->getArg(I),
+                Report);
+      }
+    } else if (const auto *R = dyn_cast<ReturnStmt>(N)) {
+      if (R->getRetValue() && Fn)
+        storeFn(safeCResultContract(Fn), nullptr, R->getRetValue(), Report);
+    } else if (const auto *Written = dyn_cast<InitListExpr>(N)) {
+      const InitListExpr *ILE =
+          Written->isSemanticForm() ? Written : Written->getSemanticForm();
+      const auto *RD = ILE ? ILE->getType()->getAsRecordDecl() : nullptr;
+      if (!RD)
+        return;
+      if (RD->isUnion()) {
+        if (const FieldDecl *FD = ILE->getInitializedFieldInUnion();
+            FD && ILE->getNumInits() == 1)
+          storeFn(safeCPointerContract(FD), FD, ILE->getInit(0), Report);
+        return;
+      }
+      unsigned I = 0;
+      for (const FieldDecl *FD : RD->fields()) {
+        if (I >= ILE->getNumInits())
+          break;
+        storeFn(safeCPointerContract(FD), FD, ILE->getInit(I++), Report);
+      }
+    } else if (const auto *C = dyn_cast<CStyleCastExpr>(N);
+               C && C->getType()->isFunctionPointerType()) {
+      storeFn(safeCTypeContract(C->getType()), nullptr, C->getSubExpr(),
+              Report);
+    }
+  }
+
   /// A call that may free or change memory: one given a pointer it may write
   /// through, or an owner. (A global holds no pointer that can end.)
   static bool mayChange(const CallExpr *C) {
@@ -1379,6 +1484,7 @@ public:
   /// values, are in its semantic form.)
   llvm::SmallPtrSet<const InitListExpr *, 8> SeenLists;
   bool VisitInitListExpr(InitListExpr *ILE) {
+    storesIn(ILE, /*Report=*/true);
     const InitListExpr *Sem =
         ILE->isSyntacticForm() && ILE->getSemanticForm() ? ILE->getSemanticForm() : ILE;
     if (!SeenLists.insert(Sem).second)
@@ -1425,6 +1531,7 @@ public:
     }
   }
   bool VisitBinaryOperator(BinaryOperator *BO) {
+    storesIn(BO, /*Report=*/true);
     if (BO->isAssignmentOp())
       markWritten(BO->getLHS());
     if (BO->getOpcode() == BO_Assign && safec::holdsSync(S.Context, BO->getLHS()->getType()))
@@ -1564,6 +1671,7 @@ public:
   /// a program that does stops at run time with no compile error (usability
   /// round 2026-11-30, the one correct program accepted and then stopped).
   bool VisitReturnStmt(ReturnStmt *R) {
+    storesIn(R, /*Report=*/true);
     const Expr *RV = R->getRetValue();
     if (!RV)
       return true;
@@ -1779,7 +1887,7 @@ public:
          F->hasAttr<TryAcquireCapabilityAttr>()))
       S.SafeCDiag(E->getExprLoc(), "fn-library-pointer") << F;
     // Nor is a precondition: a call through the pointer would not prove it.
-    if (F && !DirectCallees.contains(E) &&
+    if (F && !DirectCallees.contains(E) && !ContractKept.contains(E) &&
         F->getFirstDecl()->hasAttr<SafeCPreAttr>())
       S.SafeCDiag(E->getExprLoc(), "contract-pre-pointer") << F;
     if (F && !DirectCallees.contains(E) &&
@@ -1879,7 +1987,25 @@ public:
             C->DirectCallees.insert(Callee);
         return true;
       }
+      bool VisitVarDecl(VarDecl *VD) {
+        if (const Expr *Init = VD->getInit())
+          C->storeFn(safeCPointerContract(VD), VD, Init, /*Report=*/false);
+        return true;
+      }
+      bool VisitInitListExpr(InitListExpr *ILE) {
+        C->storesIn(ILE, /*Report=*/false);
+        return true;
+      }
+      bool VisitReturnStmt(ReturnStmt *R) {
+        C->storesIn(R, /*Report=*/false);
+        return true;
+      }
+      bool VisitCastExpr(CastExpr *CE) {
+        C->storesIn(CE, /*Report=*/false);
+        return true;
+      }
       bool VisitCallExpr(CallExpr *Call) {
+        C->storesIn(Call, /*Report=*/false);
         const FunctionDecl *F = Call->getDirectCallee();
         if (F)
           C->DirectCallees.insert(Call->getCallee()->IgnoreParenImpCasts());
@@ -1897,6 +2023,7 @@ public:
         return true;
       }
       bool VisitBinaryOperator(BinaryOperator *BO) {
+        C->storesIn(BO, /*Report=*/false);
         if (BO->isComparisonOp()) {
           C->allowVoid(BO->getLHS());
           C->allowVoid(BO->getRHS());
@@ -1972,6 +2099,7 @@ public:
     return true;
   }
   bool VisitCastExpr(CastExpr *C) {
+    storesIn(C, /*Report=*/true);
     if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
         EC && EC->getTypeAsWritten()->isVariablyModifiedType())
       S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
@@ -2090,6 +2218,8 @@ public:
   }
 
   bool VisitVarDecl(VarDecl *VD) {
+    if (const Expr *Init = VD->getInit())
+      storeFn(safeCPointerContract(VD), VD, Init, /*Report=*/true);
     if (VD->hasAttr<FormatAttr>())
       S.SafeCDiag(VD->getLocation(), "format-pointer");
     if (VD->isLocalVarDecl() && S.Context.getAsVariableArrayType(VD->getType())) {
@@ -2741,6 +2871,7 @@ public:
     }
   }
   bool VisitCallExpr(CallExpr *Call) {
+    storesIn(Call, /*Report=*/true);
     checkGuardedRelease(Call);
     if (const FunctionDecl *F = Call->getDirectCallee();
         F && F->getIdentifier() && F->getName() == "free" && Call->getNumArgs() == 1)

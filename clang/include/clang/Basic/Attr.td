@@ -4054,7 +4054,7 @@ def DiagnoseIf : InheritableAttr {
 // declaration, and Safe C requires a redeclaration to repeat them or say none.
 def SafeCPre : Attr {
   let Spellings = [GNU<"safec_pre">];
-  let Subjects = SubjectList<[Function]>;
+  let Subjects = SubjectList<[Function, Var, Field, TypedefName]>;
   let Args = [ExprArgument<"Cond">];
   let ParseArgsInFunctionScope = 1;
   let ParseArgumentsAsUnevaluated = 1;
@@ -4065,7 +4065,7 @@ def SafeCPre : Attr {
 // 'return' in the condition names the function's result (Parser).
 def SafeCPost : Attr {
   let Spellings = [GNU<"safec_post">];
-  let Subjects = SubjectList<[Function]>;
+  let Subjects = SubjectList<[Function, Var, Field, TypedefName]>;
   let Args = [ExprArgument<"Cond">];
   let ParseArgsInFunctionScope = 1;
   let ParseArgumentsAsUnevaluated = 1;
