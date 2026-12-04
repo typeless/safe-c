@@ -175,10 +175,18 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   argument, `return` from a function whose result type names the typedef, a
   cast to it) requires a function or pointer with the same contract, the
   same conditions in the same order; each arm of `?:` is checked, null is
-  allowed, anything else is an error. Copying out of one into a pointer
-  without the contract is an error if it has a `_Pre`; a copy of one with
-  only a `_Post` is allowed and loses the `_Post`. A contract on any other
-  declaration is an error.
+  allowed, anything else is an error. The destination may be any lvalue:
+  `*p`, `p[i]` and array elements read the contract from the pointer's or
+  array's written element type, and an initializer list for an array checks
+  each element. Copying out of one (a name, `*p`, `p[i]` or a call whose
+  written result type names the typedef) into a pointer without the contract
+  is an error if it has a `_Pre`; a copy of one with only a `_Post` is
+  allowed and loses the `_Post`. A pointer to such a function pointer
+  (`&s->read`, an array that decays) converts only to a pointer whose
+  written pointee has the same contract, and `memcpy` between two of them
+  needs the same contract on both; allocator results and `void *` follow the
+  rules for those. A contract on any other declaration is an error, also on
+  a declaration whose type is already a contracted typedef.
 - `_Invariant`: see below.
 - Contracts are checked and used only by the static prover. Under
   `-fsafe-c-bounds=runtime` nothing relies on them. Calls and writes inside

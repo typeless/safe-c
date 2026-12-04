@@ -631,6 +631,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"contract-pointer-bind", false,
      "%0 does not have the contract of %1; declare it with the same _Pre and "
      "_Post"},
+    {"contract-pointer-address", false,
+     "a pointer to %0 converts only to a pointer to the same contract"},
+    {"contract-copy-bytes", false,
+     "copying bytes into %0 needs a source with the same contract"},
     {"contract-pre-copy", false,
      "%0 has a _Pre, which a call through a pointer without it would not "
      "prove; copy it only to a declaration with the same contract"},
@@ -1200,31 +1204,59 @@ public:
 
   llvm::SmallPtrSet<const Expr *, 8> ContractKept;
 
-  /// Src stored into Into (null for a parameter or a result named only by its
-  /// type), whose contract is Target: a function or function pointer with the
-  /// same contract is kept; Report says whether to report what is not.
-  void storeFn(const Decl *Target, const NamedDecl *Into, const Expr *Src,
-               bool Report) {
-    if (const auto *CO =
-            dyn_cast<ConditionalOperator>(Src->IgnoreParenImpCasts())) {
-      storeFn(Target, Into, CO->getTrueExpr(), Report);
-      storeFn(Target, Into, CO->getFalseExpr(), Report);
+  /// Src stored into an object whose type is written as Written and whose
+  /// contract is Target; Into names it, if it has a name. A function or
+  /// function pointer with the same contract is kept; a pointer to function
+  /// pointers keeps their contract. Report says whether to report the rest.
+  void storeFn(const Decl *Target, QualType Written, const NamedDecl *Into,
+               const Expr *Src, bool Report) {
+    const Expr *Ref = Src->IgnoreParenImpCasts();
+    if (const auto *CO = dyn_cast<ConditionalOperator>(Ref)) {
+      storeFn(Target, Written, Into, CO->getTrueExpr(), Report);
+      storeFn(Target, Written, Into, CO->getFalseExpr(), Report);
       return;
     }
-    QualType ST = Src->getType();
-    if ((!ST->isFunctionPointerType() && !ST->isFunctionType()) ||
-        Src->isNullPointerConstant(S.Context,
+    if (const auto *ILE = dyn_cast<InitListExpr>(Ref)) {
+      const ArrayType *AT =
+          Written.isNull() ? nullptr : S.Context.getAsArrayType(Written);
+      if (!AT)
+        return;
+      if (ILE->getSemanticForm())
+        ILE = ILE->getSemanticForm();
+      QualType Elem = AT->getElementType();
+      for (const Expr *Init : ILE->inits())
+        storeFn(safeCTypeContract(Elem), Elem, nullptr, Init, Report);
+      return;
+    }
+    if (Src->isNullPointerConstant(S.Context,
                                    Expr::NPC_ValueDependentIsNotNull))
       return;
-    const Expr *Ref = Src->IgnoreParenImpCasts();
+    QualType ST = Src->getType();
+    if (ST->isPointerType() && !ST->isFunctionPointerType() &&
+        ST->getPointeeType()->isFunctionPointerType()) {
+      const auto *PT = Written.isNull() ? nullptr : Written->getAs<PointerType>();
+      if (!PT || !PT->getPointeeType()->isFunctionPointerType())
+        return;
+      const auto *Addr = dyn_cast<UnaryOperator>(Ref);
+      QualType From = safeCWrittenType(S.Context, Ref);
+      if ((!Addr || Addr->getOpcode() != UO_AddrOf) && From->isPointerType() &&
+          !From->getPointeeType()->isFunctionPointerType())
+        return;
+      const Decl *Have = safeCPointeeContract(S.Context, Src);
+      const Decl *Want = safeCTypeContract(PT->getPointeeType());
+      if (Report && !safeCSameOrNoContracts(S, Have, Want))
+        S.SafeCDiag(Src->getExprLoc(), "contract-pointer-address")
+            << cast<NamedDecl>(Have ? Have : Want);
+      return;
+    }
+    if (!ST->isFunctionPointerType() && !ST->isFunctionType())
+      return;
     const ValueDecl *VD = nullptr;
     if (const auto *DRE = dyn_cast<DeclRefExpr>(Ref))
       VD = DRE->getDecl();
     else if (const auto *ME = dyn_cast<MemberExpr>(Ref))
       VD = ME->getMemberDecl();
-    const Decl *Have = !VD                    ? safeCTypeContract(Ref->getType())
-                       : isa<FunctionDecl>(VD) ? VD
-                                               : safeCPointerContract(VD);
+    const Decl *Have = safeCValueContract(S.Context, Ref);
     if (Target) {
       if (Have && safeCSameContracts(S, Target, Have)) {
         ContractKept.insert(Ref);
@@ -1241,35 +1273,45 @@ public:
             << "this value" << Dst;
       return;
     }
-    if (Report && VD && Have && !isa<FunctionDecl>(VD) && safeCHasPre(S, Have))
+    if (!Report || !Have || (VD && isa<FunctionDecl>(VD)) ||
+        !safeCHasPre(S, Have))
+      return;
+    if (VD)
       S.SafeCDiag(Src->getExprLoc(), "contract-pre-copy") << VD;
+    else
+      S.SafeCDiag(Src->getExprLoc(), "contract-pre-copy") << "this value";
+  }
+  void storeInto(const ValueDecl *VD, const Expr *Src, bool Report) {
+    QualType Written = VD->getType();
+    if (const auto *DD = dyn_cast<DeclaratorDecl>(VD))
+      if (const TypeSourceInfo *TSI = DD->getTypeSourceInfo())
+        Written = TSI->getType();
+    storeFn(safeCPointerContract(VD), Written, VD, Src, Report);
   }
   /// The function values N stores: into a variable, a field, a parameter, a
   /// result, or through a cast.
   void storesIn(const Stmt *N, bool Report) {
-    auto Named = [](const Expr *E) -> const ValueDecl * {
-      E = E->IgnoreParens();
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-        return DRE->getDecl();
-      if (const auto *ME = dyn_cast<MemberExpr>(E))
-        return ME->getMemberDecl();
-      return nullptr;
-    };
     if (const auto *BO = dyn_cast<BinaryOperator>(N);
         BO && BO->getOpcode() == BO_Assign) {
-      const ValueDecl *VD = Named(BO->getLHS());
-      storeFn(VD ? safeCPointerContract(VD)
-                 : safeCTypeContract(BO->getLHS()->getType()),
-              VD, BO->getRHS(), Report);
+      const Expr *L = BO->getLHS()->IgnoreParens();
+      const ValueDecl *VD = nullptr;
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(L))
+        VD = DRE->getDecl();
+      else if (const auto *ME = dyn_cast<MemberExpr>(L))
+        VD = ME->getMemberDecl();
+      storeFn(safeCValueContract(S.Context, L),
+              safeCWrittenType(S.Context, L), VD, BO->getRHS(), Report);
     } else if (const auto *CE = dyn_cast<CallExpr>(N)) {
-      for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
-        const ParmVarDecl *P = safeCArgParam(CE, I);
-        storeFn(P ? safeCPointerContract(P) : nullptr, P, CE->getArg(I),
-                Report);
-      }
+      for (unsigned I = 0; I < CE->getNumArgs(); ++I)
+        if (const ParmVarDecl *P = safeCArgParam(CE, I))
+          storeInto(P, CE->getArg(I), Report);
     } else if (const auto *R = dyn_cast<ReturnStmt>(N)) {
-      if (R->getRetValue() && Fn)
-        storeFn(safeCResultContract(Fn), nullptr, R->getRetValue(), Report);
+      if (R->getRetValue() && Fn) {
+        FunctionTypeLoc FTL = Fn->getFunctionTypeLoc();
+        storeFn(safeCResultContract(Fn),
+                FTL ? FTL.getReturnLoc().getType() : Fn->getReturnType(),
+                nullptr, R->getRetValue(), Report);
+      }
     } else if (const auto *Written = dyn_cast<InitListExpr>(N)) {
       const InitListExpr *ILE =
           Written->isSemanticForm() ? Written : Written->getSemanticForm();
@@ -1279,19 +1321,21 @@ public:
       if (RD->isUnion()) {
         if (const FieldDecl *FD = ILE->getInitializedFieldInUnion();
             FD && ILE->getNumInits() == 1)
-          storeFn(safeCPointerContract(FD), FD, ILE->getInit(0), Report);
+          storeInto(FD, ILE->getInit(0), Report);
         return;
       }
       unsigned I = 0;
       for (const FieldDecl *FD : RD->fields()) {
+        if (FD->isUnnamedBitField())
+          continue;
         if (I >= ILE->getNumInits())
           break;
-        storeFn(safeCPointerContract(FD), FD, ILE->getInit(I++), Report);
+        storeInto(FD, ILE->getInit(I++), Report);
       }
     } else if (const auto *C = dyn_cast<CStyleCastExpr>(N);
-               C && C->getType()->isFunctionPointerType()) {
-      storeFn(safeCTypeContract(C->getType()), nullptr, C->getSubExpr(),
-              Report);
+               C && !C->getType()->isVoidType()) {
+      QualType W = C->getTypeInfoAsWritten()->getType();
+      storeFn(safeCTypeContract(W), W, nullptr, C->getSubExpr(), Report);
     }
   }
 
@@ -1989,7 +2033,7 @@ public:
       }
       bool VisitVarDecl(VarDecl *VD) {
         if (const Expr *Init = VD->getInit())
-          C->storeFn(safeCPointerContract(VD), VD, Init, /*Report=*/false);
+          C->storeInto(VD, Init, /*Report=*/false);
         return true;
       }
       bool VisitInitListExpr(InitListExpr *ILE) {
@@ -2219,7 +2263,7 @@ public:
 
   bool VisitVarDecl(VarDecl *VD) {
     if (const Expr *Init = VD->getInit())
-      storeFn(safeCPointerContract(VD), VD, Init, /*Report=*/true);
+      storeInto(VD, Init, /*Report=*/true);
     if (VD->hasAttr<FormatAttr>())
       S.SafeCDiag(VD->getLocation(), "format-pointer");
     if (VD->isLocalVarDecl() && S.Context.getAsVariableArrayType(VD->getType())) {

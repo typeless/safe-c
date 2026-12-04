@@ -5472,6 +5472,16 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       if (!Src.isNull() &&
           S.Context.hasSameUnqualifiedType(S.Context.getCanonicalType(Src),
                                            S.Context.getCanonicalType(Dest))) {
+        const Decl *Want = safeCPointeeContract(S.Context, TheCall->getArg(I));
+        if (!safeCSameOrNoContracts(
+                S, Want,
+                safeCPointeeContract(S.Context, TheCall->getArg(SrcArg))))
+          S.SafeCDiag(TheCall->getArg(SrcArg)->getExprLoc(),
+                      "contract-copy-bytes")
+              << cast<NamedDecl>(
+                     Want ? Want
+                          : safeCPointeeContract(S.Context,
+                                                 TheCall->getArg(SrcArg)));
         continue;
       }
       S.Diag(TheCall->getArg(SrcArg)->getExprLoc(),

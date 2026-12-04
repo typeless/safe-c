@@ -52,6 +52,21 @@ const Decl *safeCTypeContract(QualType T);
 /// type; null if none has one.
 const Decl *safeCPointerContract(const ValueDecl *VD);
 
+/// The type of E as its declarations write it: bounds safety rebuilds the
+/// types of expressions without the typedefs that carry contracts.
+QualType safeCWrittenType(const ASTContext &Ctx, const Expr *E);
+
+/// The declaration whose _Pre and _Post bind the function pointer the
+/// lvalue E designates, or that E's value is; or null.
+const Decl *safeCValueContract(const ASTContext &Ctx, const Expr *E);
+
+/// The declaration whose _Pre and _Post bind the function pointers that the
+/// pointer (or array) E points to; or null.
+const Decl *safeCPointeeContract(const ASTContext &Ctx, const Expr *E);
+
+/// A and B are both null, or promise and require the same.
+bool safeCSameOrNoContracts(Sema &S, const Decl *A, const Decl *B);
+
 /// The parameter that receives argument I of CE, as its callee's type is
 /// written; or null.
 const ParmVarDecl *safeCArgParam(const CallExpr *CE, unsigned I);

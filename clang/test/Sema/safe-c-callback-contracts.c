@@ -94,7 +94,7 @@ size_t copied_post_only(post_only_fn f, void *ctx, char *__counted_by(n) buf, in
 void either(struct source *src, int c) {
   src->read = c ? good_reader : good_reader;
   src->read = c ? good_reader : bad_reader; // expected-error {{'bad_reader' does not have the contract of 'read'}}
-  src->read = (reader_fn)bad_reader; // expected-error {{this value does not have the contract of 'read'}}
+  src->read = (reader_fn)bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
 }
 
 reader_fn give(int c) {
@@ -109,3 +109,65 @@ void hand_on(void (*use)(reader_fn)) {
 }
 
 int not_a_function _Post(return == 0); // expected-error {{_Pre and _Post apply to a function or a pointer to a function}}
+
+typedef char *_Nullable (*plain_fn)(char *__counted_by(n) s, int n, void *ctx);
+
+void into_array(int i) {
+  reader_fn t[2] = {good_reader, 0};
+  t[1] = good_reader;
+  t[1] = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+}
+
+void into_counted(reader_fn _Nullable *__counted_by(n) t, int n) {
+  if (n < 1)
+    return;
+  t[0] = good_reader;
+  t[0] = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+}
+
+void through_address(struct source *src) {
+  reader_fn *pp = &src->read;
+  *pp = good_reader;
+  *pp = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  plain_fn *q = &src->read; // expected-error {{a pointer to 'reader_fn' converts only to a pointer to the same contract}}
+  (void)q;
+}
+
+void bytes_into(struct source *src, struct source *other) {
+  plain_fn p = 0;
+  reader_fn r = good_reader;
+  memcpy(&src->read, &r, sizeof r);
+  memcpy(src, other, sizeof *src);
+  memcpy(&src->read, &p, sizeof p); // expected-error {{copying bytes into 'reader_fn' needs a source with the same contract}}
+}
+
+reader_fn give_reader(void);
+void copy_unnamed(reader_fn *__counted_by(n) t, int n) {
+  plain_fn a = give_reader(); // expected-error {{this value has a _Pre, which a call through a pointer without it would not prove}}
+  (void)a;
+  if (n < 1)
+    return;
+  plain_fn b = t[0]; // expected-error {{this value has a _Pre, which a call through a pointer without it would not prove}}
+  (void)b;
+}
+
+struct padded {
+  int : 3;
+  reader_fn r;
+};
+void after_padding(void) {
+  struct padded p = {bad_reader}; // expected-error {{'bad_reader' does not have the contract of 'r'}}
+  (void)p;
+}
+
+reader_fn _Nullable twice _Post(return == 0); // expected-error {{_Pre and _Post apply to a function or a pointer to a function}}
+
+void *_Nullable malloc(__SIZE_TYPE__ n);
+void on_heap(void) {
+  reader_fn _Nullable *_Owned _Nullable p = malloc(sizeof(reader_fn));
+  if (!p)
+    return;
+  *p = good_reader;
+  *p = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  free(p);
+}

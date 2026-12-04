@@ -6181,6 +6181,102 @@ const Decl *clang::safeCResultContract(const FunctionDecl *FD) {
   return safeCTypeContract(FD->getReturnType());
 }
 
+QualType clang::safeCWrittenType(const ASTContext &Ctx, const Expr *E) {
+  E = E->IgnoreParens();
+  if (const auto *M = dyn_cast<MaterializeSequenceExpr>(E))
+    return safeCWrittenType(Ctx, M->getWrappedExpr());
+  if (const auto *P = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+    return safeCWrittenType(Ctx, P->getSubExpr());
+  if (const auto *B = dyn_cast<BoundsCheckExpr>(E))
+    return safeCWrittenType(Ctx, B->getGuardedExpr());
+  if (const auto *O = dyn_cast<OpaqueValueExpr>(E); O && O->getSourceExpr())
+    return safeCWrittenType(Ctx, O->getSourceExpr());
+  if (const auto *IC = dyn_cast<ImplicitCastExpr>(E)) {
+    if (IC->getCastKind() == CK_ArrayToPointerDecay) {
+      const ArrayType *AT =
+          Ctx.getAsArrayType(safeCWrittenType(Ctx, IC->getSubExpr()));
+      return AT ? Ctx.getPointerType(AT->getElementType()) : E->getType();
+    }
+    if (IC->getCastKind() == CK_LValueToRValue ||
+        IC->getCastKind() == CK_NoOp ||
+        IC->getCastKind() == CK_BoundsSafetyPointerCast)
+      return safeCWrittenType(Ctx, IC->getSubExpr());
+    return E->getType();
+  }
+  auto Element = [&](const Expr *Base) {
+    QualType B = safeCWrittenType(Ctx, Base);
+    if (const auto *PT = B->getAs<PointerType>())
+      return PT->getPointeeType();
+    if (const ArrayType *AT = Ctx.getAsArrayType(B))
+      return AT->getElementType();
+    return E->getType();
+  };
+  auto Declared = [&](const ValueDecl *VD) {
+    if (const auto *DD = dyn_cast<DeclaratorDecl>(VD))
+      if (const TypeSourceInfo *TSI = DD->getTypeSourceInfo())
+        return TSI->getType();
+    return VD->getType();
+  };
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+    return Declared(DRE->getDecl());
+  if (const auto *ME = dyn_cast<MemberExpr>(E))
+    return Declared(ME->getMemberDecl());
+  if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+    return Element(ASE->getBase());
+  if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+    if (UO->getOpcode() == UO_Deref)
+      return Element(UO->getSubExpr());
+    if (UO->getOpcode() == UO_AddrOf)
+      return Ctx.getPointerType(safeCWrittenType(Ctx, UO->getSubExpr()));
+  }
+  if (const auto *CE = dyn_cast<CallExpr>(E)) {
+    if (const auto *FD = dyn_cast_or_null<FunctionDecl>(calleeNamed(CE))) {
+      if (FunctionTypeLoc FTL = FD->getFunctionTypeLoc())
+        return FTL.getReturnLoc().getType();
+    } else if (const ValueDecl *VD = calleeNamed(CE)) {
+      if (auto P = protoOf(VD))
+        return P->Ret;
+    }
+  }
+  if (const auto *C = dyn_cast<ExplicitCastExpr>(E))
+    if (const TypeSourceInfo *TSI = C->getTypeInfoAsWritten())
+      return TSI->getType();
+  return E->getType();
+}
+
+const Decl *clang::safeCValueContract(const ASTContext &Ctx, const Expr *E) {
+  const Expr *Ref = E->IgnoreParenImpCasts();
+  const ValueDecl *VD = nullptr;
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(Ref))
+    VD = DRE->getDecl();
+  else if (const auto *ME = dyn_cast<MemberExpr>(Ref))
+    VD = ME->getMemberDecl();
+  if (VD && isa<FunctionDecl>(VD))
+    return VD;
+  if (VD)
+    return safeCPointerContract(VD);
+  return safeCTypeContract(safeCWrittenType(Ctx, Ref));
+}
+
+const Decl *clang::safeCPointeeContract(const ASTContext &Ctx, const Expr *E) {
+  const Expr *P = E->IgnoreParenImpCasts();
+  if (const auto *UO = dyn_cast<UnaryOperator>(P);
+      UO && UO->getOpcode() == UO_AddrOf)
+    return safeCValueContract(Ctx, UO->getSubExpr());
+  QualType W = safeCWrittenType(Ctx, P);
+  if (const auto *PT = W->getAs<PointerType>())
+    return safeCTypeContract(PT->getPointeeType());
+  if (const ArrayType *AT = Ctx.getAsArrayType(W))
+    return safeCTypeContract(AT->getElementType());
+  return nullptr;
+}
+
+bool clang::safeCSameOrNoContracts(Sema &S, const Decl *A, const Decl *B) {
+  if (!A || !B)
+    return !A && !B;
+  return safeCSameContracts(S, A, B);
+}
+
 bool clang::safeCSameContracts(Sema &S, const Decl *A, const Decl *B) {
   return sameContracts(contractsOfDecl(S, A), contractsOfDecl(S, B));
 }
