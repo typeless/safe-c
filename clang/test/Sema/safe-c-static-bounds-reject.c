@@ -551,3 +551,12 @@ int past_len(void) {
   return a[strlen(a) + 1]; // expected-error {{Safe C cannot prove}} \
                            // expected-note {{check it before the access, for example: if (strlen(a) + 1 >= 8) return -1;}}
 }
+
+int fill_past_end(char *__counted_by(num) str, int num) _Pre(num >= 2) {
+  int i = 0;
+  while (i < num)
+    str[i++] = 'a';
+  str[i] = 0; // expected-error {{Safe C cannot prove 'i < num' for 'str[i]'}} \
+              // expected-note {{check it before the access, for example: if (i >= num) return -1;}}
+  return i;
+}

@@ -2713,6 +2713,15 @@ private:
     if (A.V != Zero && B.V != Zero && A.S == B.S)
       if (auto C = St->get(A.V, B.V); C && *C <= floorDiv(R, A.S))
         return true;
+    if ((A.V == Zero || A.S == 1) && (B.V == Zero || B.S == 1) && A.V != B.V)
+      for (const auto &[Key, C1] : St->D) {
+        VarId M = State::snd(Key);
+        if (State::fst(Key) != A.V || M == B.V)
+          continue;
+        int64_t Path;
+        if (auto C2 = St->get(M, B.V); C2 && !addOv(C1, *C2, Path) && Path <= R)
+          return true;
+      }
     // Through constant bounds: max(A.S*x) <= min(B.S*y) + R.
     int64_t MaxA = 0, MinB = 0, T;
     std::optional<int64_t> U = A.V == Zero ? 0 : St->ub(A.V),
@@ -5341,6 +5350,7 @@ void Analyzer::run() {
 
   // Iterate to a fixed point, widening at loop heads.
   llvm::DenseMap<const CFGBlock *, unsigned> Visits;
+  llvm::DenseMap<const CFGBlock *, unsigned> BackEdgeJoins;
   std::set<unsigned> Work{0};
   bool GaveUp = false;
   while (!Work.empty()) {
@@ -5369,7 +5379,7 @@ void Analyzer::run() {
       State &Old = In[Succ];
       State New = Old;
       joinInto(New, Out);
-      if (Index[Succ] <= BI)
+      if (Index[Succ] <= BI && ++BackEdgeJoins[Succ] > 1)
         widen(New, Old);
       if (!(New == Old)) {
         Old = std::move(New);

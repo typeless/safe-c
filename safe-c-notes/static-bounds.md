@@ -42,8 +42,13 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   `i++`/`i += c` updates, shifted); address-taken or escaped variables carry no
   facts; a call kills facts on globals and on counts reachable through
   pointers.
-- Loops: facts at the head are those stable across the back edge (one widening
-  step: drop what changed).
+- Loops: facts at the head are those stable across the back edge. The first
+  back edge into a head is joined; from the second on, widening drops what
+  changed. A bound that moves once (entry `i <= num - 2`, after one pass
+  `i <= num - 1`) is kept.
+- A bound is proved from a stored fact, from the two variables' own bounds,
+  or through one other variable (`i - num <= -1` and `num <= INT_MAX` give
+  `i <= INT_MAX - 1`); there is no longer path search.
 - Pointers: an indexable pointer local tracks (object, offset, count) when
   assigned from a known object plus a provable offset; unknown means unproven.
 - Signed arithmetic: Safe C already traps signed overflow, so `i + 1` is exact
