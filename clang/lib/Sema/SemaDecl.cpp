@@ -4694,6 +4694,31 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
   //
   // Note also that we DO NOT return at this point, because we still have
   // other tests to run.
+  if (getLangOpts().SafeC) {
+    const auto *OldProto = Old->getType()->getAs<FunctionProtoType>();
+    const auto *NewProto = New->getType()->getAs<FunctionProtoType>();
+    if (OldProto && NewProto) {
+      auto Contract = [](const FunctionProtoType *P) {
+        return P->getExtraAttributeInfo();
+      };
+      auto WithContractOf = [&](const FunctionProtoType *To,
+                                const FunctionProtoType *From) {
+        FunctionProtoType::ExtProtoInfo EPI = To->getExtProtoInfo();
+        EPI.ExtraAttributeInfo.SafeCPre = Contract(From).SafeCPre;
+        EPI.ExtraAttributeInfo.SafeCPost = Contract(From).SafeCPost;
+        return Context.getFunctionType(To->getReturnType(),
+                                       To->getParamTypes(), EPI);
+      };
+      if (!Contract(OldProto).hasSafeCContract() &&
+          Contract(NewProto).hasSafeCContract()) {
+        for (FunctionDecl *Prev : Old->redecls())
+          if (const auto *P = Prev->getType()->getAs<FunctionProtoType>())
+            Prev->setType(WithContractOf(P, NewProto));
+      } else if (Contract(OldProto).hasSafeCContract()) {
+        New->setType(WithContractOf(NewProto, OldProto));
+      }
+    }
+  }
   QualType OldQType = Context.getCanonicalType(Old->getType());
   QualType NewQType = Context.getCanonicalType(New->getType());
   const FunctionType *OldType = cast<FunctionType>(OldQType);

@@ -12266,9 +12266,12 @@ static AssignConvertType checkPointerTypesForAssignment(Sema &S,
     const auto *LFPT = dyn_cast<FunctionProtoType>(LFT);
     const auto *RFPT = dyn_cast<FunctionProtoType>(RFT);
     if (LFPT && RFPT) {
+      FunctionProtoType::ExtProtoInfo EPI = RFPT->getExtProtoInfo();
+      EPI.ExtraAttributeInfo.SafeCPre = LFPT->getExtraAttributeInfo().SafeCPre;
+      EPI.ExtraAttributeInfo.SafeCPost =
+          LFPT->getExtraAttributeInfo().SafeCPost;
       rtrans = S.Context.getFunctionType(LFPT->getReturnType(),
-                                         LFPT->getParamTypes(),
-                                         RFPT->getExtProtoInfo());
+                                         LFPT->getParamTypes(), EPI);
     } else if (LFPT) {
       FunctionProtoType::ExtProtoInfo EPI;
       EPI.ExtInfo = RFT->getExtInfo();

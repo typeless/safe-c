@@ -57,12 +57,12 @@ static char *_Nullable bad_reader(char *__counted_by(n) s, int n, void *ctx) {
 
 void store(struct source *src) {
   src->read = good_reader;
-  src->read = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'read'}}
+  src->read = bad_reader; // expected-error {{this conversion changes the contract of a function}}
 }
 
 struct source make(void *ctx) {
   struct source s = {good_reader, ctx};
-  struct source t = {bad_reader, ctx}; // expected-error {{'bad_reader' does not have the contract of 'read'}}
+  struct source t = {bad_reader, ctx}; // expected-error {{this conversion changes the contract of a function}}
   (void)t;
   return s;
 }
@@ -70,13 +70,13 @@ struct source make(void *ctx) {
 size_t parse(reader_fn r, void *ctx);
 size_t parse_both(void *ctx) {
   return parse(good_reader, ctx) +
-         parse(bad_reader, ctx); // expected-error {{'bad_reader' does not have the contract of 'r'}}
+         parse(bad_reader, ctx); // expected-error {{this conversion changes the contract of a function}}
 }
 
 void copy_out(struct source *src) {
   reader_fn kept = src->read;
   char *_Nullable (*plain)(char *__counted_by(n) s, int n, void *ctx) =
-      src->read; // expected-error {{'read' has a _Pre, which a call through a pointer without it would not prove}}
+      src->read; // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}}
   (void)kept;
   (void)plain;
 }
@@ -93,19 +93,19 @@ size_t copied_post_only(post_only_fn f, void *ctx, char *__counted_by(n) buf, in
 
 void either(struct source *src, int c) {
   src->read = c ? good_reader : good_reader;
-  src->read = c ? good_reader : bad_reader; // expected-error {{'bad_reader' does not have the contract of 'read'}}
-  src->read = (reader_fn)bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  src->read = c ? good_reader : bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  src->read = (reader_fn)bad_reader; // expected-error {{this conversion changes the contract of a function}}
 }
 
 reader_fn give(int c) {
   if (c)
     return good_reader;
-  return bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  return bad_reader; // expected-error {{this conversion changes the contract of a function}}
 }
 
 void hand_on(void (*use)(reader_fn)) {
   use(good_reader);
-  use(bad_reader); // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  use(bad_reader); // expected-error {{this conversion changes the contract of a function}}
 }
 
 int not_a_function _Post(return == 0); // expected-error {{_Pre and _Post apply to a function or a pointer to a function}}
@@ -115,21 +115,21 @@ typedef char *_Nullable (*plain_fn)(char *__counted_by(n) s, int n, void *ctx);
 void into_array(int i) {
   reader_fn t[2] = {good_reader, 0};
   t[1] = good_reader;
-  t[1] = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  t[1] = bad_reader; // expected-error {{this conversion changes the contract of a function}}
 }
 
 void into_counted(reader_fn _Nullable *__counted_by(n) t, int n) {
   if (n < 1)
     return;
   t[0] = good_reader;
-  t[0] = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  t[0] = bad_reader; // expected-error {{this conversion changes the contract of a function}}
 }
 
 void through_address(struct source *src) {
   reader_fn *pp = &src->read;
   *pp = good_reader;
-  *pp = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
-  plain_fn *q = &src->read; // expected-error {{a pointer to 'reader_fn' converts only to a pointer to the same contract}}
+  *pp = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  plain_fn *q = &src->read; // expected-error {{this conversion changes the contract of a function}} expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)q;
 }
 
@@ -138,16 +138,16 @@ void bytes_into(struct source *src, struct source *other) {
   reader_fn r = good_reader;
   memcpy(&src->read, &r, sizeof r);
   memcpy(src, other, sizeof *src);
-  memcpy(&src->read, &p, sizeof p); // expected-error {{copying bytes into 'reader_fn' needs a source with the same contract}}
+  memcpy(&src->read, &p, sizeof p); // expected-error {{copying bytes between functions with different contracts}}
 }
 
 reader_fn give_reader(void);
 void copy_unnamed(reader_fn *__counted_by(n) t, int n) {
-  plain_fn a = give_reader(); // expected-error {{this value has a _Pre, which a call through a pointer without it would not prove}}
+  plain_fn a = give_reader(); // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}}
   (void)a;
   if (n < 1)
     return;
-  plain_fn b = t[0]; // expected-error {{this value has a _Pre, which a call through a pointer without it would not prove}}
+  plain_fn b = t[0]; // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}}
   (void)b;
 }
 
@@ -156,7 +156,7 @@ struct padded {
   reader_fn r;
 };
 void after_padding(void) {
-  struct padded p = {bad_reader}; // expected-error {{'bad_reader' does not have the contract of 'r'}}
+  struct padded p = {bad_reader}; // expected-error {{this conversion changes the contract of a function}}
   (void)p;
 }
 
@@ -168,6 +168,71 @@ void on_heap(void) {
   if (!p)
     return;
   *p = good_reader;
-  *p = bad_reader; // expected-error {{'bad_reader' does not have the contract of 'reader_fn'}}
+  *p = bad_reader; // expected-error {{this conversion changes the contract of a function}}
   free(p);
+}
+
+void call_element(reader_fn *__counted_by(n) t, int n,
+                  char *__counted_by(m) buf, int m, void *ctx) {
+  if (n < 1)
+    return;
+  t[0](buf, m, ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
+      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
+}
+
+void call_through_deref(struct source *src, char *__counted_by(m) buf, int m) {
+  reader_fn *pp = &src->read;
+  (*pp)(buf, m, src->ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
+      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
+}
+
+void call_result(char *__counted_by(m) buf, int m, void *ctx) {
+  give_reader()(buf, m, ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
+      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
+}
+
+void call_either(struct source *a, struct source *b, int c,
+                 char *__counted_by(m) buf, int m) {
+  (c ? a->read : b->read)(buf, m, a->ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
+      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
+}
+
+void argument_to_unnamed(void (*uses[2])(reader_fn)) {
+  uses[0](bad_reader); // expected-error {{this conversion changes the contract of a function}}
+}
+
+void store_after_arithmetic(reader_fn *__counted_by(n) t, int n) {
+  if (n < 2)
+    return;
+  *(t + 1) = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+}
+
+void store_through_either(struct source *a, struct source *b, int c) {
+  *(c ? &a->read : &b->read) = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+}
+
+void store_typeof(struct source *a) {
+  __typeof__(a->read) q = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  (void)q;
+}
+
+void copy_bytes_through_void(struct source *src) {
+  plain_fn p = 0;
+  memcpy((void *)&src->read, (void *)&p, sizeof p); // expected-error {{copying bytes between functions with different contracts}}
+}
+
+void post_only_nested(post_only_fn *__counted_by(n) t, int n) {
+  plain_fn *q = t; // expected-error {{this conversion changes the contract of a function}} expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
+  (void)q;
+}
+
+char *_Nullable redeclared(char *__counted_by(n) s, int n, void *ctx)
+    _Pre(n >= 1) _Post(return == 0 || _Terminated(s));
+char *_Nullable redeclared(char *__counted_by(n) s, int n, void *ctx);
+
+void keeps_first_contract(void) {
+  reader_fn r = redeclared;
+  plain_fn p = redeclared; // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}}
+  (void)r;
+  (void)p;
 }

@@ -5657,6 +5657,26 @@ static TypeSourceInfo *GetFullTypeForDeclarator(TypeProcessingState &state,
                                         : ASIdx);
           EPI.TypeQuals.addAddressSpace(AS);
         }
+        if (LangOpts.SafeC &&
+            llvm::none_of(llvm::seq(chunkIndex), [&](unsigned Inner) {
+              return D.getTypeObject(Inner).Kind == DeclaratorChunk::Function;
+            })) {
+          SmallVector<const Expr *, 2> Pre, Post;
+          for (const ParsedAttr &A : D.getAttributes()) {
+            if (A.getKind() != ParsedAttr::AT_SafeCPre &&
+                A.getKind() != ParsedAttr::AT_SafeCPost)
+              continue;
+            const Expr *Cond = A.getNumArgs() == 1 && A.isArgExpr(0)
+                                   ? A.getArgAsExpr(0)
+                                   : nullptr;
+            if (!Cond || Cond->containsErrors())
+              continue;
+            (A.getKind() == ParsedAttr::AT_SafeCPre ? Pre : Post)
+                .push_back(Cond);
+          }
+          EPI.ExtraAttributeInfo.SafeCPre = ArrayRef(Pre).copy(Context);
+          EPI.ExtraAttributeInfo.SafeCPost = ArrayRef(Post).copy(Context);
+        }
         T = Context.getFunctionType(T, ParamTys, EPI);
       }
       break;

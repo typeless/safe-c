@@ -4052,7 +4052,7 @@ FunctionProtoType::FunctionProtoType(QualType result, ArrayRef<QualType> params,
   // Propagate any extra attribute information.
   if (epi.requiresFunctionProtoTypeExtraAttributeInfo()) {
     auto &ExtraAttrInfo = *getTrailingObjects<FunctionTypeExtraAttributeInfo>();
-    ExtraAttrInfo.CFISalt = epi.ExtraAttributeInfo.CFISalt;
+    ExtraAttrInfo = epi.ExtraAttributeInfo;
 
     // Also set the bit in FunctionTypeExtraBitfields.
     auto &ExtraBits = *getTrailingObjects<FunctionTypeExtraBitfields>();
@@ -4257,6 +4257,62 @@ bool FunctionProtoType::isTemplateVariadic() const {
       return true;
 
   return false;
+}
+
+static void profileSafeCContract(llvm::FoldingSetNodeID &ID, const Stmt *S) {
+  if (const auto *E = dyn_cast_or_null<Expr>(S))
+    S = E->IgnoreParenImpCasts();
+  if (!S) {
+    ID.AddInteger(0);
+    return;
+  }
+  ID.AddInteger(S->getStmtClass());
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(S)) {
+    const ValueDecl *D = DRE->getDecl();
+    if (const auto *P = dyn_cast<ParmVarDecl>(D)) {
+      ID.AddInteger(1);
+      ID.AddInteger(P->getFunctionScopeIndex());
+    } else if (D->isImplicit() && D->getIdentifier() &&
+               D->getName() == "__safec_return") {
+      ID.AddInteger(2);
+    } else {
+      ID.AddInteger(3);
+      ID.AddPointer(D->getCanonicalDecl());
+    }
+  } else if (const auto *IL = dyn_cast<IntegerLiteral>(S)) {
+    IL->getValue().Profile(ID);
+  } else if (const auto *CL = dyn_cast<CharacterLiteral>(S)) {
+    ID.AddInteger(CL->getValue());
+  } else if (const auto *BO = dyn_cast<BinaryOperator>(S)) {
+    ID.AddInteger(BO->getOpcode());
+  } else if (const auto *UO = dyn_cast<UnaryOperator>(S)) {
+    ID.AddInteger(UO->getOpcode());
+  } else if (const auto *ME = dyn_cast<MemberExpr>(S)) {
+    ID.AddPointer(ME->getMemberDecl()->getCanonicalDecl());
+    ID.AddBoolean(ME->isArrow());
+  } else if (const auto *CE = dyn_cast<CastExpr>(S)) {
+    ID.AddInteger(CE->getCastKind());
+    ID.AddPointer(CE->getType().getCanonicalType().getAsOpaquePtr());
+  } else if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
+    ID.AddInteger(TE->getKind());
+    if (TE->isArgumentType())
+      ID.AddPointer(
+          TE->getArgumentType().getCanonicalType().getAsOpaquePtr());
+  }
+  for (const Stmt *Child : S->children())
+    profileSafeCContract(ID, Child);
+  ID.AddInteger(0);
+}
+
+void FunctionType::FunctionTypeExtraAttributeInfo::Profile(
+    llvm::FoldingSetNodeID &ID) const {
+  ID.AddString(CFISalt);
+  ID.AddInteger(SafeCPre.size());
+  for (const Expr *E : SafeCPre)
+    profileSafeCContract(ID, E);
+  ID.AddInteger(SafeCPost.size());
+  for (const Expr *E : SafeCPost)
+    profileSafeCContract(ID, E);
 }
 
 void FunctionProtoType::Profile(llvm::FoldingSetNodeID &ID, QualType Result,

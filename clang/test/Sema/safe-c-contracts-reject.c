@@ -142,7 +142,7 @@ int at_call(const int *__counted_by(n) v, int n) {
 
 #else
 // Only direct calls prove a _Pre.
-unsigned (*fp)(const uint8_t *__counted_by(n), size_t n, size_t) = rd32; // expected-error {{'rd32' has a _Pre, which a call through a pointer would not prove}}
+unsigned (*fp)(const uint8_t *__counted_by(n), size_t n, size_t) = rd32; // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}}
 
 int main(int argc, char **argv) _Pre(argc > 0); // expected-error {{main is called by the system, which proves no _Pre}}
 
