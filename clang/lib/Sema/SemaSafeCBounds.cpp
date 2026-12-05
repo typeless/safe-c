@@ -6160,6 +6160,43 @@ static std::string srcText(Sema &S, const Expr *E) {
   return Out;
 }
 
+bool clang::safeCSameContractsIn(QualType A, QualType B) {
+  A = A.getCanonicalType().getUnqualifiedType();
+  B = B.getCanonicalType().getUnqualifiedType();
+  if (const auto *X = dyn_cast<AtomicType>(A.getTypePtr()))
+    A = X->getValueType().getCanonicalType().getUnqualifiedType();
+  if (const auto *X = dyn_cast<AtomicType>(B.getTypePtr()))
+    B = X->getValueType().getCanonicalType().getUnqualifiedType();
+  if (A->isPointerType() && B->isPointerType())
+    return safeCSameContractsIn(A->getPointeeType(), B->getPointeeType());
+  if (A->isBlockPointerType() && B->isBlockPointerType())
+    return safeCSameContractsIn(A->getPointeeType(), B->getPointeeType());
+  const auto *AA = dyn_cast<ArrayType>(A.getTypePtr());
+  const auto *BA = dyn_cast<ArrayType>(B.getTypePtr());
+  if (AA && BA)
+    return safeCSameContractsIn(AA->getElementType(), BA->getElementType());
+  const auto *AF = dyn_cast<FunctionType>(A.getTypePtr());
+  const auto *BF = dyn_cast<FunctionType>(B.getTypePtr());
+  if (!AF || !BF)
+    return true;
+  if (!safeCSameContractsIn(AF->getReturnType(), BF->getReturnType()))
+    return false;
+  const auto *AP = dyn_cast<FunctionProtoType>(AF);
+  const auto *BP = dyn_cast<FunctionProtoType>(BF);
+  if (!AP || !BP)
+    return true;
+  llvm::FoldingSetNodeID AID, BID;
+  AP->getExtraAttributeInfo().Profile(AID);
+  BP->getExtraAttributeInfo().Profile(BID);
+  if (AID != BID)
+    return false;
+  for (unsigned I = 0, N = std::min(AP->getNumParams(), BP->getNumParams());
+       I < N; ++I)
+    if (!safeCSameContractsIn(AP->getParamType(I), BP->getParamType(I)))
+      return false;
+  return true;
+}
+
 bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
                                    Expr *Cond) {
   if (K != SafeCContractKind::Invariant && !protoOf(D)) {

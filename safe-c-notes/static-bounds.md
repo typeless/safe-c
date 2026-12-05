@@ -180,8 +180,16 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   a prototype). A pointer to such a function pointer converts only to a
   pointer to the same contract, or to `void *`; `memcpy` between function
   pointers with different contracts is an error, also through `void *`
-  casts. Null converts to any of them. C's type compatibility ignores
-  contracts, so this one check enforces them, as an error. A contract on
+  casts. Null converts to any of them. The rule applies at every level of
+  a type: a function returning, or taking, a contracted function pointer
+  converts only to one whose result and parameters have the same
+  contracts. A redeclaration of a variable or a function must have the same
+  contracts at every level of its type, other than the function's own
+  contract (see redeclarations). A function gets a contract only where
+  `_Pre` or `_Post` is written on its declaration; declaring one with
+  `__typeof__` of a contracted function is an error. C's type
+  compatibility ignores contracts, so these checks enforce them, as
+  errors. A contract on
   any other declaration is an error, also on a declaration whose type is
   already a contracted typedef.
 - `_Invariant`: see below.

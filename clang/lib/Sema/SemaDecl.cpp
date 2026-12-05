@@ -4717,6 +4717,8 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       } else if (Contract(OldProto).hasSafeCContract()) {
         New->setType(WithContractOf(NewProto, OldProto));
       }
+      if (!safeCSameContractsIn(Old->getType(), New->getType()))
+        SafeCDiag(New->getLocation(), "contract-redecl-type") << New;
     }
   }
   QualType OldQType = Context.getCanonicalType(Old->getType());
@@ -5568,6 +5570,12 @@ void Sema::MergeVarDeclTypes(VarDecl *New, VarDecl *Old,
       return;
     }
     return diagnoseVarDeclTypeMismatch(*this, New, Old);
+  }
+
+  if (getLangOpts().SafeC &&
+      !safeCSameContractsIn(Old->getType(), New->getType())) {
+    SafeCDiag(New->getLocation(), "contract-redecl-type") << New;
+    return;
   }
 
   // Don't actually update the type on the new declaration if the old
@@ -12186,6 +12194,14 @@ Sema::ActOnFunctionDeclarator(Scope *S, Declarator &D, DeclContext *DC,
 
   // Handle attributes.
   ProcessDeclAttributes(S, NewFD, D);
+  if (getLangOpts().SafeC &&
+      llvm::none_of(D.getAttributes(), [](const ParsedAttr &A) {
+        return A.getKind() == ParsedAttr::AT_SafeCPre ||
+               A.getKind() == ParsedAttr::AT_SafeCPost;
+      }))
+    if (const auto *FPT = NewFD->getType()->getAs<FunctionProtoType>();
+        FPT && FPT->getExtraAttributeInfo().hasSafeCContract())
+      SafeCDiag(NewFD->getLocation(), "contract-unwritten");
   addImplicitCallingConvAbiTag(NewFD);
   const auto *NewTVA = NewFD->getAttr<TargetVersionAttr>();
   if (Context.getTargetInfo().getTriple().isAArch64() && NewTVA &&

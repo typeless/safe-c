@@ -236,3 +236,38 @@ void keeps_first_contract(void) {
   (void)r;
   (void)p;
 }
+
+typedef int (*pre_only_fn)(char *__counted_by(n) s, int n) _Pre(n >= 1);
+typedef int (*no_contract_fn)(char *__counted_by(n) s, int n);
+typedef int (*gives_nonneg_fn)(char *__counted_by(n) s, int n) _Post(return >= 0);
+pre_only_fn get_pre_only(void);
+no_contract_fn get_no_contract(void);
+static int needs_one(char *__counted_by(n) s, int n) _Pre(n >= 1) { return 0; }
+static int no_promise(char *__counted_by(n) s, int n) { return 0; }
+
+void nested_result(char *__counted_by(m) buf, int m) {
+  no_contract_fn (*g)(void) = get_pre_only; // expected-error {{this conversion changes the contract of a function}}
+  (void)g;
+}
+
+void calls_plain(no_contract_fn p);
+void nested_parameter(void) {
+  void (*g)(pre_only_fn) = calls_plain; // expected-error {{this conversion changes the contract of a function}}
+  (void)g;
+}
+
+pre_only_fn shared = needs_one;
+extern no_contract_fn shared; // expected-error {{redeclaration changes the contract of a function in the type of 'shared'}}
+
+void take_pre_only(pre_only_fn p);
+void take_pre_only(no_contract_fn p); // expected-error {{redeclaration changes the contract of a function in the type of 'take_pre_only'}}
+
+__typeof__(needs_one) typed_like; // expected-error {{a function gets _Pre and _Post only where they are written on its declaration}}
+
+void conversions_that_keep(pre_only_fn r) {
+  _Bool b = r;
+  _Atomic(pre_only_fn) a = r;
+  pre_only_fn back = a;
+  (void)b;
+  (void)back;
+}

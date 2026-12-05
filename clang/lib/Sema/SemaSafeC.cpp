@@ -632,6 +632,12 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"contract-copy-bytes", false,
      "copying bytes between functions with different contracts; declare both "
      "with the same _Pre and _Post"},
+    {"contract-redecl-type", false,
+     "redeclaration changes the contract of a function in the type of %0; "
+     "declare it with the same _Pre and _Post"},
+    {"contract-unwritten", false,
+     "a function gets _Pre and _Post only where they are written on its "
+     "declaration, not from a type"},
     {"contract-convert", false,
      "this conversion changes the contract of a function; declare both sides "
      "with the same _Pre and _Post"},
@@ -1974,47 +1980,80 @@ public:
     return true;
   }
   void checkContractConversion(const CastExpr *C) {
-    if (C->getCastKind() == CK_NullToPointer ||
-        C->getCastKind() == CK_ToVoid ||
-        C->getCastKind() == CK_FunctionToPointerDecay)
+    switch (C->getCastKind()) {
+    case CK_NullToPointer:
+    case CK_ToVoid:
+    case CK_FunctionToPointerDecay:
+    case CK_PointerToBoolean:
+    case CK_LValueToRValue:
       return;
-    QualType From = C->getSubExpr()->getType(), To = C->getType();
-    QualType F = From.getCanonicalType(), T = To.getCanonicalType();
+    default:
+      break;
+    }
+    auto Plain = [](QualType Q) {
+      Q = Q.getCanonicalType().getUnqualifiedType();
+      if (const auto *A = dyn_cast<AtomicType>(Q.getTypePtr()))
+        Q = A->getValueType().getCanonicalType().getUnqualifiedType();
+      return Q;
+    };
+    QualType F = Plain(C->getSubExpr()->getType()), T = Plain(C->getType());
     unsigned Depth = 0;
     while (F->isPointerType() && T->isPointerType() && !F->isFunctionType() &&
            !T->isFunctionType()) {
-      F = F->getPointeeType().getCanonicalType();
-      T = T->getPointeeType().getCanonicalType();
+      F = Plain(F->getPointeeType());
+      T = Plain(T->getPointeeType());
       ++Depth;
     }
     if (Depth == 0 && F->isFunctionPointerType()) {
-      F = F->getPointeeType().getCanonicalType();
+      F = Plain(F->getPointeeType());
       Depth = 1;
     }
     if (Depth == 0 && T->isFunctionPointerType()) {
-      T = T->getPointeeType().getCanonicalType();
+      T = Plain(T->getPointeeType());
       Depth = 1;
     }
-    auto ContractOf = [](QualType Q) {
-      if (const auto *P = Q->getAs<FunctionProtoType>())
-        return P->getExtraAttributeInfo();
-      return FunctionType::FunctionTypeExtraAttributeInfo();
+    const auto *FP = F->getAs<FunctionProtoType>();
+    const auto *TP = T->getAs<FunctionProtoType>();
+    auto ContractOf = [](const FunctionProtoType *P) {
+      return P ? P->getExtraAttributeInfo()
+               : FunctionType::FunctionTypeExtraAttributeInfo();
     };
-    FunctionType::FunctionTypeExtraAttributeInfo FC = ContractOf(F),
-                                                 TC = ContractOf(T);
-    if (!FC.hasSafeCContract() && !TC.hasSafeCContract())
+    FunctionType::FunctionTypeExtraAttributeInfo FC = ContractOf(FP),
+                                                 TC = ContractOf(TP);
+    if (F->isFunctionType() && T->isFunctionType()) {
+      llvm::FoldingSetNodeID FromID, ToID;
+      FC.Profile(FromID);
+      TC.Profile(ToID);
+      bool DropsPostOnly = FC.hasSafeCContract() && !TC.hasSafeCContract() &&
+                           Depth == 1 && FC.SafeCPre.empty();
+      if (FromID != ToID && !DropsPostOnly) {
+        S.SafeCDiag(C->getExprLoc(),
+                    FC.hasSafeCContract() && !TC.hasSafeCContract() &&
+                            Depth == 1
+                        ? "contract-pre-convert"
+                        : "contract-convert");
+        return;
+      }
+      const auto *FF = F->getAs<FunctionType>();
+      const auto *TF = T->getAs<FunctionType>();
+      bool Inner = safeCSameContractsIn(FF->getReturnType(),
+                                        TF->getReturnType());
+      for (unsigned I = 0, N = FP && TP ? std::min(FP->getNumParams(),
+                                                   TP->getNumParams())
+                                        : 0;
+           Inner && I < N; ++I)
+        Inner = safeCSameContractsIn(FP->getParamType(I), TP->getParamType(I));
+      if (!Inner)
+        S.SafeCDiag(C->getExprLoc(), "contract-convert");
       return;
-    llvm::FoldingSetNodeID FromID, ToID;
-    FC.Profile(FromID);
-    TC.Profile(ToID);
-    if (F->isFunctionType() && T->isFunctionType() && FromID == ToID)
-      return;
-    if (FC.hasSafeCContract() && !TC.hasSafeCContract() && Depth == 1) {
+    }
+    if (FC.hasSafeCContract() && Depth == 1) {
       if (!FC.SafeCPre.empty())
         S.SafeCDiag(C->getExprLoc(), "contract-pre-convert");
       return;
     }
-    S.SafeCDiag(C->getExprLoc(), "contract-convert");
+    if (TC.hasSafeCContract())
+      S.SafeCDiag(C->getExprLoc(), "contract-convert");
   }
   // offsetof with a run-time array index crashes ClangIR (round 13).
   bool VisitOffsetOfExpr(OffsetOfExpr *E) {
