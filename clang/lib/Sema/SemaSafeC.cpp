@@ -2052,7 +2052,7 @@ public:
         S.SafeCDiag(C->getExprLoc(), "contract-pre-convert");
       return;
     }
-    if (TC.hasSafeCContract())
+    if (FC.hasSafeCContract() || TC.hasSafeCContract())
       S.SafeCDiag(C->getExprLoc(), "contract-convert");
   }
   // offsetof with a run-time array index crashes ClangIR (round 13).

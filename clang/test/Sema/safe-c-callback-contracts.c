@@ -271,3 +271,8 @@ void conversions_that_keep(pre_only_fn r) {
   (void)b;
   (void)back;
 }
+
+void through_void_pointer_pointer(pre_only_fn *pp) {
+  void **v = (void **)pp; // expected-error {{this conversion changes the contract of a function}} expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
+  (void)v;
+}
