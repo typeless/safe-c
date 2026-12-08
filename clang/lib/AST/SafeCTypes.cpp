@@ -99,10 +99,22 @@ static void addRecord(std::string &Out, QualType T,
                       llvm::SmallPtrSetImpl<const RecordDecl *> &Open);
 static void addType(std::string &Out, QualType T,
                     llvm::SmallPtrSetImpl<const RecordDecl *> &Open) {
-  Out += T.getCanonicalType().getAsString() + promise(T);
+  PrintingPolicy Policy{LangOptions()};
+  Policy.AnonymousTagNameStyle =
+      llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
+  Out += T.getCanonicalType().getAsString(Policy) + promise(T);
   if (auto N = T->getNullability())
     Out += "|null" + std::to_string(int(*N));
   addRecord(Out, T, Open);
+  QualType Pointee = T;
+  while (Pointee->isPointerType() || Pointee->isArrayType())
+    Pointee = Pointee->isPointerType()
+                  ? Pointee->getPointeeType()
+                  : QualType(Pointee->getPointeeOrArrayElementType(), 0);
+  if (Pointee != T)
+    if (const auto *RD = Pointee->getAsRecordDecl();
+        RD && !RD->getIdentifier() && !RD->getTypedefNameForAnonDecl())
+      addRecord(Out, Pointee, Open);
   // What a function pointer's own parameters promise.
   QualType P = T;
   while (P->isPointerType() || P->isArrayType())

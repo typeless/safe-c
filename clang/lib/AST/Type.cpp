@@ -4288,10 +4288,18 @@ struct SafeCContractText {
     Out += (V.isUnsigned() ? "u" : "s") + llvm::toString(V, 10) + ",";
   }
   void type(QualType T) {
-    Out += T.getCanonicalType().getAsString();
-    if (const TagDecl *TD = T->getBaseElementTypeUnsafe()->getAsTagDecl();
+    PrintingPolicy Policy{LangOptions()};
+    Policy.AnonymousTagNameStyle =
+      llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
+    Out += T.getCanonicalType().getAsString(Policy);
+    QualType Base(T->getBaseElementTypeUnsafe(), 0);
+    if (const auto *AT = Base->getAs<AtomicType>())
+      Base = QualType(AT->getValueType()->getBaseElementTypeUnsafe(), 0);
+    if (const TagDecl *TD = Base->getAsTagDecl();
         TD && !T->isIncompleteType() && !TD->isInvalidDecl()) {
-      Out += "=" + llvm::utostr(TD->getASTContext().getTypeSize(T));
+      const ASTContext &Ctx = TD->getASTContext();
+      Out += "=" + llvm::utostr(Ctx.getTypeSize(T)) + "a" +
+             llvm::utostr(Ctx.getTypeAlign(T));
       if (const auto *ED = dyn_cast<EnumDecl>(TD))
         Out += ED->getIntegerType().getCanonicalType().getAsString();
     }

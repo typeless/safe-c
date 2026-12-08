@@ -1,6 +1,7 @@
 // Two files that disagree about a function's contract, or about one reached
 // from its signature, a struct's invariant included, do not link; parameter and enumerator names do not
-// count, the values of enumerators and of sizeof do.
+// count, the values of enumerators, of sizeof and of _Alignof do, and an unnamed struct counts by
+// what it holds, wherever it is written.
 // RUN: split-file %s %t
 // RUN: %clang_cc1 -fsafe-c -fbounds-safety -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/def.c -o - | grep -o 'type_differs[^" ]*' | grep -v '\.use\.' | sort -u > %t/def
 // RUN: %clang_cc1 -fsafe-c -fbounds-safety -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/same.c -o - | grep -o 'type_differs[^" ]*' | grep -v '\.use\.' | sort -u > %t/same
@@ -20,6 +21,10 @@
 // CHECK-DAG: ! {{.*}}_safe_c.rec.
 // CHECK-DAG: ! {{.*}}_safe_c.inv.struct.I.
 // CHECK-DAG: ! {{.*}}_safe_c.esz.
+// CHECK-DAG: ! {{.*}}_safe_c.al.
+// CHECK-DAG: ! {{.*}}_safe_c.atz.
+// CHECK-DAG: ! {{.*}}_safe_c.anp.struct.an.
+// CHECK-DAG: ! {{.*}}_safe_c.anon.
 //--- def.c
 int f(int n) _Pre(n >= 1) { return n; }
 int g(int (*cb)(int n) _Pre(n >= 1)) { return 0; }
@@ -45,6 +50,13 @@ struct I { int len; } _Invariant(len >= 1);
 int inv(const struct I *p) { return 0; }
 enum E : long { EA };
 int esz(unsigned long n) _Pre(n >= sizeof(enum E)) { return 0; }
+struct A { long a; };
+int al(unsigned long n) _Pre(n >= _Alignof(struct A)) { return 0; }
+struct Z { char c[32]; };
+int atz(unsigned long n) _Pre(n >= sizeof(_Atomic(struct Z))) { return 0; }
+struct an { struct { int (*cb)(int n) _Pre(n >= 1); } *_Owned _Nullable inner; };
+int anp(const struct an *a) { return 0; }
+int anon(unsigned long n) _Pre(n >= sizeof(struct { int x; int y; })) { return 0; }
 //--- same.c
 int f(int m) _Pre(m >= 1);
 int g(int (*cb)(int k) _Pre(k >= 1));
@@ -70,9 +82,18 @@ struct I { int len; } _Invariant(len >= 1);
 int inv(const struct I *p);
 enum E : long { EA };
 int esz(unsigned long m) _Pre(m >= sizeof(enum E));
-int use(struct ops *o, struct s0 s, struct R r, const struct I *i) {
+
+struct A { long a; };
+int al(unsigned long m) _Pre(m >= _Alignof(struct A));
+struct Z { char c[32]; };
+int atz(unsigned long m) _Pre(m >= sizeof(_Atomic(struct Z)));
+struct an { struct { int (*cb)(int k) _Pre(k >= 1); } *_Owned _Nullable inner; };
+int anp(const struct an *a);
+int anon(unsigned long m)
+    _Pre(m >= sizeof(struct { int x; int y; }));
+int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
-         str(11) + lit(1);
+         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8);
 }
 //--- plain.c
 int f(int n);
@@ -99,7 +120,14 @@ struct I { int len; } _Invariant(len >= 0);
 int inv(const struct I *p);
 enum E : char { EA };
 int esz(unsigned long n) _Pre(n >= sizeof(enum E));
-int use(struct ops *o, struct s0 s, struct R r, const struct I *i) {
+struct A { char a[8]; };
+int al(unsigned long n) _Pre(n >= _Alignof(struct A));
+struct Z { char c; };
+int atz(unsigned long n) _Pre(n >= sizeof(_Atomic(struct Z)));
+struct an { struct { int (*cb)(int n); } *_Owned _Nullable inner; };
+int anp(const struct an *a);
+int anon(unsigned long n) _Pre(n >= sizeof(struct { int x; }));
+int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
-         lit(1);
+         lit(1) + al(1) + atz(1) + anp(a) + anon(4);
 }
