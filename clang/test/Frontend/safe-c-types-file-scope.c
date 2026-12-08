@@ -14,6 +14,7 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/program.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/post.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/typeof.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/early.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin_def.c
 
@@ -94,3 +95,7 @@ int late(int n) _Post(return >= 0);
 //--- builtin_def.c
 int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
     // expected-note {{declared here}}
+
+//--- typeof.c
+int tmpl(int n) _Post(return >= 0);
+__typeof__(tmpl) abs; // expected-error {{this contract on 'abs' here is believed as the library's contract, and nothing checks it; put it in a types file}}

@@ -3173,11 +3173,12 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       FD && !FD->isThisDeclarationADefinition()) {
     SourceManager &SM = S.getSourceManager();
     auto WritesContract = [&](const FunctionDecl *R) {
-      auto Own = [](const Attr *A) { return !A->isInherited(); };
-      return !SM.isInSystemHeader(R->getLocation()) &&
-             !S.getPreprocessor().isSafeCTypesFile(R->getLocation()) &&
-             (llvm::any_of(R->specific_attrs<SafeCPreAttr>(), Own) ||
-              llvm::any_of(R->specific_attrs<SafeCPostAttr>(), Own));
+      const TypeSourceInfo *Written = R->getTypeSourceInfo();
+      const auto *P =
+          Written ? Written->getType()->getAs<FunctionProtoType>() : nullptr;
+      return P && P->getExtraAttributeInfo().hasSafeCContract() &&
+             !SM.isInSystemHeader(R->getLocation()) &&
+             !S.getPreprocessor().isSafeCTypesFile(R->getLocation());
     };
     const FunctionDecl *Writer = nullptr;
     for (const FunctionDecl *R : FD->redecls())

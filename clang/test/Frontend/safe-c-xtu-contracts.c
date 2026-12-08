@@ -1,7 +1,7 @@
 // Two files that disagree about a function's contract, or about one reached
 // from its signature, a struct's invariant included, do not link; parameter and enumerator names do not
-// count, the values of enumerators, of sizeof and of _Alignof do, and an unnamed struct counts by
-// what it holds, wherever it is written.
+// count, the values of enumerators, of sizeof and of _Alignof do, and an unnamed struct or enum
+// counts by what it holds, wherever it is written.
 // RUN: split-file %s %t
 // RUN: %clang_cc1 -fsafe-c -fbounds-safety -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/def.c -o - | grep -o 'type_differs[^" ]*' | grep -v '\.use\.' | sort -u > %t/def
 // RUN: %clang_cc1 -fsafe-c -fbounds-safety -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/same.c -o - | grep -o 'type_differs[^" ]*' | grep -v '\.use\.' | sort -u > %t/same
@@ -27,6 +27,7 @@
 // CHECK-DAG: ! {{.*}}_safe_c.anon.
 // CHECK-DAG: ! {{.*}}_safe_c.atn.struct.atin.
 // CHECK-DAG: ! {{.*}}_safe_c.atu.struct.au.
+// CHECK-DAG: ! {{.*}}_safe_c.uef.struct.ue.
 //--- def.c
 int f(int n) _Pre(n >= 1) { return n; }
 int g(int (*cb)(int n) _Pre(n >= 1)) { return 0; }
@@ -63,6 +64,8 @@ struct at { struct atin { int (*cb)(int n) _Pre(n >= 1); } *_Atomic inner; };
 int atn(const struct at *a) { return 0; }
 struct au { struct { int (*cb)(int n) _Pre(n >= 1); } *_Atomic inner; };
 int atu(const struct au *a) { return 0; }
+struct ue { enum : char { UA } *_Owned _Nullable e; };
+int uef(const struct ue *u) { return 0; }
 //--- same.c
 int f(int m) _Pre(m >= 1);
 int g(int (*cb)(int k) _Pre(k >= 1));
@@ -101,10 +104,14 @@ struct at { struct atin { int (*cb)(int k) _Pre(k >= 1); } *_Atomic inner; };
 int atn(const struct at *a);
 struct au { struct { int (*cb)(int k) _Pre(k >= 1); } *_Atomic inner; };
 int atu(const struct au *a);
+struct ue {
+  enum : char { UA } *_Owned _Nullable e;
+};
+int uef(const struct ue *u);
 int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a,
-        const struct at *t, const struct au *u) {
+        const struct at *t, const struct au *u, const struct ue *ue) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
-         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8) + atn(t) + atu(u);
+         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8) + atn(t) + atu(u) + uef(ue);
 }
 //--- plain.c
 int f(int n);
@@ -142,8 +149,10 @@ struct at { struct atin { int (*cb)(int n); } *_Atomic inner; };
 int atn(const struct at *a);
 struct au { struct { int (*cb)(int n); } *_Atomic inner; };
 int atu(const struct au *a);
+struct ue { enum : long { UA } *_Owned _Nullable e; };
+int uef(const struct ue *u);
 int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a,
-        const struct at *t, const struct au *u) {
+        const struct at *t, const struct au *u, const struct ue *ue) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
-         lit(1) + al(1) + atz(1) + anp(a) + anon(4) + atn(t) + atu(u);
+         lit(1) + al(1) + atz(1) + anp(a) + anon(4) + atn(t) + atu(u) + uef(ue);
 }

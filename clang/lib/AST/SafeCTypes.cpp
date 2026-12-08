@@ -120,8 +120,8 @@ static void addType(std::string &Out, QualType T,
   for (QualType N = inward(Pointee); !N.isNull(); N = inward(Pointee))
     Pointee = N;
   if (Pointee != T)
-    if (const auto *RD = Pointee->getAsRecordDecl();
-        RD && !RD->getIdentifier() && !RD->getTypedefNameForAnonDecl())
+    if (const auto *TD = Pointee->getAsTagDecl();
+        TD && !TD->getIdentifier() && !TD->getTypedefNameForAnonDecl())
       addRecord(Out, Pointee, Open);
   // What a function pointer's own parameters promise.
   QualType P = T;
