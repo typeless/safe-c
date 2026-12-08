@@ -3839,10 +3839,10 @@ ExprResult Sema::BuildCStyleCastExpr(SourceLocation LPLoc,
         DestTy = Context.getQualifiedType(NT, DestTy.getQualifiers());
       }
 
-  if (getLangOpts().SafeC && DestTy->isAtomicType() &&
-      !SourceMgr.isInSystemHeader(LPLoc) && !SourceMgr.isInSystemMacro(LPLoc)) {
-    SafeCDiag(LPLoc, "cast-to-atomic")
-        << DestTy.getAtomicUnqualifiedType() << DestTy;
+  if (getLangOpts().SafeC && DestTy->isAtomicType()) {
+    if (!SourceMgr.isInSystemHeader(LPLoc) && !SourceMgr.isInSystemMacro(LPLoc))
+      SafeCDiag(LPLoc, "cast-to-atomic")
+          << DestTy.getAtomicUnqualifiedType() << DestTy;
     DestTy = DestTy.getAtomicUnqualifiedType();
   }
 
