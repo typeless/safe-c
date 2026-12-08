@@ -7851,9 +7851,9 @@ RValue CodeGenFunction::EmitCallExpr(const CallExpr *E,
           Builder.CreateAdd(C, llvm::ConstantInt::get(C->getType(), 1)),
           llvm::ConstantInt::get(C->getType(), 256));
       EmitBoundsSafetyTrapCheck(Ok, BNS_TRAP_GENERAL);
-      llvm::FunctionCallee Fn = CGM.CreateRuntimeFunction(
-          llvm::FunctionType::get(IntTy, {IntTy}, false), FD->getName());
-      llvm::CallInst *Call = EmitNounwindRuntimeCall(Fn, {C});
+      llvm::FunctionType *FnTy = llvm::FunctionType::get(IntTy, {IntTy}, false);
+      llvm::CallInst *Call = EmitNounwindRuntimeCall(
+          llvm::FunctionCallee(FnTy, CGM.GetAddrOfFunction(FD, FnTy)), {C});
       *CallOrInvoke = Call;
       return RValue::get(Call);
     }
