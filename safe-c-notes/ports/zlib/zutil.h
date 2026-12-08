@@ -180,7 +180,7 @@ extern z_const char * const z_errmsg[10]; /* indexed by 2-zlib_error */
 #endif
 
 /* provide prototypes for these when building zlib without LFS */
-#ifndef Z_LARGE64
+#if !defined(Z_LARGE64) && !defined(__SAFE_C__)
    ZEXTERN uLong ZEXPORT adler32_combine64(uLong, uLong, z_off64_t);
    ZEXTERN uLong ZEXPORT crc32_combine64(uLong, uLong, z_off64_t);
    ZEXTERN uLong ZEXPORT crc32_combine_gen64(z_off64_t);

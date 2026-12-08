@@ -92,11 +92,14 @@ else is an error, and a plain redeclaration there gives no contract, so `grep "s
 A types file is trusted, like an `__unsafe` function: if it says a function frees nothing and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
 
-A types file describes only code that is not compiled as Safe C. It holds no function bodies, and a Safe C file that
-sees a types file's declaration of a function cannot define that function: a Safe C function gives its contract on its
-own declaration, which every caller's link checks. For the same reason a Safe C definition cannot add a contract to a
-function a system header declares, since a caller that sees only the header would not prove it. What the compiler cannot
-see is a Safe C file that defines such a function without including the types file; that stays the author's promise.
+A types file adds contracts to declarations a system header or a `#pragma clang safe_c legacy` header makes, so the
+library's own header is not changed: include it, then redeclare. A function that no such header declares before the
+types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. A
+Safe C file that sees a types file's declaration of a function cannot define that function: a Safe C function gives its
+contract on its own declaration, which every caller's link checks. For the same reason a Safe C definition cannot add a
+contract to a function a system header declares, since a caller that sees only the header would not prove it. What the
+compiler cannot see is a Safe C file that defines a function a system or legacy header declares without including that
+header; the header's claim that the function is not Safe C stays the author's promise.
 
 ## Testing one
 

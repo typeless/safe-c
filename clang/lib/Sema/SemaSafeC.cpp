@@ -375,6 +375,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"alloc-size-redecl", false,
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
+    {"types-file-alone", false,
+     "a types file adds contracts to a system or legacy header's "
+     "declarations; no such header declares %0 before here"},
     {"types-file-body", false,
      "a types file describes functions that are not compiled as Safe C; %0 "
      "has a body"},
@@ -846,6 +849,15 @@ struct FieldRebinder : TreeTransform<FieldRebinder> {
   }
 };
 } // namespace
+
+static bool isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
+  llvm::SmallString<128> H(
+      S.getPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts()
+          .ResourceDir);
+  llvm::sys::path::append(H, "include", "safec.h");
+  return S.getSourceManager().getFilename(
+             S.getSourceManager().getExpansionLoc(Loc)) == H.str();
+}
 
 bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   SourceManager &SM = S.getSourceManager();
@@ -3193,9 +3205,13 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                                 R->getLocation(), FD->getLocation());
                    }) &&
       FD->isExternC() &&
-      S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
-    const_cast<FunctionDecl *>(FD)->addAttr(
-        AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
+      S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
+    if (isSafeCResourceHeader(S, FD->getLocation()))
+      const_cast<FunctionDecl *>(FD)->addAttr(
+          AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
+    else if (!FD->isInvalidDecl())
+      S.SafeCDiag(FD->getLocation(), "types-file-alone") << FD;
+  }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
@@ -3215,15 +3231,6 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
     // safec.h's own annotated redeclarations (for C libraries that do not
     // annotate themselves, glibc and musl) are not a user's. The driver
     // includes it by full path, so it is not found as a system header.
-    auto IsSafeCHeader = [&] {
-      llvm::SmallString<128> H(
-          S.getPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts()
-              .ResourceDir);
-      llvm::sys::path::append(H, "include", "safec.h");
-      return S.getSourceManager().getFilename(
-                 S.getSourceManager().getExpansionLoc(FD->getLocation())) ==
-             H.str();
-    };
     const FunctionDecl *Prev = FD->getPreviousDecl();
     std::function<bool(const Expr *, const Expr *)> SameCount =
         [&](const Expr *A, const Expr *B) {
@@ -3277,7 +3284,7 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
           return S.Context.hasSameType(Mine, Theirs);
         });
     if (!FD->isThisDeclarationADefinition() && FD->getBuiltinID() &&
-        (Marked || Memory.contains(FD->getName())) && !IsSafeCHeader() &&
+        (Marked || Memory.contains(FD->getName())) && !isSafeCResourceHeader(S, FD->getLocation()) &&
         !RestatesHeader)
       S.SafeCDiag(FD->getLocation(), "redeclared") << FD;
   }
