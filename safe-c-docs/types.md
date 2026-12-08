@@ -92,6 +92,12 @@ else is an error, and a plain redeclaration there gives no contract, so `grep "s
 A types file is trusted, like an `__unsafe` function: if it says a function frees nothing and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
 
+A types file describes only code that is not compiled as Safe C. It holds no function bodies, and a Safe C file that
+sees a types file's declaration of a function cannot define that function: a Safe C function gives its contract on its
+own declaration, which every caller's link checks. For the same reason a Safe C definition cannot add a contract to a
+function a system header declares, since a caller that sees only the header would not prove it. What the compiler cannot
+see is a Safe C file that defines such a function without including the types file; that stays the author's promise.
+
 ## Testing one
 
 Each library has programs in [safe-c-types/tests](../safe-c-types/tests): `zlib.c` builds against the system's own
