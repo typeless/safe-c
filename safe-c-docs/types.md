@@ -86,7 +86,9 @@ whose declarations give no contract. Either way its calls are rejected, not let 
 
 Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
 else is an error, and a plain redeclaration there gives no contract, so `grep "safe_c types"` lists every one, as
-`grep __unsafe` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
+`grep __unsafe` lists every trusted function. A C library function the compiler knows without a header, such as
+`abs`, counts as declared by a system header. (Until 2026-12-08 a contract on a declaration after the library's was
+believed, because the compiler compared the two types after copying the contract onto both. Until 2026-11-30 a program's own file could restate `struct tm` with an
 `_Owned` field and free what `gmtime_r` set; the fifth round of outside test programs found it.)
 
 A types file is trusted, like an `__unsafe` function: if it says a function frees nothing and the function does free, a
