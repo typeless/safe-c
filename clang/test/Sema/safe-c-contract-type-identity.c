@@ -16,6 +16,11 @@ static int post_fn(char *__counted_by(n) s, int n) _Post(return >= 0) { return 0
 
 _Static_assert(!__builtin_types_compatible_p(pre_t, plain_t), "a contract is part of the type");
 _Static_assert(__builtin_types_compatible_p(pre_t, pre_again_t), "parameter names do not count");
+_Static_assert(!__builtin_types_compatible_p(pre_t, post_t), "different contracts");
+_Static_assert(!__builtin_types_compatible_p(int (*)(pre_t), int (*)(plain_t)), "a contract one level down");
+typedef int (*post_void_t)(void) _Post(return >= 0);
+_Static_assert(!__builtin_types_compatible_p(int (*)(), post_void_t), "no prototype against a contract");
+_Static_assert(__builtin_types_compatible_p(int (*)(), int (*)(void)), "without contracts, as C says");
 
 int pick(pre_t r) { return _Generic(r, pre_t: 1, plain_t: 2); }
 
