@@ -276,7 +276,12 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
 #define _Post(...) __attribute__((safec_post(__VA_ARGS__)))
 #define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
+#define _Terminated(p) __builtin_safec_terminated(p)
+#define _Writes(...) _Post(__builtin_safec_writes(__VA_ARGS__))
+#define _WritesZero(...) _Post(__builtin_safec_writes_zero(__VA_ARGS__))
 #else
+#define _Writes(...)
+#define _WritesZero(...)
 #define _Pre(...)
 #define _Post(...)
 #define _Invariant(...)
