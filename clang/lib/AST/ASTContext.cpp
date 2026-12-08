@@ -12608,7 +12608,7 @@ QualType ASTContext::mergeFunctionTypes(QualType lhs, QualType rhs,
   const FunctionProtoType *proto = lproto ? lproto : rproto;
   if (proto) {
     assert((AllowCXX || !proto->hasExceptionSpec()) && "C++ shouldn't be here");
-    if (proto->getExtraAttributeInfo().hasSafeCContract())
+    if (getLangOpts().SafeC)
       return {};
     if (proto->isVariadic())
       return {};

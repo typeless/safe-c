@@ -1,5 +1,5 @@
-// A contracted prototype is not compatible with a function type without a
-// prototype: such a type passes any arguments and promises nothing.
+// A prototype is not compatible with a function type without a prototype,
+// which passes any arguments and promises nothing.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
 
@@ -16,3 +16,8 @@ extern int (*var)(void) _Post(return >= 0); // expected-error {{redeclaration of
 static int needs_one(int n) _Pre(n >= 1) { return n; }
 int (*loose)() = needs_one; // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}} \
     // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
+
+static int one(int a) { return a; }
+extern int (*v)(); // expected-note {{previous declaration is here}}
+int call_v(void) { return v(); }
+int (*v)(int n) = one; // expected-error {{redefinition of 'v' with a different type}}
