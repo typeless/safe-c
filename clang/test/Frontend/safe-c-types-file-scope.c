@@ -29,7 +29,7 @@ int late(int n);
 
 //--- body_types.h
 #pragma clang safe_c types
-static int inl(int n) { return n; } // expected-error {{a types file describes functions that are not compiled as Safe C; 'inl' has a body}}
+static int inl(int n) { return n; } // expected-error {{'inl' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}}
 
 //--- body.c
 #include "body_types.h"
@@ -42,22 +42,22 @@ int ext(int n) _Pre(n >= 1);
 
 //--- defined.c
 #include "ext_types.h"
-int ext(int n) _Pre(n >= 1) { return n; } // expected-error {{'ext' is declared by a system or legacy header, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
+int ext(int n) _Pre(n >= 1) { return n; } // expected-error {{'ext' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
     // expected-note@lib.h:3 {{declared here}}
 
 //--- library.c
 #include <lib.h>
-int lib(int n) _Pre(n >= 1) { return n; } // expected-error {{'lib' is declared by a system or legacy header, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
+int lib(int n) _Pre(n >= 1) { return n; } // expected-error {{'lib' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
     // expected-note@lib.h:1 {{declared here}}
 
 //--- plain.c
 #include <lib.h>
-int plain(int n) { return n; } // expected-error {{'plain' is declared by a system or legacy header, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
+int plain(int n) { return n; } // expected-error {{'plain' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
     // expected-note@lib.h:2 {{declared here}}
 
 //--- bounds.c
 #include <lib.h>
-int buf(char *__counted_by(n) p, int n) { return n > 0 ? p[n - 1] : 0; } // expected-error {{'buf' is declared by a system or legacy header, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
+int buf(char *__counted_by(n) p, int n) { return n > 0 ? p[n - 1] : 0; } // expected-error {{'buf' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
     // expected-note@lib.h:4 {{declared here}}
 
 //--- alone_types.h
@@ -92,5 +92,5 @@ int late(int n) _Post(return >= 0);
 #include <late.h> // expected-error@late.h:1 {{this contract on 'late' here is believed as the library's contract, and nothing checks it; put it in a types file}}
 
 //--- builtin_def.c
-int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is declared by a system or legacy header, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
+int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
     // expected-note {{declared here}}

@@ -6,6 +6,8 @@
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -nostdlibinc -isystem %t/usr/include -fsyntax-only -Xclang -verify %t/main.c
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -nostdlibinc -fsyntax-only -Xclang -verify -I %t %t/spoof.c
+// RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -nostdlibinc -fsyntax-only -Xclang -verify %t/define.c
+// RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -nostdlibinc -fsyntax-only -Xclang -verify %t/contract.c
 
 //--- usr/include/stdlib.h
 typedef __SIZE_TYPE__ size_t;
@@ -29,3 +31,10 @@ char *strcpy(char *, const char *__null_terminated); // expected-error {{'strcpy
 //--- spoof.c
 #include "own/safec.h"
 int f(void) { return 0; }
+
+//--- define.c
+int mkstemp(char *__null_terminated t) { return t[0]; } // expected-error {{'mkstemp' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}}
+// expected-note@safec.h:* {{declared here}}
+
+//--- contract.c
+int mkstemp(char *__null_terminated t) _Post(return >= 0); // expected-error {{this contract on 'mkstemp' here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md)}}

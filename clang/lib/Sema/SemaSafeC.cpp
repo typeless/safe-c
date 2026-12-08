@@ -378,12 +378,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"types-file-alone", false,
      "a types file adds contracts to a system or legacy header's "
      "declarations; no such header declares %0 before here"},
-    {"types-file-body", false,
-     "a types file describes functions that are not compiled as Safe C; %0 "
-     "has a body"},
     {"library-definition", false,
-     "%0 is declared by a system or legacy header, so it is not compiled as "
-     "Safe C; declare a Safe C function in a Safe C header"},
+     "%0 is declared by a system or legacy header or a types file, so it is "
+     "not compiled as Safe C; declare a Safe C function in a Safe C header"},
     {"library-note-declared", true, "declared here"},
     {"types-file", false,
      "%0 here is believed as the library's contract, and nothing checks it; "
@@ -859,6 +856,17 @@ static bool isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
   llvm::sys::path::append(H, "include", "safec.h");
   return S.getSourceManager().getFilename(
              S.getSourceManager().getExpansionLoc(Loc)) == H.str();
+}
+
+static bool isLibraryDeclaration(Sema &S, const FunctionDecl *R) {
+  if (R->isImplicit())
+    return R->getBuiltinID() &&
+           S.Context.BuiltinInfo.isPredefinedLibFunction(R->getBuiltinID());
+  return S.getSourceManager().isInSystemHeader(R->getLocation()) ||
+         llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *A) {
+                        return A->getAnnotation() == "safec_types";
+                      });
 }
 
 bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
@@ -3154,32 +3162,16 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
     const FunctionDecl *Library = nullptr;
     for (const FunctionDecl *R : FD->redecls())
-      if (R != FD &&
-          (R->isImplicit()
-               ? R->getBuiltinID() && S.Context.BuiltinInfo.isPredefinedLibFunction(
-                                          R->getBuiltinID())
-               : S.getSourceManager().isInSystemHeader(R->getLocation()) ||
-                     llvm::any_of(R->specific_attrs<AnnotateAttr>(),
-                                  [](const AnnotateAttr *A) {
-                                    return A->getAnnotation() == "safec_types";
-                                  })))
+      if (R != FD && isLibraryDeclaration(S, R))
         Library = R;
-    if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
-      S.SafeCDiag(FD->getLocation(), "types-file-body") << FD;
-    } else if (Library) {
+    if (Library || S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
       S.SafeCDiag(FD->getLocation(), "library-definition") << FD;
+    if (Library)
       S.SafeCDiag(Library->getLocation(), "library-note-declared");
-    }
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !FD->isThisDeclarationADefinition()) {
     SourceManager &SM = S.getSourceManager();
-    auto IsLibrary = [&](const FunctionDecl *R) {
-      if (R->isImplicit())
-        return R->getBuiltinID() &&
-               S.Context.BuiltinInfo.isPredefinedLibFunction(R->getBuiltinID());
-      return SM.isInSystemHeader(R->getLocation());
-    };
     auto WritesContract = [&](const FunctionDecl *R) {
       auto Own = [](const Attr *A) { return !A->isInherited(); };
       return !SM.isInSystemHeader(R->getLocation()) &&
@@ -3192,9 +3184,9 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       if (R != FD &&
           (R->isImplicit() ||
            SM.isBeforeInTranslationUnit(R->getLocation(), FD->getLocation()))) {
-        if (WritesContract(FD) && IsLibrary(R))
+        if (WritesContract(FD) && isLibraryDeclaration(S, R))
           Writer = FD;
-        else if (IsLibrary(FD) && WritesContract(R))
+        else if (isLibraryDeclaration(S, FD) && WritesContract(R))
           Writer = R;
       }
     if (Writer)
@@ -3216,34 +3208,16 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                                                          FD->getLocation()))
         Library = R;
     if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
-      if (Library)
+      if (Library || isSafeCResourceHeader(S, FD->getLocation()))
         const_cast<FunctionDecl *>(FD)->addAttr(AnnotateAttr::CreateImplicit(
             S.Context, "safec_types", nullptr, 0));
-      else if (!FD->isInvalidDecl() &&
-               !isSafeCResourceHeader(S, FD->getLocation()))
+      else if (!FD->isInvalidDecl())
         S.SafeCDiag(FD->getLocation(), "types-file-alone") << FD;
     } else if (Library && SafeCRedeclared &&
                FD->getType() != FD->getPreviousDecl()->getType())
       S.SafeCDiag(FD->getLocation(), "types-file")
           << ("this declaration of '" + FD->getName() + "'").str();
   }
-  // The same contract when the types file comes first: safec.h, which the
-  // driver includes before anything, restates libc functions that glibc's
-  // header declares only later (issue 5).
-  if (const auto *FD = dyn_cast<FunctionDecl>(D);
-      FD && !FD->isThisDeclarationADefinition() &&
-      // (Before it, at most the compiler's own declaration of a builtin.)
-      llvm::all_of(FD->redecls(),
-                   [&](const FunctionDecl *R) {
-                     return R == FD || R->isImplicit() ||
-                            !S.getSourceManager().isBeforeInTranslationUnit(
-                                R->getLocation(), FD->getLocation());
-                   }) &&
-      FD->isExternC() &&
-      S.getPreprocessor().isSafeCTypesFile(FD->getLocation()) &&
-      isSafeCResourceHeader(S, FD->getLocation()))
-    const_cast<FunctionDecl *>(FD)->addAttr(
-        AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
