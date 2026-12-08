@@ -4090,6 +4090,11 @@ static bool sameFunctionLoose(ASTContext &Ctx, QualType Src, QualType Dst) {
   if (!S || !D || S->getNumParams() != D->getNumParams() ||
       S->isVariadic() != D->isVariadic())
     return false;
+  llvm::FoldingSetNodeID SContract, DContract;
+  S->getExtraAttributeInfo().Profile(SContract);
+  D->getExtraAttributeInfo().Profile(DContract);
+  if (SContract != DContract)
+    return false;
   if (!samePointerLoose(Ctx, S->getReturnType(), D->getReturnType(),
                         /*IsParam=*/false))
     return false;
@@ -4119,6 +4124,16 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
   if (SourceMgr.isInSystemHeader(Loc))
     return;
   if (S->isFunctionType() || D->isFunctionType()) {
+    if (const auto *SP = S->getAs<FunctionProtoType>())
+      if (const auto *DP = D->getAs<FunctionProtoType>();
+          DP && SP->getExtraAttributeInfo().hasSafeCContract() &&
+          !DP->getExtraAttributeInfo().hasSafeCContract()) {
+        FunctionProtoType::ExtProtoInfo EPI = SP->getExtProtoInfo();
+        EPI.ExtraAttributeInfo.SafeCPre = {};
+        EPI.ExtraAttributeInfo.SafeCPost = {};
+        S = Context.getFunctionType(SP->getReturnType(), SP->getParamTypes(),
+                                    EPI);
+      }
     // A call through a pointer of the wrong type passes arguments the callee
     // reads as something else.
     if (isSameTypeDeep(Context, S, D) ||

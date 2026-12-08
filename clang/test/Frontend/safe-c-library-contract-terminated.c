@@ -6,6 +6,7 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/a.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/late.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/global.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -include io_types.h -fsyntax-only -Xclang -verify %t/included.c
 
 //--- sys/io.h
@@ -71,7 +72,20 @@ char *__null_terminated fgets(char *__restrict __counted_by(n + 1) s, int n, // 
 int before(FILE *f, char *__counted_by(n) s, int n) {
   return fgets(s, n, f) != 0;
 }
-#include "io_types.h" // expected-error@io_types.h:5 {{'fgets' gains a _Pre its first declaration does not have}}
+#include "io_types.h" // expected-error@io_types.h:3 {{'fgets' gets a contract after it is used or defined}}
+
+//--- global.c
+#include <level.h>
+static int (*early)(int) = level;
+#include "level_types.h" // expected-error@level_types.h:3 {{'level' gets a contract after it is used or defined}}
+
+//--- sys/level.h
+int level(int n);
+
+//--- level_types.h
+#include <level.h>
+#pragma clang safe_c types
+int level(int n) _Pre(n >= 1);
 
 //--- included.c
 // expected-no-diagnostics

@@ -12151,6 +12151,18 @@ static AssignConvertType checkPointerTypesForAssignment(Sema &S,
     }
   }
 
+  if (S.getLangOpts().SafeC)
+    if (const auto *LP = ltrans->getAs<FunctionProtoType>())
+      if (const auto *RP = rtrans->getAs<FunctionProtoType>();
+          RP && !LP->getExtraAttributeInfo().hasSafeCContract() &&
+          RP->getExtraAttributeInfo().hasSafeCContract()) {
+        FunctionProtoType::ExtProtoInfo EPI = RP->getExtProtoInfo();
+        EPI.ExtraAttributeInfo.SafeCPre = {};
+        EPI.ExtraAttributeInfo.SafeCPost = {};
+        rtrans = S.Context.getFunctionType(RP->getReturnType(),
+                                           RP->getParamTypes(), EPI);
+      }
+
   if (!S.Context.typesAreCompatible(ltrans, rtrans,
                                     // TO_UPSTREAM(BoundsSafety)
                                     /*CompareUnqualified=*/false)) {
@@ -12266,12 +12278,9 @@ static AssignConvertType checkPointerTypesForAssignment(Sema &S,
     const auto *LFPT = dyn_cast<FunctionProtoType>(LFT);
     const auto *RFPT = dyn_cast<FunctionProtoType>(RFT);
     if (LFPT && RFPT) {
-      FunctionProtoType::ExtProtoInfo EPI = RFPT->getExtProtoInfo();
-      EPI.ExtraAttributeInfo.SafeCPre = LFPT->getExtraAttributeInfo().SafeCPre;
-      EPI.ExtraAttributeInfo.SafeCPost =
-          LFPT->getExtraAttributeInfo().SafeCPost;
       rtrans = S.Context.getFunctionType(LFPT->getReturnType(),
-                                         LFPT->getParamTypes(), EPI);
+                                         LFPT->getParamTypes(),
+                                         RFPT->getExtProtoInfo());
     } else if (LFPT) {
       FunctionProtoType::ExtProtoInfo EPI;
       EPI.ExtInfo = RFT->getExtInfo();

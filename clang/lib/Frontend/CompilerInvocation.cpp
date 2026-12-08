@@ -626,6 +626,31 @@ static bool FixupInvocation(CompilerInvocation &Invocation,
   if (LangOpts.AppleKext && !LangOpts.CPlusPlus)
     Diags.Report(diag::warn_c_kext);
 
+  if (LangOpts.SafeC) {
+    const PreprocessorOptions &PPOpts = Invocation.getPreprocessorOpts();
+    StringRef Serialized;
+    switch (FrontendOpts.ProgramAction) {
+    case frontend::GeneratePCH:
+      Serialized = "-emit-pch";
+      break;
+    case frontend::GenerateModule:
+    case frontend::GenerateModuleInterface:
+    case frontend::GenerateReducedModuleInterface:
+    case frontend::GenerateHeaderUnit:
+      Serialized = "-emit-module";
+      break;
+    default:
+      if (!PPOpts.ImplicitPCHInclude.empty() || !PPOpts.ChainedIncludes.empty())
+        Serialized = "-include-pch";
+      else if (LangOpts.Modules || LangOpts.CPlusPlusModules)
+        Serialized = "-fmodules";
+      break;
+    }
+    if (!Serialized.empty())
+      Diags.Report(diag::err_drv_argument_not_allowed_with)
+          << Serialized << "-fsafe-c";
+  }
+
   if (LangOpts.NewAlignOverride &&
       !llvm::isPowerOf2_32(LangOpts.NewAlignOverride)) {
     Arg *A = Args.getLastArg(OPT_fnew_alignment_EQ);

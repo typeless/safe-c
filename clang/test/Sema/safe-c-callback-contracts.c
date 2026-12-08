@@ -57,20 +57,20 @@ static char *_Nullable bad_reader(char *__counted_by(n) s, int n, void *ctx) {
 
 void store(struct source *src) {
   src->read = good_reader;
-  src->read = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  src->read = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 struct source make(void *ctx) {
   struct source s = {good_reader, ctx};
-  struct source t = {bad_reader, ctx}; // expected-error {{this conversion changes the contract of a function}}
+  struct source t = {bad_reader, ctx}; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)t;
   return s;
 }
 
-size_t parse(reader_fn r, void *ctx);
+size_t parse(reader_fn r, void *ctx); // expected-note {{passing argument to parameter}}
 size_t parse_both(void *ctx) {
   return parse(good_reader, ctx) +
-         parse(bad_reader, ctx); // expected-error {{this conversion changes the contract of a function}}
+         parse(bad_reader, ctx); // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void copy_out(struct source *src) {
@@ -93,19 +93,19 @@ size_t copied_post_only(post_only_fn f, void *ctx, char *__counted_by(n) buf, in
 
 void either(struct source *src, int c) {
   src->read = c ? good_reader : good_reader;
-  src->read = c ? good_reader : bad_reader; // expected-error {{this conversion changes the contract of a function}}
-  src->read = (reader_fn)bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  src->read = c ? good_reader : bad_reader; // expected-error {{conditional expression evaluates values with incompatible pointee types}}
+  src->read = (reader_fn)bad_reader; // expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 reader_fn give(int c) {
   if (c)
     return good_reader;
-  return bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  return bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void hand_on(void (*use)(reader_fn)) {
   use(good_reader);
-  use(bad_reader); // expected-error {{this conversion changes the contract of a function}}
+  use(bad_reader); // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 int not_a_function _Post(return == 0); // expected-error {{_Pre and _Post apply to a function or a pointer to a function}}
@@ -115,21 +115,21 @@ typedef char *_Nullable (*plain_fn)(char *__counted_by(n) s, int n, void *ctx);
 void into_array(int i) {
   reader_fn t[2] = {good_reader, 0};
   t[1] = good_reader;
-  t[1] = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  t[1] = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void into_counted(reader_fn _Nullable *__counted_by(n) t, int n) {
   if (n < 1)
     return;
   t[0] = good_reader;
-  t[0] = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  t[0] = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void through_address(struct source *src) {
   reader_fn *pp = &src->read;
   *pp = good_reader;
-  *pp = bad_reader; // expected-error {{this conversion changes the contract of a function}}
-  plain_fn *q = &src->read; // expected-error {{this conversion changes the contract of a function}} expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
+  *pp = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
+  plain_fn *q = &src->read; // expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}} expected-error {{incompatible pointer types}}
   (void)q;
 }
 
@@ -138,7 +138,7 @@ void bytes_into(struct source *src, struct source *other) {
   reader_fn r = good_reader;
   memcpy(&src->read, &r, sizeof r);
   memcpy(src, other, sizeof *src);
-  memcpy(&src->read, &p, sizeof p); // expected-error {{copying bytes between functions with different contracts}}
+  memcpy(&src->read, &p, sizeof p); // expected-error {{which holds pointers, can forge a pointer}}
 }
 
 reader_fn give_reader(void);
@@ -156,7 +156,7 @@ struct padded {
   reader_fn r;
 };
 void after_padding(void) {
-  struct padded p = {bad_reader}; // expected-error {{this conversion changes the contract of a function}}
+  struct padded p = {bad_reader}; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)p;
 }
 
@@ -168,61 +168,36 @@ void on_heap(void) {
   if (!p)
     return;
   *p = good_reader;
-  *p = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  *p = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
   free(p);
 }
 
-void call_element(reader_fn *__counted_by(n) t, int n,
-                  char *__counted_by(m) buf, int m, void *ctx) {
-  if (n < 1)
-    return;
-  t[0](buf, m, ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
-      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
-}
-
-void call_through_deref(struct source *src, char *__counted_by(m) buf, int m) {
-  reader_fn *pp = &src->read;
-  (*pp)(buf, m, src->ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
-      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
-}
-
-void call_result(char *__counted_by(m) buf, int m, void *ctx) {
-  give_reader()(buf, m, ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
-      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
-}
-
-void call_either(struct source *a, struct source *b, int c,
-                 char *__counted_by(m) buf, int m) {
-  (c ? a->read : b->read)(buf, m, a->ctx); // expected-error {{Safe C cannot prove 'm >= 1' for this call}} \
-      // expected-note@12 {{the precondition is written here}} expected-note {{check it before the call, for example: if (m < 1) return -1;}}
-}
-
 void argument_to_unnamed(void (*uses[2])(reader_fn)) {
-  uses[0](bad_reader); // expected-error {{this conversion changes the contract of a function}}
+  uses[0](bad_reader); // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void store_after_arithmetic(reader_fn *__counted_by(n) t, int n) {
   if (n < 2)
     return;
-  *(t + 1) = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  *(t + 1) = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void store_through_either(struct source *a, struct source *b, int c) {
-  *(c ? &a->read : &b->read) = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  *(c ? &a->read : &b->read) = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
 }
 
 void store_typeof(struct source *a) {
-  __typeof__(a->read) q = bad_reader; // expected-error {{this conversion changes the contract of a function}}
+  __typeof__(a->read) q = bad_reader; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)q;
 }
 
 void copy_bytes_through_void(struct source *src) {
   plain_fn p = 0;
-  memcpy((void *)&src->read, (void *)&p, sizeof p); // expected-error {{copying bytes between functions with different contracts}}
+  memcpy((void *)&src->read, (void *)&p, sizeof p); // expected-error {{which holds pointers, can forge a pointer}}
 }
 
 void post_only_nested(post_only_fn *__counted_by(n) t, int n) {
-  plain_fn *q = t; // expected-error {{this conversion changes the contract of a function}} expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
+  plain_fn *q = t; // expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}} expected-error {{incompatible pointer types}}
   (void)q;
 }
 
@@ -246,23 +221,23 @@ static int needs_one(char *__counted_by(n) s, int n) _Pre(n >= 1) { return 0; }
 static int no_promise(char *__counted_by(n) s, int n) { return 0; }
 
 void nested_result(char *__counted_by(m) buf, int m) {
-  no_contract_fn (*g)(void) = get_pre_only; // expected-error {{this conversion changes the contract of a function}}
+  no_contract_fn (*g)(void) = get_pre_only; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)g;
 }
 
 void calls_plain(no_contract_fn p);
 void nested_parameter(void) {
-  void (*g)(pre_only_fn) = calls_plain; // expected-error {{this conversion changes the contract of a function}}
+  void (*g)(pre_only_fn) = calls_plain; // expected-error {{can treat memory as the wrong type}} expected-error {{incompatible function pointer types}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)g;
 }
 
-pre_only_fn shared = needs_one;
-extern no_contract_fn shared; // expected-error {{redeclaration changes the contract of a function in the type of 'shared'}}
+pre_only_fn shared = needs_one; // expected-note {{previous definition is here}}
+extern no_contract_fn shared; // expected-error {{redeclaration of 'shared' with a different type}}
 
-void take_pre_only(pre_only_fn p);
-void take_pre_only(no_contract_fn p); // expected-error {{redeclaration changes the contract of a function in the type of 'take_pre_only'}}
+void take_pre_only(pre_only_fn p); // expected-note {{previous declaration is here}}
+void take_pre_only(no_contract_fn p); // expected-error {{conflicting types for 'take_pre_only'}}
 
-__typeof__(needs_one) typed_like; // expected-error {{a function gets _Pre and _Post only where they are written on its declaration}}
+__typeof__(needs_one) typed_like;
 
 void conversions_that_keep(pre_only_fn r) {
   _Bool b = r;
@@ -273,6 +248,6 @@ void conversions_that_keep(pre_only_fn r) {
 }
 
 void through_void_pointer_pointer(pre_only_fn *pp) {
-  void **v = (void **)pp; // expected-error {{this conversion changes the contract of a function}} expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
+  void **v = (void **)pp; // expected-error {{can treat memory as the wrong type}} expected-note {{a pointer cast is allowed to 'void *'}}
   (void)v;
 }

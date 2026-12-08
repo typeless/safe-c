@@ -168,8 +168,8 @@ size_t exported(char *__counted_by(n) restrict d, size_t n) { // both-error {{'r
   return n;
 }
 
-// The order of a _Writes list and a repeated parameter do not matter.
+// A redeclaration repeats a _Writes list as written.
 void put_two(char *__counted_by(n) a, char *__counted_by(n) b, size_t n)
     _Writes(a, b);
 void put_two(char *__counted_by(n) a, char *__counted_by(n) b, size_t n)
-    _Writes(b, a, a);
+    _Writes(a, b);

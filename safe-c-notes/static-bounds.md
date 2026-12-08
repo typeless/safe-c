@@ -158,40 +158,45 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   change what an argument expression reads); the atoms relate them, and the
   variable the result is stored in carries them. A call through a pointer
   without a contract gets nothing.
-- Redeclarations: contracts are read from the first declaration. A later one
-  repeats them exactly (same conditions in the same order) or has none;
-  anything else is an error at the end of the file, because a call checked
-  before the later declaration did not prove what it adds. A later
-  declaration with none has the contract of the first. safec.h is included
+- Redeclarations: a contract is part of the function's type, so every
+  declaration of a function has the same one. A later declaration repeats
+  the contract as written (same conditions in the same order) or has none
+  and takes the earlier one; a different contract is a "conflicting types"
+  error. A declaration may add a contract to a function declared without
+  one only before the function is used (called, its address taken or
+  converted, named in an initializer) or defined; after that it is an
+  error, because what was checked before did not use it. This holds for a
+  types-file restatement of a library function too. safec.h is included
   first, so a contract written there is on the first declaration.
 - Function pointers: `_Pre` and `_Post` may also go on a declaration of a
   pointer to a function (a typedef, a field, a parameter or a variable),
   where the conditions name the parameters of the pointed-to type. The
-  contract is part of the function type: two function types with the same
-  parameters and result but different contracts are different types,
-  whatever their names. Parameter names do not count; the written form of
-  each condition does (`n >= 1` and `1 <= n` differ). A call through any
-  expression of such a type proves and gets the contract as a direct call
-  would. Every conversion, implicit or explicit, keeps the contract: a
-  function or function pointer converts to a function pointer type only
-  with the same contract, except that one with only a `_Post` converts to
-  the type without a contract and loses the `_Post`. A function with a
-  `_Pre` converts to no other type (`void *`, an integer, a pointer without
-  a prototype). A pointer to such a function pointer converts only to a
-  pointer to the same contract, or to `void *`; `memcpy` between function
-  pointers with different contracts is an error, also through `void *`
-  casts. Null converts to any of them. The rule applies at every level of
-  a type: a function returning, or taking, a contracted function pointer
-  converts only to one whose result and parameters have the same
-  contracts. A redeclaration of a variable or a function must have the same
-  contracts at every level of its type, other than the function's own
-  contract (see redeclarations). A function gets a contract only where
-  `_Pre` or `_Post` is written on its declaration; declaring one with
-  `__typeof__` of a contracted function is an error. C's type
-  compatibility ignores contracts, so these checks enforce them, as
-  errors. A contract on
-  any other declaration is an error, also on a declaration whose type is
-  already a contracted typedef.
+  contract is part of the function type, also in C's type compatibility:
+  two function types with the same parameters and result but different
+  contracts are incompatible, whatever their names, so `_Generic` tells
+  them apart and `__builtin_types_compatible_p` says no. Parameter names do
+  not count; the written form of each condition does (`n >= 1` and
+  `1 <= n` differ, as do `_Writes(a, b)` and `_Writes(b, a)`). A call
+  through any expression of such a type proves and gets the contract as a
+  direct call would, and so does the function's own body: a function
+  declared with `__typeof__` of a contracted function has its contract.
+  Assigning, passing, returning or initializing with a function of another
+  contract is clang's "incompatible function pointer types", an error under
+  Safe C, at every level of a type (a function returning or taking a
+  contracted pointer); so is a redeclaration. An explicit cast between
+  function pointer types with different contracts is an error. Two
+  exceptions drop a contract: a function or pointer whose contract has no
+  `_Pre` converts to the type without a contract and loses its facts, and
+  a test or discard of any of them (`if (p)`, `p == 0`, `(void)p`) calls
+  nothing. Comparing two pointers with different contracts is an error, as
+  for other function pointer types. A function with a `_Pre` converts to no
+  type without that contract (`void *`, an integer, the plain function
+  type). A pointer to such a function pointer converts to `void *` and to
+  nothing else of another type; `memcpy` between function pointers of
+  different types is an error. A contract on any other declaration is an
+  error, also on a declaration whose type is already a contracted typedef.
+- Precompiled headers and modules do not keep contracts, so `-fsafe-c`
+  rejects them (`-emit-pch`, `-include-pch`, `-fmodules`).
 - `_Invariant`: see below.
 - Contracts are checked and used only by the static prover. Under
   `-fsafe-c-bounds=runtime` nothing relies on them. Calls and writes inside

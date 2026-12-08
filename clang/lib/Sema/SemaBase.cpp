@@ -105,6 +105,10 @@ static bool isSafeCSafetyDiag(DiagnosticIDs &IDs, unsigned DiagID) {
       Group == "free-nonheap-object" ||
       Group == "incompatible-pointer-types-discards-qualifiers")
     return true;
+  // A call through a pointer to a function of another type, or with another
+  // contract, passes what the callee does not expect.
+  if (Group == "incompatible-function-pointer-types")
+    return true;
   // Variadic calls are checked only through their format string, so a format
   // the compiler cannot check, or one that does not match its arguments, is
   // an error; so is a call through a declaration without a prototype.

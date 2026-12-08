@@ -40,13 +40,6 @@ enum class SafeCContractKind { Pre, Post, Invariant };
 /// reports it if not. D is the function or struct it is written on.
 bool checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K, Expr *Cond);
 
-/// Every function type in A has the same _Pre and _Post as the function type
-/// in the same place in B (results, parameters, pointees, elements).
-bool safeCSameContractsIn(QualType A, QualType B);
-
-/// A redeclaration of a function repeats the contracts of its first
-/// declaration exactly, or has none.
-void checkSafeCContractRedecl(Sema &S, const FunctionDecl *FD);
 
 /// The first struct with an _Invariant that a value of T holds (T itself, a
 /// field, an element), or null.

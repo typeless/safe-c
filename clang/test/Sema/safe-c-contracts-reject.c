@@ -162,10 +162,15 @@ struct bf {
 } _Invariant(a < b); // expected-error {{'a' cannot be in an _Invariant: it is a bit-field}}
 
 // Redeclarations.
-int r1(int i, int n) _Pre(i < n);
-int r1(int i, int n) _Pre(i <= n); // expected-error {{this _Pre differs from the first declaration of 'r1'}}
+int r1(int i, int n) _Pre(i < n); // expected-note {{previous declaration is here}}
+int r1(int i, int n) _Pre(i <= n); // expected-error {{conflicting types for 'r1'}}
 int r2(int i, int n);
-int r2(int i, int n) _Pre(i < n);  // expected-error {{'r2' gains a _Pre its first declaration does not have}}
+int r2(int i, int n) _Pre(i < n);
+int r2_use(int i) { return r2(i, i); }
+int r2(int i, int n) _Pre(i < n);
+int r3(int i, int n);
+int r3_use(int i) { return r3(0, 1); }
+int r3(int i, int n) _Pre(i < n);  // expected-error {{'r3' gets a contract after it is used or defined}}
 
 // Every struct starts satisfying its invariant.
 void w_uninit(void) {

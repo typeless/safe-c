@@ -12526,6 +12526,15 @@ QualType ASTContext::mergeFunctionTypes(QualType lhs, QualType rhs,
         rproto->getExtraAttributeInfo().CFISalt)
       return {};
 
+    if (lproto->getExtraAttributeInfo().hasSafeCContract() ||
+        rproto->getExtraAttributeInfo().hasSafeCContract()) {
+      llvm::FoldingSetNodeID LContract, RContract;
+      lproto->getExtraAttributeInfo().Profile(LContract);
+      rproto->getExtraAttributeInfo().Profile(RContract);
+      if (LContract != RContract)
+        return {};
+    }
+
     // Function effects are handled similarly to noreturn, see above.
     FunctionEffectsRef LHSFX = lproto->getFunctionEffects();
     FunctionEffectsRef RHSFX = rproto->getFunctionEffects();

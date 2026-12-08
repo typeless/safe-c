@@ -5473,24 +5473,6 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           S.Context.hasSameUnqualifiedType(S.Context.getCanonicalType(Src),
                                            S.Context.getCanonicalType(Dest)))
         continue;
-      if (!Src.isNull()) {
-        QualType From = Src.getCanonicalType(), To = Dest.getCanonicalType();
-        while (From->isPointerType() && To->isPointerType()) {
-          From = From->getPointeeType().getCanonicalType();
-          To = To->getPointeeType().getCanonicalType();
-        }
-        const auto *FromFn = From->getAs<FunctionProtoType>();
-        const auto *ToFn = To->getAs<FunctionProtoType>();
-        if (FromFn && ToFn &&
-            (FromFn->getExtraAttributeInfo().hasSafeCContract() ||
-             ToFn->getExtraAttributeInfo().hasSafeCContract()) &&
-            S.Context.typesAreCompatible(Src.getUnqualifiedType(),
-                                         Dest.getUnqualifiedType())) {
-          S.SafeCDiag(TheCall->getArg(SrcArg)->getExprLoc(),
-                      "contract-copy-bytes");
-          continue;
-        }
-      }
       S.Diag(TheCall->getArg(SrcArg)->getExprLoc(),
              diag::warn_safe_c_byte_write)
           << Kind << Dest << (Src.isNull() ? S.Context.VoidTy : Src)

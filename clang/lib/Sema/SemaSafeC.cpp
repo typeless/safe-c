@@ -615,13 +615,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "'return' in a _Post names the result of %0, which is not an integer"},
     {"contract-main", false,
      "main is called by the system, which proves no _Pre"},
-    {"contract-redecl", false,
-     "%0 gains a %select{_Pre|_Post}1 its first declaration does not have; "
-     "calls checked before here did not use it; put it on the first "
-     "declaration"},
-    {"contract-differs", false,
-     "this %select{_Pre|_Post}0 differs from the first declaration of %1; "
-     "repeat it exactly, or leave it out"},
+    {"contract-late", false,
+     "%0 gets a contract after it is used or defined; what was checked before "
+     "here did not use it; put it on a declaration before the first use"},
     {"contract-pre", false, "Safe C cannot prove '%0' for this call to %1"},
     {"contract-pre-unnamed", false, "Safe C cannot prove '%0' for this call"},
     {"contract-note-pre", true, "the precondition is written here"},
@@ -629,18 +625,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "check it before the call, for example: %0"},
     {"contract-target", false,
      "_Pre and _Post apply to a function or a pointer to a function"},
-    {"contract-copy-bytes", false,
-     "copying bytes between functions with different contracts; declare both "
-     "with the same _Pre and _Post"},
-    {"contract-redecl-type", false,
-     "redeclaration changes the contract of a function in the type of %0; "
-     "declare it with the same _Pre and _Post"},
-    {"contract-unwritten", false,
-     "a function gets _Pre and _Post only where they are written on its "
-     "declaration, not from a type"},
-    {"contract-convert", false,
-     "this conversion changes the contract of a function; declare both sides "
-     "with the same _Pre and _Post"},
     {"contract-pre-convert", false,
      "this function has a _Pre, which a call through the converted pointer "
      "would not prove; call it directly, or declare the pointer with the same "
@@ -1980,80 +1964,24 @@ public:
     return true;
   }
   void checkContractConversion(const CastExpr *C) {
-    switch (C->getCastKind()) {
-    case CK_NullToPointer:
-    case CK_ToVoid:
-    case CK_FunctionToPointerDecay:
-    case CK_PointerToBoolean:
-    case CK_LValueToRValue:
+    if (C->getCastKind() == CK_ToVoid ||
+        C->getCastKind() == CK_PointerToBoolean)
       return;
-    default:
-      break;
-    }
-    auto Plain = [](QualType Q) {
+    auto FunctionOf = [](QualType Q) -> const FunctionProtoType * {
       Q = Q.getCanonicalType().getUnqualifiedType();
       if (const auto *A = dyn_cast<AtomicType>(Q.getTypePtr()))
-        Q = A->getValueType().getCanonicalType().getUnqualifiedType();
-      return Q;
+        Q = A->getValueType().getCanonicalType();
+      if (Q->isPointerType())
+        Q = Q->getPointeeType();
+      return Q->getAs<FunctionProtoType>();
     };
-    QualType F = Plain(C->getSubExpr()->getType()), T = Plain(C->getType());
-    unsigned Depth = 0;
-    while (F->isPointerType() && T->isPointerType() && !F->isFunctionType() &&
-           !T->isFunctionType()) {
-      F = Plain(F->getPointeeType());
-      T = Plain(T->getPointeeType());
-      ++Depth;
-    }
-    if (Depth == 0 && F->isFunctionPointerType()) {
-      F = Plain(F->getPointeeType());
-      Depth = 1;
-    }
-    if (Depth == 0 && T->isFunctionPointerType()) {
-      T = Plain(T->getPointeeType());
-      Depth = 1;
-    }
-    const auto *FP = F->getAs<FunctionProtoType>();
-    const auto *TP = T->getAs<FunctionProtoType>();
-    auto ContractOf = [](const FunctionProtoType *P) {
-      return P ? P->getExtraAttributeInfo()
-               : FunctionType::FunctionTypeExtraAttributeInfo();
-    };
-    FunctionType::FunctionTypeExtraAttributeInfo FC = ContractOf(FP),
-                                                 TC = ContractOf(TP);
-    if (F->isFunctionType() && T->isFunctionType()) {
-      llvm::FoldingSetNodeID FromID, ToID;
-      FC.Profile(FromID);
-      TC.Profile(ToID);
-      bool DropsPostOnly = FC.hasSafeCContract() && !TC.hasSafeCContract() &&
-                           Depth == 1 && FC.SafeCPre.empty();
-      if (FromID != ToID && !DropsPostOnly) {
-        S.SafeCDiag(C->getExprLoc(),
-                    FC.hasSafeCContract() && !TC.hasSafeCContract() &&
-                            Depth == 1
-                        ? "contract-pre-convert"
-                        : "contract-convert");
-        return;
-      }
-      const auto *FF = F->getAs<FunctionType>();
-      const auto *TF = T->getAs<FunctionType>();
-      bool Inner = safeCSameContractsIn(FF->getReturnType(),
-                                        TF->getReturnType());
-      for (unsigned I = 0, N = FP && TP ? std::min(FP->getNumParams(),
-                                                   TP->getNumParams())
-                                        : 0;
-           Inner && I < N; ++I)
-        Inner = safeCSameContractsIn(FP->getParamType(I), TP->getParamType(I));
-      if (!Inner)
-        S.SafeCDiag(C->getExprLoc(), "contract-convert");
+    const auto *From = FunctionOf(C->getSubExpr()->getType());
+    if (!From || From->getExtraAttributeInfo().SafeCPre.empty())
       return;
-    }
-    if (FC.hasSafeCContract() && Depth == 1) {
-      if (!FC.SafeCPre.empty())
-        S.SafeCDiag(C->getExprLoc(), "contract-pre-convert");
+    const auto *To = FunctionOf(C->getType());
+    if (To && To->getExtraAttributeInfo().hasSafeCContract())
       return;
-    }
-    if (FC.hasSafeCContract() || TC.hasSafeCContract())
-      S.SafeCDiag(C->getExprLoc(), "contract-convert");
+    S.SafeCDiag(C->getExprLoc(), "contract-pre-convert");
   }
   // offsetof with a run-time array index crashes ClangIR (round 13).
   bool VisitOffsetOfExpr(OffsetOfExpr *E) {
@@ -3106,8 +3034,6 @@ static llvm::cl::opt<bool> SafeCRedeclared(
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (S.getLangOpts().SafeC) {
-    if (const auto *FD = dyn_cast<FunctionDecl>(D))
-      checkSafeCContractRedecl(S, FD);
     if (const auto *VD = dyn_cast<VarDecl>(D))
       checkSafeCInvariantGlobal(S, VD, /*EndOfTU=*/true);
   }

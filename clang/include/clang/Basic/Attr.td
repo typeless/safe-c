@@ -4050,8 +4050,8 @@ def DiagnoseIf : InheritableAttr {
 }
 
 // Safe C contracts (safe-c-notes/static-bounds.md), spelled _Pre, _Post and
-// _Invariant by safec.h. Not inherited: the prover reads them from the first
-// declaration, and Safe C requires a redeclaration to repeat them or say none.
+// _Invariant by safec.h. _Pre and _Post also go into the function type, where
+// the prover reads them; the attribute keeps where each was written.
 def SafeCPre : Attr {
   let Spellings = [GNU<"safec_pre">];
   let Subjects = SubjectList<[Function, Var, Field, TypedefName]>;

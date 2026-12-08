@@ -742,8 +742,9 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
     else if constexpr (std::is_same_v<A, SafeCPostAttr>)
       Conds.append(Info.SafeCPost.begin(), Info.SafeCPost.end());
   } else if (const auto *Dl = dyn_cast_if_present<const Decl *>(D)) {
-    for (const auto *At : Dl->specific_attrs<A>())
-      Conds.push_back(At->getCond());
+    if constexpr (std::is_same_v<A, SafeCInvariantAttr>)
+      for (const auto *At : Dl->specific_attrs<A>())
+        Conds.push_back(At->getCond());
   }
   for (const Expr *Cond : Conds) {
     CondReader R(Ctx, K, D);
@@ -832,22 +833,6 @@ static void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
   }
 }
 
-static bool restatesLibraryHeader(const Preprocessor &PP,
-                                  const FunctionDecl *FD) {
-  const SourceManager &SM = PP.getSourceManager();
-  if (!PP.isSafeCTypesFile(FD->getLocation()))
-    return false;
-  for (const FunctionDecl *P = FD->getPreviousDecl(); P;
-       P = P->getPreviousDecl())
-    if (SM.isInSystemHeader(P->getLocation()))
-      return true;
-  return false;
-}
-
-static bool hasContract(const Decl *D) {
-  return D->hasAttr<SafeCPreAttr>() || D->hasAttr<SafeCPostAttr>();
-}
-
 /// The _Pre and _Post written on Owner, read; the parts that do not read are
 /// left empty (they were reported where they were written).
 static FnContracts readFnContracts(const ASTContext &Ctx,
@@ -872,19 +857,28 @@ static FnContracts readFnContracts(const ASTContext &Ctx,
   return C;
 }
 
-static FnContracts contractsOf(const ASTContext &Ctx, const Preprocessor &PP,
-                               const FunctionDecl *FD) {
-  const FunctionDecl *First = FD->getFirstDecl();
-  if (!hasContract(First))
-    for (const FunctionDecl *R : FD->redecls())
-      if (restatesLibraryHeader(PP, R) && hasContract(R))
-        First = R;
-  FnContracts C = readFnContracts(Ctx, First);
-  if (C.Pre.empty() && C.Post.empty() && C.PreTerminated.empty() &&
-      C.PostTerminated.empty() && C.PostTerminatedIfNonZero.empty() &&
-      !C.HasWrites)
-    libraryPost(Ctx, FD, C);
-  return C;
+/// Where FD's own declarations wrote the condition of its function type that
+/// Part belongs to; the type's condition, if no declaration of FD wrote it
+/// (the type is shared with another declaration that wrote the same one).
+template <typename A>
+static SourceLocation writtenAt(const SourceManager &SM, const FunctionDecl *FD,
+                                ArrayRef<const Expr *> TypeConds,
+                                const Expr *Part) {
+  SourceLocation Loc = Part->getExprLoc();
+  for (unsigned J = 0; J < TypeConds.size(); ++J) {
+    SourceRange R = TypeConds[J]->getSourceRange();
+    if (SM.isBeforeInTranslationUnit(Loc, R.getBegin()) ||
+        SM.isBeforeInTranslationUnit(R.getEnd(), Loc))
+      continue;
+    for (const FunctionDecl *Redecl : FD->redecls()) {
+      auto Written = Redecl->specific_attrs<A>();
+      if (static_cast<unsigned>(std::distance(Written.begin(), Written.end())) ==
+          TypeConds.size())
+        return std::next(Written.begin(), J)->getCond()->getExprLoc();
+    }
+    break;
+  }
+  return Loc;
 }
 
 /// What a call names as its callee: the function, or the variable, parameter
@@ -1709,12 +1703,13 @@ private:
     auto It = FnCache.find(FD);
     if (It != FnCache.end())
       return It->second;
-    FnContracts C = contractsOf(Ctx, S.getPreprocessor(), FD);
+    const auto *FPT = FD->getType()->getAs<FunctionProtoType>();
+    FnContracts C = FPT ? readFnContracts(Ctx, FPT) : FnContracts();
     // A C library function's facts are believed only from its own headers.
-    if (C.Pre.empty() && !C.Post.empty() &&
-        !FD->getFirstDecl()->hasAttr<SafeCPostAttr>() &&
-        !isLibcDecl(Ctx.getSourceManager(), FD->getFirstDecl()))
-      C.Post.clear();
+    if (C.Pre.empty() && C.Post.empty() && C.PreTerminated.empty() &&
+        C.PostTerminated.empty() && C.PostTerminatedIfNonZero.empty() &&
+        !C.HasWrites && isLibcDecl(Ctx.getSourceManager(), FD->getFirstDecl()))
+      libraryPost(Ctx, FD, C);
     return FnCache[FD] = std::move(C);
   }
   const CCond &invariant(const RecordDecl *RD) {
@@ -5956,14 +5951,21 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
     ContractOwner Owner = Callee;
     if (const auto *FD = dyn_cast_if_present<FunctionDecl>(
             dyn_cast_if_present<const Decl *>(Callee)))
-      Owner = FD->getFirstDecl();
+      Owner = FD->getType()->getAs<FunctionProtoType>();
     std::string Cond =
         renderCond(C[I].Src, Owner, SafeCContractKind::Pre, Leaf, false);
     if (const ValueDecl *Named = calleeNamed(CE))
       S.SafeCDiag(CE->getExprLoc(), "contract-pre") << Cond << Named;
     else
       S.SafeCDiag(CE->getExprLoc(), "contract-pre-unnamed") << Cond;
-    S.SafeCDiag(C[I].Src->getExprLoc(), "contract-note-pre");
+    SourceLocation PreAt = C[I].Src->getExprLoc();
+    if (const auto *FD = dyn_cast_if_present<FunctionDecl>(
+            dyn_cast_if_present<const Decl *>(Callee)))
+      if (const auto *FPT = FD->getType()->getAs<FunctionProtoType>())
+        PreAt = writtenAt<SafeCPreAttr>(
+            Ctx.getSourceManager(), FD,
+            FPT->getExtraAttributeInfo().SafeCPre, C[I].Src);
+    S.SafeCDiag(PreAt, "contract-note-pre");
     S.SafeCDiag(CE->getExprLoc(), "contract-note-pre-check")
         << ("if (" +
             checkFor(C[I], F.Atom, Owner, SafeCContractKind::Pre, Leaf) +
@@ -5982,11 +5984,16 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
         return FD->getParamDecl(L.Idx)->getNameAsString();
       return "?";
     };
-    const Decl *Owner = FD->getFirstDecl();
+    ContractOwner Owner = FD->getType()->getAs<FunctionProtoType>();
     S.SafeCDiag(cast<ReturnStmt>(O.At)->getReturnLoc(), "contract-post")
         << renderCond(C[I].Src, Owner, SafeCContractKind::Post, Leaf, false)
         << FD;
-    S.SafeCDiag(C[I].Src->getExprLoc(), "contract-note-post");
+    SourceLocation PostAt = C[I].Src->getExprLoc();
+    if (const auto *FPT = FD->getType()->getAs<FunctionProtoType>())
+      PostAt = writtenAt<SafeCPostAttr>(Ctx.getSourceManager(), FD,
+                                        FPT->getExtraAttributeInfo().SafeCPost,
+                                        C[I].Src);
+    S.SafeCDiag(PostAt, "contract-note-post");
     S.SafeCDiag(E->getExprLoc(), "contract-note-post-check")
         << renderCond(C[I].Src, Owner, SafeCContractKind::Post, Leaf, true);
     return;
@@ -6160,43 +6167,6 @@ static std::string srcText(Sema &S, const Expr *E) {
   return Out;
 }
 
-bool clang::safeCSameContractsIn(QualType A, QualType B) {
-  A = A.getCanonicalType().getUnqualifiedType();
-  B = B.getCanonicalType().getUnqualifiedType();
-  if (const auto *X = dyn_cast<AtomicType>(A.getTypePtr()))
-    A = X->getValueType().getCanonicalType().getUnqualifiedType();
-  if (const auto *X = dyn_cast<AtomicType>(B.getTypePtr()))
-    B = X->getValueType().getCanonicalType().getUnqualifiedType();
-  if (A->isPointerType() && B->isPointerType())
-    return safeCSameContractsIn(A->getPointeeType(), B->getPointeeType());
-  if (A->isBlockPointerType() && B->isBlockPointerType())
-    return safeCSameContractsIn(A->getPointeeType(), B->getPointeeType());
-  const auto *AA = dyn_cast<ArrayType>(A.getTypePtr());
-  const auto *BA = dyn_cast<ArrayType>(B.getTypePtr());
-  if (AA && BA)
-    return safeCSameContractsIn(AA->getElementType(), BA->getElementType());
-  const auto *AF = dyn_cast<FunctionType>(A.getTypePtr());
-  const auto *BF = dyn_cast<FunctionType>(B.getTypePtr());
-  if (!AF || !BF)
-    return true;
-  if (!safeCSameContractsIn(AF->getReturnType(), BF->getReturnType()))
-    return false;
-  const auto *AP = dyn_cast<FunctionProtoType>(AF);
-  const auto *BP = dyn_cast<FunctionProtoType>(BF);
-  if (!AP || !BP)
-    return true;
-  llvm::FoldingSetNodeID AID, BID;
-  AP->getExtraAttributeInfo().Profile(AID);
-  BP->getExtraAttributeInfo().Profile(BID);
-  if (AID != BID)
-    return false;
-  for (unsigned I = 0, N = std::min(AP->getNumParams(), BP->getNumParams());
-       I < N; ++I)
-    if (!safeCSameContractsIn(AP->getParamType(I), BP->getParamType(I)))
-      return false;
-  return true;
-}
-
 bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
                                    Expr *Cond) {
   if (K != SafeCContractKind::Invariant && !protoOf(D)) {
@@ -6252,55 +6222,6 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
     }
   }
   return true;
-}
-
-template <typename A>
-static void checkRedeclOf(Sema &S, const FunctionDecl *FD,
-                          const FunctionDecl *First, SafeCContractKind K) {
-  auto Own = FD->specific_attrs<A>();
-  if (Own.empty())
-    return;
-  const ASTContext &Ctx = S.getASTContext();
-  CCond Mine, Theirs;
-  llvm::SmallVector<CLeaf, 1> MineTerminated, TheirTerminated;
-  CExtra MineExtra, TheirExtra;
-  if (!readContracts<A>(Ctx, K, FD, Mine, MineTerminated, &MineExtra) ||
-      !readContracts<A>(Ctx, K, First, Theirs, TheirTerminated, &TheirExtra))
-    return;
-  SourceLocation Loc = (*Own.begin())->getLocation();
-  const SourceManager &SM = S.getSourceManager();
-  auto NoBodyBefore = [&] {
-    return llvm::none_of(
-        S.getASTContext().getTranslationUnitDecl()->decls(),
-        [&](const Decl *Other) {
-          const auto *Fn = dyn_cast<FunctionDecl>(Other);
-          return Fn && Fn->doesThisDeclarationHaveABody() &&
-                 !SM.isInSystemHeader(Fn->getLocation()) &&
-                 SM.isBeforeInTranslationUnit(Fn->getLocation(),
-                                              FD->getLocation());
-        });
-  };
-  if (restatesLibraryHeader(S.getPreprocessor(), FD) &&
-      (K == SafeCContractKind::Post || NoBodyBefore()))
-    return;
-  if (Theirs.empty() && TheirTerminated.empty() && TheirExtra == CExtra()) {
-    S.SafeCDiag(Loc, "contract-redecl") << FD << int(K);
-    return;
-  }
-  bool Same = Mine.size() == Theirs.size() &&
-              MineTerminated == TheirTerminated && MineExtra == TheirExtra;
-  for (unsigned I = 0; Same && I < Mine.size(); ++I)
-    Same = Mine[I].Atoms == Theirs[I].Atoms;
-  if (!Same)
-    S.SafeCDiag(Loc, "contract-differs") << int(K) << FD;
-}
-
-void clang::checkSafeCContractRedecl(Sema &S, const FunctionDecl *FD) {
-  const FunctionDecl *First = FD->getFirstDecl();
-  if (First == FD)
-    return;
-  checkRedeclOf<SafeCPreAttr>(S, FD, First, SafeCContractKind::Pre);
-  checkRedeclOf<SafeCPostAttr>(S, FD, First, SafeCContractKind::Post);
 }
 
 const RecordDecl *clang::safeCInvariantIn(const ASTContext &Ctx, QualType T) {
