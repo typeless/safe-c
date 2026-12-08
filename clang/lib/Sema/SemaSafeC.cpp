@@ -477,6 +477,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "NULL for the end, and use 'str_int' (text.h) to know where a number ends"},
     {"library-field", false,
      "the fields of %0 belong to the library; use its functions"},
+    {"cast-to-atomic", false,
+     "a cast converts to the non-atomic type; cast to %0 instead of %1"},
     {"atomic-cast", false,
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
