@@ -2,7 +2,8 @@
 // C, and a types file adds contracts to those declarations: it declares no
 // function such a header does not, and holds no function bodies. A Safe C file
 // does not define a function such a header declares, since callers that see
-// only that header would not meet what the definition assumes.
+// only that header would not meet what the definition assumes. Only a types
+// file gives such a function a contract.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/body.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/defined.c
@@ -11,12 +12,20 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/alone.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/program.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/post.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/early.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin_def.c
 
 //--- sys/lib.h
 int lib(int n);
 int plain(int n);
 int ext(int n);
 int buf(char *p, int n);
+int post(int n);
+
+//--- sys/late.h
+int late(int n);
 
 //--- body_types.h
 #pragma clang safe_c types
@@ -70,3 +79,18 @@ int own(int n) _Pre(n >= 1); // expected-error {{a types file adds contracts to 
 //--- program.c
 #include "own_types.h"
 int use(void) { return own(1); }
+
+//--- post.c
+#include <lib.h>
+int post(int n) _Post(return >= 0); // expected-error {{this contract on 'post' here is believed as the library's contract, and nothing checks it; put it in a types file}}
+
+//--- builtin.c
+int abs(int n) _Post(return >= 0); // expected-error {{this contract on 'abs' here is believed as the library's contract, and nothing checks it; put it in a types file}}
+
+//--- early.c
+int late(int n) _Post(return >= 0);
+#include <late.h> // expected-error@late.h:1 {{this contract on 'late' here is believed as the library's contract, and nothing checks it; put it in a types file}}
+
+//--- builtin_def.c
+int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is declared by a system or legacy header, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
+    // expected-note {{declared here}}

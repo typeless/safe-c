@@ -3154,8 +3154,15 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
     const FunctionDecl *Library = nullptr;
     for (const FunctionDecl *R : FD->redecls())
-      if (R != FD && !R->isImplicit() &&
-          S.getSourceManager().isInSystemHeader(R->getLocation()))
+      if (R != FD &&
+          (R->isImplicit()
+               ? R->getBuiltinID() && S.Context.BuiltinInfo.isPredefinedLibFunction(
+                                          R->getBuiltinID())
+               : S.getSourceManager().isInSystemHeader(R->getLocation()) ||
+                     llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                                  [](const AnnotateAttr *A) {
+                                    return A->getAnnotation() == "safec_types";
+                                  })))
         Library = R;
     if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
       S.SafeCDiag(FD->getLocation(), "types-file-body") << FD;
@@ -3163,6 +3170,36 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       S.SafeCDiag(FD->getLocation(), "library-definition") << FD;
       S.SafeCDiag(Library->getLocation(), "library-note-declared");
     }
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition()) {
+    SourceManager &SM = S.getSourceManager();
+    auto IsLibrary = [&](const FunctionDecl *R) {
+      if (R->isImplicit())
+        return R->getBuiltinID() &&
+               S.Context.BuiltinInfo.isPredefinedLibFunction(R->getBuiltinID());
+      return SM.isInSystemHeader(R->getLocation());
+    };
+    auto WritesContract = [&](const FunctionDecl *R) {
+      auto Own = [](const Attr *A) { return !A->isInherited(); };
+      return !SM.isInSystemHeader(R->getLocation()) &&
+             !S.getPreprocessor().isSafeCTypesFile(R->getLocation()) &&
+             (llvm::any_of(R->specific_attrs<SafeCPreAttr>(), Own) ||
+              llvm::any_of(R->specific_attrs<SafeCPostAttr>(), Own));
+    };
+    const FunctionDecl *Writer = nullptr;
+    for (const FunctionDecl *R : FD->redecls())
+      if (R != FD &&
+          (R->isImplicit() ||
+           SM.isBeforeInTranslationUnit(R->getLocation(), FD->getLocation()))) {
+        if (WritesContract(FD) && IsLibrary(R))
+          Writer = FD;
+        else if (IsLibrary(FD) && WritesContract(R))
+          Writer = R;
+      }
+    if (Writer)
+      S.SafeCDiag(FD->getLocation(), "types-file")
+          << ("this contract on '" + Writer->getName() + "'").str();
   }
   // A program's declaration of a library function is believed as its
   // contract only in a types file ('#pragma clang safe_c types'); the
