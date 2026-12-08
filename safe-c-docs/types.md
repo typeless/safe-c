@@ -94,12 +94,12 @@ use after free compiles. Write each declaration from the library's documentation
 
 A types file adds contracts to declarations a system header or a `#pragma clang safe_c legacy` header makes, so the
 library's own header is not changed: include it, then redeclare. A function that no such header declares before the
-types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. A
-Safe C file that sees a types file's declaration of a function cannot define that function: a Safe C function gives its
-contract on its own declaration, which every caller's link checks. For the same reason a Safe C definition cannot add a
-contract to a function a system header declares, since a caller that sees only the header would not prove it. What the
-compiler cannot see is a Safe C file that defines a function a system or legacy header declares without including that
-header; the header's claim that the function is not Safe C stays the author's promise.
+types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. Such
+a header declares functions that are not compiled as Safe C, so a Safe C file cannot define one: its callers that see
+only the header would not meet what the definition assumes (a contract, a bound). A Safe C function is declared in a
+Safe C header, where every caller's link checks its type. What the compiler cannot see is a Safe C file that defines a
+function a system or legacy header declares without including that header; the header's claim that the function is not
+Safe C stays the author's promise.
 
 ## Testing one
 
