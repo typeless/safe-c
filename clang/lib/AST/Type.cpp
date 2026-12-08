@@ -4277,7 +4277,10 @@ struct SafeCContractText {
            ",";
   }
   void decl(const Decl *D) {
-    Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
+    if (const auto *EC = dyn_cast<EnumConstantDecl>(D))
+      value(EC->getInitVal());
+    else
+      Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
   }
   void type(QualType T) { Out += T.getCanonicalType().getAsString() + ","; }
 };
