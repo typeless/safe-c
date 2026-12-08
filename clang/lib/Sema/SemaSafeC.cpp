@@ -722,7 +722,8 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
                                 : diag::Severity::Error,
                        D.Text,
                        InUnsafe ? DiagnosticIDs::CLASS_WARNING
-                                : DiagnosticIDs::CLASS_ERROR)));
+                                : DiagnosticIDs::CLASS_ERROR,
+                       /*ShowInSystemHeader=*/!InUnsafe)));
 }
 
 namespace {
