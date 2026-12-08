@@ -95,6 +95,16 @@ std::string promise(QualType T) {
   return Out;
 }
 
+static QualType inward(QualType T) {
+  if (const auto *AT = T->getAs<AtomicType>())
+    return AT->getValueType();
+  if (T->isPointerType())
+    return T->getPointeeType();
+  if (const ArrayType *AT = T->getAsArrayTypeUnsafe())
+    return AT->getElementType();
+  return QualType();
+}
+
 static void addRecord(std::string &Out, QualType T,
                       llvm::SmallPtrSetImpl<const RecordDecl *> &Open);
 static void addType(std::string &Out, QualType T,
@@ -107,19 +117,16 @@ static void addType(std::string &Out, QualType T,
     Out += "|null" + std::to_string(int(*N));
   addRecord(Out, T, Open);
   QualType Pointee = T;
-  while (Pointee->isPointerType() || Pointee->isArrayType())
-    Pointee = Pointee->isPointerType()
-                  ? Pointee->getPointeeType()
-                  : QualType(Pointee->getPointeeOrArrayElementType(), 0);
+  for (QualType N = inward(Pointee); !N.isNull(); N = inward(Pointee))
+    Pointee = N;
   if (Pointee != T)
     if (const auto *RD = Pointee->getAsRecordDecl();
         RD && !RD->getIdentifier() && !RD->getTypedefNameForAnonDecl())
       addRecord(Out, Pointee, Open);
   // What a function pointer's own parameters promise.
   QualType P = T;
-  while (P->isPointerType() || P->isArrayType())
-    P = P->isPointerType() ? P->getPointeeType()
-                           : P->getAsArrayTypeUnsafe()->getElementType();
+  for (QualType N = inward(P); !N.isNull(); N = inward(P))
+    P = N;
   if (const auto *FT = P->getAs<FunctionProtoType>()) {
     Out += "(*" + FT->getExtraAttributeInfo().safeCContractKey();
     addType(Out, FT->getReturnType(), Open);
@@ -132,8 +139,9 @@ static void addType(std::string &Out, QualType T,
 }
 static void addRecord(std::string &Out, QualType T,
                       llvm::SmallPtrSetImpl<const RecordDecl *> &Open) {
-  while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
-    T = AT->getElementType();
+  for (QualType N = inward(T); !N.isNull() && !T->isPointerType();
+       N = inward(T))
+    T = N;
   if (const auto *ED = T->getAsEnumDecl())
     if (const EnumDecl *Def = ED->getDefinition()) {
       Out += "=" + Def->getIntegerType().getCanonicalType().getAsString();
@@ -189,10 +197,9 @@ pointedStructs(const ValueDecl *VD) {
   llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   // Every struct that can be reached from the symbol's type.
   std::function<void(QualType, bool)> Add = [&](QualType T, bool ByValue) {
-    while (T->isPointerType() || T->isArrayType()) {
+    for (QualType N = inward(T); !N.isNull(); N = inward(T)) {
       ByValue &= !T->isPointerType();
-      T = T->isPointerType() ? T->getPointeeType()
-                             : QualType(T->getPointeeOrArrayElementType(), 0);
+      T = N;
     }
     if (const auto *FT = T->getAs<FunctionProtoType>()) {
       Add(FT->getReturnType(), false);
@@ -238,9 +245,8 @@ std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
   llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   const SourceManager &SM = VD->getASTContext().getSourceManager();
   std::function<void(QualType)> Add = [&](QualType T) {
-    while (T->isPointerType() || T->isArrayType())
-      T = T->isPointerType() ? T->getPointeeType()
-                             : QualType(T->getPointeeOrArrayElementType(), 0);
+    for (QualType N = inward(T); !N.isNull(); N = inward(T))
+      T = N;
     if (const auto *FT = T->getAs<FunctionProtoType>()) {
       Add(FT->getReturnType());
       for (QualType A : FT->param_types())

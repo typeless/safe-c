@@ -25,6 +25,8 @@
 // CHECK-DAG: ! {{.*}}_safe_c.atz.
 // CHECK-DAG: ! {{.*}}_safe_c.anp.struct.an.
 // CHECK-DAG: ! {{.*}}_safe_c.anon.
+// CHECK-DAG: ! {{.*}}_safe_c.atn.struct.atin.
+// CHECK-DAG: ! {{.*}}_safe_c.atu.struct.au.
 //--- def.c
 int f(int n) _Pre(n >= 1) { return n; }
 int g(int (*cb)(int n) _Pre(n >= 1)) { return 0; }
@@ -57,6 +59,10 @@ int atz(unsigned long n) _Pre(n >= sizeof(_Atomic(struct Z))) { return 0; }
 struct an { struct { int (*cb)(int n) _Pre(n >= 1); } *_Owned _Nullable inner; };
 int anp(const struct an *a) { return 0; }
 int anon(unsigned long n) _Pre(n >= sizeof(struct { int x; int y; })) { return 0; }
+struct at { struct atin { int (*cb)(int n) _Pre(n >= 1); } *_Atomic inner; };
+int atn(const struct at *a) { return 0; }
+struct au { struct { int (*cb)(int n) _Pre(n >= 1); } *_Atomic inner; };
+int atu(const struct au *a) { return 0; }
 //--- same.c
 int f(int m) _Pre(m >= 1);
 int g(int (*cb)(int k) _Pre(k >= 1));
@@ -91,9 +97,14 @@ struct an { struct { int (*cb)(int k) _Pre(k >= 1); } *_Owned _Nullable inner; }
 int anp(const struct an *a);
 int anon(unsigned long m)
     _Pre(m >= sizeof(struct { int x; int y; }));
-int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a) {
+struct at { struct atin { int (*cb)(int k) _Pre(k >= 1); } *_Atomic inner; };
+int atn(const struct at *a);
+struct au { struct { int (*cb)(int k) _Pre(k >= 1); } *_Atomic inner; };
+int atu(const struct au *a);
+int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a,
+        const struct at *t, const struct au *u) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
-         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8);
+         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8) + atn(t) + atu(u);
 }
 //--- plain.c
 int f(int n);
@@ -127,7 +138,12 @@ int atz(unsigned long n) _Pre(n >= sizeof(_Atomic(struct Z)));
 struct an { struct { int (*cb)(int n); } *_Owned _Nullable inner; };
 int anp(const struct an *a);
 int anon(unsigned long n) _Pre(n >= sizeof(struct { int x; }));
-int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a) {
+struct at { struct atin { int (*cb)(int n); } *_Atomic inner; };
+int atn(const struct at *a);
+struct au { struct { int (*cb)(int n); } *_Atomic inner; };
+int atu(const struct au *a);
+int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a,
+        const struct at *t, const struct au *u) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
-         lit(1) + al(1) + atz(1) + anp(a) + anon(4);
+         lit(1) + al(1) + atz(1) + anp(a) + anon(4) + atn(t) + atu(u);
 }
