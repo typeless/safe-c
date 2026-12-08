@@ -5446,6 +5446,10 @@ public:
     }
 
     void Profile(llvm::FoldingSetNodeID &ID) const;
+
+    /// The contract in a form that is the same in every translation unit:
+    /// parameters by position, other declarations by name.
+    std::string safeCContractKey() const;
   };
 
   /// The AArch64 SME ACLE (Arm C/C++ Language Extensions) define a number

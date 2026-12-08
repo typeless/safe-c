@@ -106,7 +106,7 @@ static void addType(std::string &Out, QualType T, unsigned Depth) {
   while (P->isPointerType())
     P = P->getPointeeType();
   if (const auto *FT = P->getAs<FunctionProtoType>(); FT && Depth <= 6) {
-    Out += "(*";
+    Out += "(*" + FT->getExtraAttributeInfo().safeCContractKey();
     addType(Out, FT->getReturnType(), Depth + 1);
     for (QualType A : FT->param_types()) {
       Out += ",";
@@ -258,6 +258,8 @@ std::string signature(const ValueDecl *VD) {
       addType(Out, P->getType(), 0);
       Out += ")";
     }
+    if (const auto *FT = FD->getType()->getAs<FunctionProtoType>())
+      Out += "|contract" + FT->getExtraAttributeInfo().safeCContractKey();
   }
   // Locks: printed, so the capability expressions count.
   for (const Attr *A : VD->attrs())

@@ -4259,60 +4259,99 @@ bool FunctionProtoType::isTemplateVariadic() const {
   return false;
 }
 
-static void profileSafeCContract(llvm::FoldingSetNodeID &ID, const Stmt *S) {
+namespace {
+struct SafeCContractProfile {
+  llvm::FoldingSetNodeID &ID;
+  void integer(uint64_t V) { ID.AddInteger(V); }
+  void value(const llvm::APInt &V) { V.Profile(ID); }
+  void decl(const Decl *D) { ID.AddPointer(D->getCanonicalDecl()); }
+  void type(QualType T) {
+    ID.AddPointer(T.getCanonicalType().getAsOpaquePtr());
+  }
+};
+struct SafeCContractText {
+  std::string &Out;
+  void integer(uint64_t V) { Out += llvm::utostr(V) + ","; }
+  void value(const llvm::APInt &V) {
+    Out += llvm::utostr(V.getBitWidth()) + "'" + llvm::toString(V, 10, true) +
+           ",";
+  }
+  void decl(const Decl *D) {
+    Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
+  }
+  void type(QualType T) { Out += T.getCanonicalType().getAsString() + ","; }
+};
+} // namespace
+
+template <typename Sink>
+static void walkSafeCContract(Sink &Out, const Stmt *S) {
   if (const auto *E = dyn_cast_or_null<Expr>(S))
     S = E->IgnoreParenImpCasts();
   if (!S) {
-    ID.AddInteger(0);
+    Out.integer(0);
     return;
   }
-  ID.AddInteger(S->getStmtClass());
+  Out.integer(S->getStmtClass());
   if (const auto *DRE = dyn_cast<DeclRefExpr>(S)) {
     const ValueDecl *D = DRE->getDecl();
     if (const auto *P = dyn_cast<ParmVarDecl>(D)) {
-      ID.AddInteger(1);
-      ID.AddInteger(P->getFunctionScopeIndex());
+      Out.integer(1);
+      Out.integer(P->getFunctionScopeIndex());
     } else if (D->isImplicit() && D->getIdentifier() &&
                D->getName() == "__safec_return") {
-      ID.AddInteger(2);
+      Out.integer(2);
     } else {
-      ID.AddInteger(3);
-      ID.AddPointer(D->getCanonicalDecl());
+      Out.integer(3);
+      Out.decl(D);
     }
   } else if (const auto *IL = dyn_cast<IntegerLiteral>(S)) {
-    IL->getValue().Profile(ID);
+    Out.value(IL->getValue());
   } else if (const auto *CL = dyn_cast<CharacterLiteral>(S)) {
-    ID.AddInteger(CL->getValue());
+    Out.integer(CL->getValue());
   } else if (const auto *BO = dyn_cast<BinaryOperator>(S)) {
-    ID.AddInteger(BO->getOpcode());
+    Out.integer(BO->getOpcode());
   } else if (const auto *UO = dyn_cast<UnaryOperator>(S)) {
-    ID.AddInteger(UO->getOpcode());
+    Out.integer(UO->getOpcode());
   } else if (const auto *ME = dyn_cast<MemberExpr>(S)) {
-    ID.AddPointer(ME->getMemberDecl()->getCanonicalDecl());
-    ID.AddBoolean(ME->isArrow());
+    Out.decl(ME->getMemberDecl());
+    Out.integer(ME->isArrow());
   } else if (const auto *CE = dyn_cast<CastExpr>(S)) {
-    ID.AddInteger(CE->getCastKind());
-    ID.AddPointer(CE->getType().getCanonicalType().getAsOpaquePtr());
+    Out.integer(CE->getCastKind());
+    Out.type(CE->getType());
   } else if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
-    ID.AddInteger(TE->getKind());
+    Out.integer(TE->getKind());
     if (TE->isArgumentType())
-      ID.AddPointer(
-          TE->getArgumentType().getCanonicalType().getAsOpaquePtr());
+      Out.type(TE->getArgumentType());
   }
   for (const Stmt *Child : S->children())
-    profileSafeCContract(ID, Child);
-  ID.AddInteger(0);
+    walkSafeCContract(Out, Child);
+  Out.integer(0);
+}
+
+template <typename Sink>
+static void walkSafeCContracts(
+    Sink &Out, const FunctionType::FunctionTypeExtraAttributeInfo &Info) {
+  Out.integer(Info.SafeCPre.size());
+  for (const Expr *E : Info.SafeCPre)
+    walkSafeCContract(Out, E);
+  Out.integer(Info.SafeCPost.size());
+  for (const Expr *E : Info.SafeCPost)
+    walkSafeCContract(Out, E);
 }
 
 void FunctionType::FunctionTypeExtraAttributeInfo::Profile(
     llvm::FoldingSetNodeID &ID) const {
   ID.AddString(CFISalt);
-  ID.AddInteger(SafeCPre.size());
-  for (const Expr *E : SafeCPre)
-    profileSafeCContract(ID, E);
-  ID.AddInteger(SafeCPost.size());
-  for (const Expr *E : SafeCPost)
-    profileSafeCContract(ID, E);
+  SafeCContractProfile Out{ID};
+  walkSafeCContracts(Out, *this);
+}
+
+std::string
+FunctionType::FunctionTypeExtraAttributeInfo::safeCContractKey() const {
+  std::string Key;
+  SafeCContractText Out{Key};
+  walkSafeCContracts(Out, *this);
+  return Key;
 }
 
 void FunctionProtoType::Profile(llvm::FoldingSetNodeID &ID, QualType Result,
