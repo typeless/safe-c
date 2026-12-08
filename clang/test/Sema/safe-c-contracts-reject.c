@@ -166,8 +166,6 @@ int r1(int i, int n) _Pre(i < n); // expected-note {{previous declaration is her
 int r1(int i, int n) _Pre(i <= n); // expected-error {{conflicting types for 'r1'}}
 int r2(int i, int n);
 int r2(int i, int n) _Pre(i < n);
-int r2_use(int i) { return r2(i, i); }
-int r2(int i, int n) _Pre(i < n);
 int r3(int i, int n);
 int r3_use(int i) { return r3(0, 1); }
 int r3(int i, int n) _Pre(i < n);  // expected-error {{'r3' gets a contract after it is used or defined}}

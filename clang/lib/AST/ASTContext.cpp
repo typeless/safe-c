@@ -12608,6 +12608,8 @@ QualType ASTContext::mergeFunctionTypes(QualType lhs, QualType rhs,
   const FunctionProtoType *proto = lproto ? lproto : rproto;
   if (proto) {
     assert((AllowCXX || !proto->hasExceptionSpec()) && "C++ shouldn't be here");
+    if (proto->getExtraAttributeInfo().hasSafeCContract())
+      return {};
     if (proto->isVariadic())
       return {};
     // Check that the types are compatible with the types that

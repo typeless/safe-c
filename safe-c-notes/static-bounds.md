@@ -174,7 +174,10 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   contract is part of the function type, also in C's type compatibility:
   two function types with the same parameters and result but different
   contracts are incompatible, whatever their names, so `_Generic` tells
-  them apart and `__builtin_types_compatible_p` says no. Parameter names do
+  them apart and `__builtin_types_compatible_p` says no. A contracted type
+  is not compatible with a function type without a prototype (`int f()`),
+  which passes any arguments, so such a declaration cannot gain a contract
+  by a later one, a types-file restatement included. Parameter names do
   not count; the written form of each condition does (`n >= 1` and
   `1 <= n` differ, as do `_Writes(a, b)` and `_Writes(b, a)`). A call
   through any expression of such a type proves and gets the contract as a

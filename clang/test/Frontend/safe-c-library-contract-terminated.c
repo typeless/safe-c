@@ -7,6 +7,7 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/late.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/global.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/legacy.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -include io_types.h -fsyntax-only -Xclang -verify %t/included.c
 
 //--- sys/io.h
@@ -86,6 +87,18 @@ int level(int n);
 #include <level.h>
 #pragma clang safe_c types
 int level(int n) _Pre(n >= 1);
+
+//--- sys/legacy.h
+int legacy();
+
+//--- legacy_types.h
+#include <legacy.h>
+#pragma clang safe_c types
+int legacy(int n) _Pre(n >= 1); // expected-error {{conflicting types for 'legacy'}} \
+    // expected-note@legacy.h:1 {{previous declaration is here}}
+
+//--- legacy.c
+#include "legacy_types.h"
 
 //--- included.c
 // expected-no-diagnostics
