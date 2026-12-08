@@ -174,12 +174,20 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   contract is part of the function type, also in C's type compatibility:
   two function types with the same parameters and result but different
   contracts are incompatible, whatever their names, so `_Generic` tells
-  them apart and `__builtin_types_compatible_p` says no. Under Safe C no
-  prototype is compatible with a function type without one (`int f()`),
-  which passes any arguments: such a declaration cannot gain parameters or
-  a contract by a later one, a types-file restatement included. Parameter names do
-  not count; the written form of each condition does (`n >= 1` and
-  `1 <= n` differ, as do `_Writes(a, b)` and `_Writes(b, a)`). A call
+  them apart and `__builtin_types_compatible_p` says no. A contracted
+  type is not compatible with a function type without a prototype
+  (`int f()`), which passes any arguments: such a declaration cannot gain
+  a contract by a later one, a types-file restatement included. Safe C
+  code does not call through a function pointer type without a
+  prototype; a direct call to a function declared so is checked against
+  its definition by the cross-file check below. Parameter names do not
+  count; the written form of each condition does (`n >= 1` and `1 <= n`
+  differ, as do `_Writes(a, b)` and `_Writes(b, a)`), except that an
+  enumerator counts by its value and signedness, `sizeof` by its
+  operand's type, and an integer or character literal with its type
+  (`n >= 1u` is not `n >= 1`). Two files that disagree about a contract,
+  of the function or of any function pointer type or struct invariant
+  its signature reaches, do not link. A call
   through any expression of such a type proves and gets the contract as a
   direct call would, and so does the function's own body: a function
   declared with `__typeof__` of a contracted function has its contract.
