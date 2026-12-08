@@ -5362,6 +5362,15 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
   if (Old->isImplicit() && (BuiltinID = Old->getBuiltinID())) {
     // If it's actually a library-defined builtin function like 'malloc'
     // or 'printf', just warn about the incompatible redeclaration.
+    if (Context.BuiltinInfo.isPredefinedLibFunction(BuiltinID) &&
+        getLangOpts().SafeC &&
+        !SourceMgr.isInSystemHeader(New->getLocation())) {
+      SafeCDiag(New->getLocation(), "library-redeclaration")
+          << New << Old->getType();
+      Diag(OldLocation, diag::note_previous_builtin_declaration)
+          << Old << Old->getType();
+      return true;
+    }
     if (Context.BuiltinInfo.isPredefinedLibFunction(BuiltinID)) {
       Diag(New->getLocation(), diag::warn_redecl_library_builtin) << New;
       Diag(OldLocation, diag::note_previous_builtin_declaration)
