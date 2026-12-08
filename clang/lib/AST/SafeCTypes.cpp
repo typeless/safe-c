@@ -147,6 +147,8 @@ static void addRecord(std::string &Out, QualType T,
   }
   for (const auto *A : RD->specific_attrs<AnnotateAttr>())
     Out += A->getAnnotation().str();
+  for (const auto *A : RD->specific_attrs<SafeCInvariantAttr>())
+    Out += "inv(" + conditionKey(A->getCond()) + ")";
   for (const FieldDecl *F : RD->fields()) {
     Out += F->getNameAsString() + ":";
     if (L)

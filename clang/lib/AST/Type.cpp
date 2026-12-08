@@ -14,6 +14,7 @@
 #include "Linkage.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
@@ -4364,6 +4365,13 @@ void FunctionType::FunctionTypeExtraAttributeInfo::Profile(
   ID.AddString(CFISalt);
   SafeCContractProfile Out{ID};
   walkSafeCContracts(Out, *this);
+}
+
+std::string safec::conditionKey(const Expr *Cond) {
+  std::string Key;
+  SafeCContractText Out{Key};
+  walkSafeCContract(Out, Cond);
+  return Key;
 }
 
 std::string

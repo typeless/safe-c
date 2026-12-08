@@ -40,6 +40,9 @@ bool holdsUnchecked(const ASTContext &Ctx, QualType T);
 /// What a pointer type promises beyond its C type: its mark and its bounds.
 std::string promise(QualType T);
 
+/// A contract condition in the form the cross-file signature uses.
+std::string conditionKey(const Expr *Cond);
+
 /// Everything two files must agree on about a symbol they share.
 std::string signature(const ValueDecl *VD);
 

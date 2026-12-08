@@ -1,5 +1,5 @@
 // Two files that disagree about a function's contract, or about one reached
-// from its signature, do not link; parameter and enumerator names do not
+// from its signature, a struct's invariant included, do not link; parameter and enumerator names do not
 // count, the values of enumerators and of sizeof do.
 // RUN: split-file %s %t
 // RUN: %clang_cc1 -fsafe-c -fbounds-safety -include safec.h -triple arm64-apple-macosx13 -emit-llvm %t/def.c -o - | grep -o 'type_differs[^" ]*' | grep -v '\.use\.' | sort -u > %t/def
@@ -18,6 +18,7 @@
 // CHECK-DAG: ! {{.*}}_safe_c.str.
 // CHECK-DAG: ! {{.*}}_safe_c.lit.
 // CHECK-DAG: ! {{.*}}_safe_c.rec.
+// CHECK-DAG: ! {{.*}}_safe_c.inv.struct.I.
 //--- def.c
 int f(int n) _Pre(n >= 1) { return n; }
 int g(int (*cb)(int n) _Pre(n >= 1)) { return 0; }
@@ -39,6 +40,8 @@ int str(unsigned long n) _Pre(n >= sizeof("abcdefghij")) { return 0; }
 int lit(int n) _Pre(n >= 1) { return 0; }
 struct R { int (*cb)(struct R r, int n) _Pre(n >= 1); };
 int rec(struct R r) { return 0; }
+struct I { int len; } _Invariant(len >= 1);
+int inv(const struct I *p) { return 0; }
 //--- same.c
 int f(int m) _Pre(m >= 1);
 int g(int (*cb)(int k) _Pre(k >= 1));
@@ -60,8 +63,10 @@ int str(unsigned long m) _Pre(m >= sizeof("0123456789"));
 int lit(int m) _Pre(m >= 1);
 struct R { int (*cb)(struct R q, int k) _Pre(k >= 1); };
 int rec(struct R r);
-int use(struct ops *o, struct s0 s, struct R r) {
-  return rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
+struct I { int len; } _Invariant(len >= 1);
+int inv(const struct I *p);
+int use(struct ops *o, struct s0 s, struct R r, const struct I *i) {
+  return inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
          str(11) + lit(1);
 }
 //--- plain.c
@@ -85,7 +90,9 @@ int str(unsigned long n) _Pre(n >= sizeof("ab"));
 int lit(int n) _Pre(n >= 1u);
 struct R { int (*cb)(struct R r, int n); };
 int rec(struct R r);
-int use(struct ops *o, struct s0 s, struct R r) {
-  return rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
+struct I { int len; } _Invariant(len >= 0);
+int inv(const struct I *p);
+int use(struct ops *o, struct s0 s, struct R r, const struct I *i) {
+  return inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
          lit(1);
 }
