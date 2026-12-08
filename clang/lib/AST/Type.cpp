@@ -4289,10 +4289,12 @@ struct SafeCContractText {
   }
   void type(QualType T) {
     Out += T.getCanonicalType().getAsString();
-    if (const RecordDecl *RD = T->getBaseElementTypeUnsafe()->getAsRecordDecl();
-        RD && RD->getDefinition() && !T->isIncompleteType() &&
-        !RD->isInvalidDecl())
-      Out += "=" + llvm::utostr(RD->getASTContext().getTypeSize(T));
+    if (const TagDecl *TD = T->getBaseElementTypeUnsafe()->getAsTagDecl();
+        TD && !T->isIncompleteType() && !TD->isInvalidDecl()) {
+      Out += "=" + llvm::utostr(TD->getASTContext().getTypeSize(T));
+      if (const auto *ED = dyn_cast<EnumDecl>(TD))
+        Out += ED->getIntegerType().getCanonicalType().getAsString();
+    }
     Out += ",";
   }
 };

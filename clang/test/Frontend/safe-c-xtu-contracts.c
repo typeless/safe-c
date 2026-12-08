@@ -19,6 +19,7 @@
 // CHECK-DAG: ! {{.*}}_safe_c.lit.
 // CHECK-DAG: ! {{.*}}_safe_c.rec.
 // CHECK-DAG: ! {{.*}}_safe_c.inv.struct.I.
+// CHECK-DAG: ! {{.*}}_safe_c.esz.
 //--- def.c
 int f(int n) _Pre(n >= 1) { return n; }
 int g(int (*cb)(int n) _Pre(n >= 1)) { return 0; }
@@ -42,6 +43,8 @@ struct R { int (*cb)(struct R r, int n) _Pre(n >= 1); };
 int rec(struct R r) { return 0; }
 struct I { int len; } _Invariant(len >= 1);
 int inv(const struct I *p) { return 0; }
+enum E : long { EA };
+int esz(unsigned long n) _Pre(n >= sizeof(enum E)) { return 0; }
 //--- same.c
 int f(int m) _Pre(m >= 1);
 int g(int (*cb)(int k) _Pre(k >= 1));
@@ -65,8 +68,10 @@ struct R { int (*cb)(struct R q, int k) _Pre(k >= 1); };
 int rec(struct R r);
 struct I { int len; } _Invariant(len >= 1);
 int inv(const struct I *p);
+enum E : long { EA };
+int esz(unsigned long m) _Pre(m >= sizeof(enum E));
 int use(struct ops *o, struct s0 s, struct R r, const struct I *i) {
-  return inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
+  return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
          str(11) + lit(1);
 }
 //--- plain.c
@@ -92,7 +97,9 @@ struct R { int (*cb)(struct R r, int n); };
 int rec(struct R r);
 struct I { int len; } _Invariant(len >= 0);
 int inv(const struct I *p);
+enum E : char { EA };
+int esz(unsigned long n) _Pre(n >= sizeof(enum E));
 int use(struct ops *o, struct s0 s, struct R r, const struct I *i) {
-  return inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
+  return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
          lit(1);
 }
