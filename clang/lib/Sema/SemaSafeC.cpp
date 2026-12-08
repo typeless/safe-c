@@ -3202,19 +3202,23 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       FD && !FD->isThisDeclarationADefinition() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
     const FunctionDecl *Library = nullptr;
+    const FunctionDecl *Header = nullptr;
     for (const FunctionDecl *R : FD->redecls())
-      if (R != FD && !R->isImplicit() &&
-          S.getSourceManager().isInSystemHeader(R->getLocation()) &&
-          S.getSourceManager().isBeforeInTranslationUnit(R->getLocation(),
-                                                         FD->getLocation()))
+      if (R != FD && isLibraryDeclaration(S, R) &&
+          (R->isImplicit() || S.getSourceManager().isBeforeInTranslationUnit(
+                                  R->getLocation(), FD->getLocation()))) {
         Library = R;
+        if (!R->isImplicit() &&
+            S.getSourceManager().isInSystemHeader(R->getLocation()))
+          Header = R;
+      }
     if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
       if (Library || isSafeCResourceHeader(S, FD->getLocation()))
         const_cast<FunctionDecl *>(FD)->addAttr(AnnotateAttr::CreateImplicit(
             S.Context, "safec_types", nullptr, 0));
       else if (!FD->isInvalidDecl())
         S.SafeCDiag(FD->getLocation(), "types-file-alone") << FD;
-    } else if (Library && SafeCRedeclared &&
+    } else if (Header && SafeCRedeclared &&
                FD->getType() != FD->getPreviousDecl()->getType())
       S.SafeCDiag(FD->getLocation(), "types-file")
           << ("this declaration of '" + FD->getName() + "'").str();

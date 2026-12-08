@@ -15,6 +15,7 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/post.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/typeof.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin_types.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/early.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin_def.c
 
@@ -99,3 +100,12 @@ int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is declared 
 //--- typeof.c
 int tmpl(int n) _Post(return >= 0);
 __typeof__(tmpl) abs; // expected-error {{this contract on 'abs' here is believed as the library's contract, and nothing checks it; put it in a types file}}
+
+//--- abs_types.h
+#pragma clang safe_c types
+int abs(int n) _Post(return >= 0);
+
+//--- builtin_types.c
+// expected-no-diagnostics
+#include "abs_types.h"
+int use(int n) { return abs(n); }
