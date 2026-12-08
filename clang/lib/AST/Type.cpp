@@ -4265,6 +4265,10 @@ struct SafeCContractProfile {
   void integer(uint64_t V) { ID.AddInteger(V); }
   void value(const llvm::APInt &V) { V.Profile(ID); }
   void decl(const Decl *D) { ID.AddPointer(D->getCanonicalDecl()); }
+  void enumerator(const llvm::APSInt &V) {
+    ID.AddBoolean(V.isUnsigned());
+    V.Profile(ID);
+  }
   void type(QualType T) {
     ID.AddPointer(T.getCanonicalType().getAsOpaquePtr());
   }
@@ -4277,12 +4281,19 @@ struct SafeCContractText {
            ",";
   }
   void decl(const Decl *D) {
-    if (const auto *EC = dyn_cast<EnumConstantDecl>(D))
-      value(EC->getInitVal());
-    else
-      Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
+    Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
   }
-  void type(QualType T) { Out += T.getCanonicalType().getAsString() + ","; }
+  void enumerator(const llvm::APSInt &V) {
+    Out += (V.isUnsigned() ? "u" : "s") + llvm::toString(V, 10) + ",";
+  }
+  void type(QualType T) {
+    Out += T.getCanonicalType().getAsString();
+    if (const RecordDecl *RD = T->getBaseElementTypeUnsafe()->getAsRecordDecl();
+        RD && RD->getDefinition() && !T->isIncompleteType() &&
+        !RD->isInvalidDecl())
+      Out += "=" + llvm::utostr(RD->getASTContext().getTypeSize(T));
+    Out += ",";
+  }
 };
 } // namespace
 
@@ -4303,13 +4314,18 @@ static void walkSafeCContract(Sink &Out, const Stmt *S) {
     } else if (D->isImplicit() && D->getIdentifier() &&
                D->getName() == "__safec_return") {
       Out.integer(2);
+    } else if (const auto *EC = dyn_cast<EnumConstantDecl>(D)) {
+      Out.integer(4);
+      Out.enumerator(EC->getInitVal());
     } else {
       Out.integer(3);
       Out.decl(D);
     }
   } else if (const auto *IL = dyn_cast<IntegerLiteral>(S)) {
+    Out.type(IL->getType());
     Out.value(IL->getValue());
   } else if (const auto *CL = dyn_cast<CharacterLiteral>(S)) {
+    Out.type(CL->getType());
     Out.integer(CL->getValue());
   } else if (const auto *BO = dyn_cast<BinaryOperator>(S)) {
     Out.integer(BO->getOpcode());
@@ -4323,8 +4339,9 @@ static void walkSafeCContract(Sink &Out, const Stmt *S) {
     Out.type(CE->getType());
   } else if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
     Out.integer(TE->getKind());
-    if (TE->isArgumentType())
-      Out.type(TE->getArgumentType());
+    Out.type(TE->getTypeOfArgument());
+    Out.integer(0);
+    return;
   }
   for (const Stmt *Child : S->children())
     walkSafeCContract(Out, Child);

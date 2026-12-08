@@ -615,6 +615,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "'return' in a _Post names the result of %0, which is not an integer"},
     {"contract-main", false,
      "main is called by the system, which proves no _Pre"},
+    {"call-no-prototype", false,
+     "a call through %0, a function type without a prototype, can pass the "
+     "wrong number of arguments; give the pointer's type a parameter list"},
     {"contract-late", false,
      "%0 gets a contract after it is used or defined; what was checked before "
      "here did not use it; put it on a declaration before the first use"},

@@ -9731,6 +9731,9 @@ ExprResult Sema::BuildResolvedCallExpr(Expr *Fn, NamedDecl *NDecl,
                                      FDecl->getLocation()))))
       Diag(LParenLoc, diag::warn_strict_uses_without_prototype)
           << (FDecl != nullptr) << FDecl;
+    else if (!Proto && !FDecl && getLangOpts().SafeC &&
+             !getSourceManager().isInSystemHeader(LParenLoc))
+      SafeCDiag(LParenLoc, "call-no-prototype") << Fn->getType();
 
     // Promote the arguments (C99 6.5.2.2p6).
     for (unsigned i = 0, e = Args.size(); i != e; i++) {

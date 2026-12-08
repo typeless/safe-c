@@ -95,27 +95,31 @@ std::string promise(QualType T) {
   return Out;
 }
 
-static void addRecord(std::string &Out, QualType T, unsigned Depth);
-static void addType(std::string &Out, QualType T, unsigned Depth) {
+static void addRecord(std::string &Out, QualType T,
+                      llvm::SmallPtrSetImpl<const RecordDecl *> &Open);
+static void addType(std::string &Out, QualType T,
+                    llvm::SmallPtrSetImpl<const RecordDecl *> &Open) {
   Out += T.getCanonicalType().getAsString() + promise(T);
   if (auto N = T->getNullability())
     Out += "|null" + std::to_string(int(*N));
-  addRecord(Out, T, Depth);
+  addRecord(Out, T, Open);
   // What a function pointer's own parameters promise.
   QualType P = T;
-  while (P->isPointerType())
-    P = P->getPointeeType();
-  if (const auto *FT = P->getAs<FunctionProtoType>(); FT && Depth <= 6) {
+  while (P->isPointerType() || P->isArrayType())
+    P = P->isPointerType() ? P->getPointeeType()
+                           : P->getAsArrayTypeUnsafe()->getElementType();
+  if (const auto *FT = P->getAs<FunctionProtoType>()) {
     Out += "(*" + FT->getExtraAttributeInfo().safeCContractKey();
-    addType(Out, FT->getReturnType(), Depth + 1);
+    addType(Out, FT->getReturnType(), Open);
     for (QualType A : FT->param_types()) {
       Out += ",";
-      addType(Out, A, Depth + 1);
+      addType(Out, A, Open);
     }
     Out += ")";
   }
 }
-static void addRecord(std::string &Out, QualType T, unsigned Depth) {
+static void addRecord(std::string &Out, QualType T,
+                      llvm::SmallPtrSetImpl<const RecordDecl *> &Open) {
   while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
     T = AT->getElementType();
   if (const auto *ED = T->getAsEnumDecl())
@@ -127,8 +131,12 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
     }
   const RecordDecl *RD = T->getAsRecordDecl();
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || Depth > 6)
+  if (!RD)
     return;
+  if (!Open.insert(RD).second) {
+    Out += "^" + RD->getNameAsString();
+    return;
+  }
   Out += "{";
   // Packing and alignment, however they were asked for.
   const ASTRecordLayout *L = nullptr;
@@ -145,7 +153,7 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
       Out += std::to_string(L->getFieldOffset(F->getFieldIndex())) + ":";
     if (F->isBitField())
       Out += "b" + std::to_string(F->getBitWidthValue()) + ":";
-    addType(Out, F->getType(), Depth + 1);
+    addType(Out, F->getType(), Open);
     for (const auto *A : F->specific_attrs<AnnotateAttr>()) {
       Out += A->getAnnotation().str();
       for (const Expr *Arg : A->args()) {
@@ -157,12 +165,14 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
     Out += ";";
   }
   Out += "}";
+  Open.erase(RD);
 }
 
 std::vector<std::pair<std::string, std::string>>
 pointedStructs(const ValueDecl *VD) {
   std::vector<std::pair<std::string, std::string>> Out;
   llvm::SmallPtrSet<const TagDecl *, 8> Seen;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   // Every struct that can be reached from the symbol's type.
   std::function<void(QualType, bool)> Add = [&](QualType T, bool ByValue) {
     while (T->isPointerType() || T->isArrayType()) {
@@ -191,7 +201,7 @@ pointedStructs(const ValueDecl *VD) {
     std::string Name = TD->getNameAsString(), Contents;
     if (Name.empty() && TD->getTypedefNameForAnonDecl())
       Name = TD->getTypedefNameForAnonDecl()->getNameAsString();
-    addRecord(Contents, T, 0);
+    addRecord(Contents, T, Open);
     if (!Name.empty())
       Out.push_back({Name, Contents});
   };
@@ -211,6 +221,7 @@ pointedStructs(const ValueDecl *VD) {
 std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
   std::vector<ReachedTag> Out;
   llvm::SmallPtrSet<const TagDecl *, 8> Seen;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   const SourceManager &SM = VD->getASTContext().getSourceManager();
   std::function<void(QualType)> Add = [&](QualType T) {
     while (T->isPointerType() || T->isArrayType())
@@ -230,7 +241,7 @@ std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
     ReachedTag R{RD->getNameAsString(), "", !Def,
                  SM.isInSystemHeader((Def ? Def : RD)->getLocation())};
     if (Def)
-      addRecord(R.Contents, T, 0);
+      addRecord(R.Contents, T, Open);
     if (Def && !R.System)
       for (const FieldDecl *F : Def->fields())
         Add(F->getType());
@@ -248,14 +259,15 @@ std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
 
 std::string signature(const ValueDecl *VD) {
   std::string Out;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   const auto *FD = dyn_cast<FunctionDecl>(VD);
   if (!FD) {
-    addType(Out, VD->getType(), 0);
+    addType(Out, VD->getType(), Open);
   } else {
-    addType(Out, FD->getReturnType(), 0);
+    addType(Out, FD->getReturnType(), Open);
     for (const ParmVarDecl *P : FD->parameters()) {
       Out += "(";
-      addType(Out, P->getType(), 0);
+      addType(Out, P->getType(), Open);
       Out += ")";
     }
     if (const auto *FT = FD->getType()->getAs<FunctionProtoType>())

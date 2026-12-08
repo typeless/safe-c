@@ -5448,8 +5448,8 @@ public:
     void Profile(llvm::FoldingSetNodeID &ID) const;
 
     /// The contract in a form that is the same in every translation unit:
-    /// parameters by position, enumerators by value, other declarations by
-    /// name.
+    /// parameters by position, enumerators and sizeof by value, other
+    /// declarations by name.
     std::string safeCContractKey() const;
   };
 
