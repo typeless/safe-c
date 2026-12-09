@@ -17,6 +17,7 @@
 
 #include "clang/Basic/SourceLocation.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -109,6 +110,10 @@ public:
   /// marked '__unsafe', processed before the function's region exists);
   /// matched to regions when unused ones are reported.
   llvm::SmallVector<SourceLocation, 2> EarlyUses;
+  /// Functions used outside system headers, by their canonical declaration:
+  /// a contract added after such a use is late, one added after a use in a
+  /// system header (code Safe C does not check) is not.
+  llvm::DenseSet<const FunctionDecl *> CheckedUses;
 };
 
 class AnnotateAttr;

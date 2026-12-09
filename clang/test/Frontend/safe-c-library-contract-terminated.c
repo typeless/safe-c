@@ -1,12 +1,14 @@
 // A types file gives a library function a guarded post: where its result is
 // not null, the buffer it filled is terminated. The declaration repeats the
 // header's type, so it adds only the contract; one that changes a bound is
-// still an error.
+// still an error. A use or definition in a system header comes before the
+// contract without making it late: Safe C does not check that code.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/a.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/late.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/global.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/inline.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/legacy.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -include io_types.h -fsyntax-only -Xclang -verify %t/included.c
 
@@ -74,6 +76,22 @@ int before(FILE *f, char *__counted_by(n) s, int n) {
   return fgets(s, n, f) != 0;
 }
 #include "io_types.h" // expected-error@io_types.h:3 {{'fgets' gets a contract after it is used or defined}}
+
+//--- sys/inline.h
+static inline int peek(int n) { return n; }
+static inline int twice(int n) { return peek(n) + peek(n); }
+
+//--- inline_types.h
+#include <inline.h>
+#pragma clang safe_c types
+int peek(int n) _Pre(n >= 1);
+
+//--- inline.c
+#include "inline_types.h"
+int ok(void) { return peek(2); }
+int unproved(int n) { return peek(n); } // expected-error {{Safe C cannot prove 'n >= 1' for this call to 'peek'}} \
+    // expected-note@inline_types.h:3 {{the precondition is written here}} \
+    // expected-note {{check it before the call}}
 
 //--- global.c
 #include <level.h>

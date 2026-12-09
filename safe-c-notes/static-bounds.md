@@ -165,10 +165,13 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   the contract as written (same conditions in the same order) or has none
   and takes the earlier one; a different contract is a "conflicting types"
   error. A declaration may add a contract to a function declared without
-  one only before the function is used (called, its address taken or
-  converted, named in an initializer) or defined; after that it is an
-  error, because what was checked before did not use it. This holds for a
-  types-file restatement of a library function too. safec.h is included
+  one only before checked code uses the function (calls it, takes or
+  converts its address, names it in an initializer) or defines it; after
+  that it is an error, because what was checked before did not use it.
+  This holds for a types-file restatement of a library function too. A use
+  or a definition in a system header does not count: Safe C does not check
+  that code, so a types file can add a contract after the header that
+  defines the function inline (Apple's `<ctype.h>` defines `isspace`). safec.h is included
   first, so a contract written there is on the first declaration.
 - Library calls: a call to a library function that no types file
   describes, or taking its address, is an error, whether or not it takes

@@ -3320,6 +3320,10 @@ static void checkNewAttributesAfterDef(Sema &S, Decl *New, const Decl *Old) {
       // SYCLExternalAttr may be added after a definition.
       ++I;
       continue;
+    } else if (isa<SafeCPreAttr, SafeCPostAttr>(NewAttribute) &&
+               S.getSourceManager().isInSystemHeader(Def->getLocation())) {
+      ++I;
+      continue;
     }
 
     S.Diag(NewAttribute->getLocation(),
@@ -4711,7 +4715,10 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       };
       if (!Contract(OldProto).hasSafeCContract() &&
           Contract(NewProto).hasSafeCContract()) {
-        if (Old->isReferenced() || Old->isDefined())
+        const FunctionDecl *Def = nullptr;
+        if (safeC().CheckedUses.contains(Old->getCanonicalDecl()) ||
+            (Old->isDefined(Def) &&
+             !SourceMgr.isInSystemHeader(Def->getLocation())))
           SafeCDiag(New->getLocation(), "contract-late") << New;
         for (FunctionDecl *Prev : Old->redecls())
           if (const auto *P = Prev->getType()->getAs<FunctionProtoType>())
