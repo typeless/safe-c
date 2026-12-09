@@ -7643,6 +7643,10 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
 
   LookupResult Previous(*this, NameInfo, LookupOrdinaryName,
                         forRedeclarationInCurContext());
+  const bool InSafeCTypesFile =
+      getLangOpts().SafeC && R->isFunctionType() &&
+      !D.isFunctionDefinition() &&
+      isSafeCTypesFileDeclaration(*this, D.getIdentifierLoc());
 
   // See if this is a redefinition of a variable in the same scope.
   if (!D.getCXXScopeSpec().isSet()) {
@@ -7667,6 +7671,8 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
     } else if (CurContext->getRedeclContext()->isTranslationUnit() &&
                D.getDeclSpec().getStorageClassSpec() != DeclSpec::SCS_static)
       CreateBuiltins = true;
+    if (InSafeCTypesFile)
+      CreateBuiltins = false;
 
     if (IsLinkageLookup) {
       Previous.clear(LookupRedeclarationWithLinkage);
@@ -7756,9 +7762,17 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
 
     New = ActOnTypedefDeclarator(S, D, DC, TInfo, Previous);
   } else if (R->isFunctionType()) {
+    const bool DeclaresNothing =
+        InSafeCTypesFile && llvm::all_of(Previous, [](const NamedDecl *P) {
+          return P->isImplicit();
+        });
+    if (DeclaresNothing)
+      Previous.clear();
     New = ActOnFunctionDeclarator(S, D, DC, TInfo, Previous,
                                   TemplateParamLists,
                                   AddToScope);
+    if (DeclaresNothing && New && !New->getPreviousDecl())
+      return New;
   } else {
     New = ActOnVariableDeclarator(S, D, DC, TInfo, Previous, TemplateParamLists,
                                   AddToScope);

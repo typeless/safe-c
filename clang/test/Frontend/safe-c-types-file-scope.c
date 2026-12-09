@@ -1,6 +1,7 @@
 // A system or legacy header declares functions that are not compiled as Safe
 // C, and a types file adds contracts to those declarations: it declares no
-// function such a header does not, and holds no function bodies. A Safe C file
+// function such a header does not (one no header declares before it declares
+// nothing), and holds no function bodies. A Safe C file
 // does not define a function such a header declares, since callers that see
 // only that header would not meet what the definition assumes. Only a types
 // file gives such a function a contract.
@@ -11,6 +12,9 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/plain.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/alone.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/before.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/block_extern.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/system_block_extern.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/program.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/post.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/builtin.c
@@ -28,6 +32,31 @@ int post(int n);
 
 //--- sys/late.h
 int late(int n);
+
+//--- block_types.h
+#pragma clang safe_c types
+int block(int n) _Post(return >= 0); // expected-error {{a types file adds contracts to a system or legacy header's declarations; no such header declares 'block' before here}}
+
+//--- block_extern.c
+void caller(void) { extern int block(int n); }
+#include "block_types.h"
+
+//--- sys/inline_extern.h
+static inline int wrapper(int n) { extern int hidden(int n); return hidden(n); }
+
+//--- sys/hidden.h
+int hidden(int n);
+
+//--- hidden_types.h
+#include <inline_extern.h>
+#pragma clang safe_c types
+int hidden(int n) _Pre(n >= 1); // expected-note {{the precondition is written here}}
+
+//--- system_block_extern.c
+#include "hidden_types.h"
+#include <hidden.h>
+int use(void) { return hidden(0); } // expected-error {{Safe C cannot prove '0 >= 1' for this call to 'hidden'}} \
+    // expected-note {{check it before the call}}
 
 //--- body_types.h
 #pragma clang safe_c types
@@ -64,11 +93,20 @@ int buf(char *__counted_by(n) p, int n) { return n > 0 ? p[n - 1] : 0; } // expe
 
 //--- alone_types.h
 #pragma clang safe_c types
-int alone(int n) _Pre(n >= 1); // expected-error {{a types file adds contracts to a system or legacy header's declarations; no such header declares 'alone' before here}}
+int alone(int n) _Pre(n >= 1);
 
 //--- alone.c
 #include "alone_types.h"
-int use(void) { return alone(1); }
+int use(void) { return alone(1); } // expected-error {{call to undeclared function 'alone'}}
+
+//--- before_types.h
+#pragma clang safe_c types
+int late(int n) _Pre(n >= 1);
+#include <late.h>
+
+//--- before.c
+#include "before_types.h"
+int use(void) { return late(0); } // expected-error {{no types file describes 'late'}}
 
 //--- own.h
 int own(int n);
@@ -106,6 +144,6 @@ __typeof__(tmpl) abs; // expected-error {{this contract on 'abs' here is believe
 int abs(int n) _Post(return >= 0);
 
 //--- builtin_types.c
-// expected-no-diagnostics
 #include "abs_types.h"
-int use(int n) { return abs(n); }
+int use(int n) { return abs(n); } // expected-error {{call to undeclared library function 'abs'}} \
+    // expected-note {{include the header <stdlib.h> or explicitly provide a declaration for 'abs'}}

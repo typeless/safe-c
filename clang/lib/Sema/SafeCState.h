@@ -82,6 +82,10 @@ void checkSafeCDeclarations(Sema &S);
 /// Marks a types file's restatement of a library function as its contract,
 /// when it is declared, so that every call after it reads the mark.
 void markSafeCTypesDeclaration(Sema &S, FunctionDecl *FD);
+/// A declaration in a types file that is neither safec.h nor a system header:
+/// one of a function no header declared before it (the compiler's implicit
+/// builtin does not count) declares nothing.
+bool isSafeCTypesFileDeclaration(Sema &S, SourceLocation Loc);
 /// A library function that is not the C library's and that no types file
 /// restates: nothing says what it needs from its arguments.
 bool isSafeCUndescribedLibrary(Sema &S, const FunctionDecl *FD);

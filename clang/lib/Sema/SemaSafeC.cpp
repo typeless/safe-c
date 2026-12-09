@@ -3351,6 +3351,12 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       S.SafeCDiag(D->getLocation(), "type-not-in-safe-c") << K;
 }
 
+bool clang::isSafeCTypesFileDeclaration(Sema &S, SourceLocation Loc) {
+  return S.getPreprocessor().isSafeCTypesFile(Loc) &&
+         !S.getSourceManager().isInSystemHeader(Loc) &&
+         !isSafeCResourceHeader(S, Loc);
+}
+
 void clang::markSafeCTypesDeclaration(Sema &S, FunctionDecl *FD) {
   if (S.getSourceManager().isInSystemHeader(FD->getLocation()) ||
       !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
