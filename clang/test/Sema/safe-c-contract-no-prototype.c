@@ -23,7 +23,7 @@ extern int (*v)();
 int call_v(void) { return v(); } // expected-error {{a call through 'int (*__single)()', a function type without a prototype, can pass the wrong number of arguments}}
 int (*v)(int n) = one;
 
-#include <safe-c-legacy-sys.h>
+#include "Inputs/safe-c-legacy-sys-types.h"
 static int zero(void) { return 0; }
 int use_sys(void) { return legacy() + both(1) + later(); }
 int call_sys(struct sysops *s) { return s->cb(); } // expected-error {{a call through 'int (*__single)()'}}

@@ -23,8 +23,8 @@ void print_n(const char *__counted_by(n) data, unsigned n);
 #include <reader.h>
 void f(void) {
   char buf[4] = {'a', 'b', 'c', 'd'};
-  print_line("abc"); // expected-error {{nothing says how much memory 'print_line' accesses}}
-  print_n(buf, 4); // expected-error {{nothing says how much memory 'print_n' accesses}}
+  print_line("abc"); // expected-error {{no types file describes 'print_line'}}
+  print_n(buf, 4); // expected-error {{no types file describes 'print_n'}}
 }
 
 //--- described.c

@@ -7,6 +7,7 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/restate.c
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/redeclare.c
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/plain.c
+// RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/bare.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/main.c
 
 //--- sys/clock.h
@@ -40,7 +41,7 @@ int main(void) {
 struct clock { int sec; char *_Owned _Nullable zone; }; // expected-error {{this restatement of 'clock' here is believed as the library's contract, and nothing checks it}}
 int main(void) {
   struct clock c = {0};
-  clock_now(&c); // expected-error {{nothing says how much memory 'clock_now' accesses}}
+  clock_now(&c); // expected-error {{no types file describes 'clock_now'}}
   free(_Take(c.zone)); // expected-error {{}}
   return 0;
 }
@@ -50,7 +51,7 @@ int main(void) {
 #include <clock.h>
 char *_Owned clock_name(void); // expected-error {{this declaration of 'clock_name' here is believed as the library's contract}}
 int main(void) {
-  free(clock_name());
+  free(clock_name()); // expected-error {{no types file describes 'clock_name'}}
   return 0;
 }
 
@@ -59,7 +60,15 @@ int main(void) {
 #include <clock.h>
 char *clock_name(void);
 int main(void) {
-  return clock_name()[0]; // expected-error {{'clock_name' has no ownership contract}}
+  return clock_name()[0]; // expected-error {{no types file describes 'clock_name'}}
+}
+
+//--- bare.c
+#include <clock.h>
+int main(void) {
+  char c = 0;
+  __unsafe { c = clock_name()[0]; } // expected-error {{'clock_name' has no ownership contract}}
+  return c;
 }
 
 //--- main.c

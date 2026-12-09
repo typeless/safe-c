@@ -252,6 +252,12 @@ extern z_const char * const z_errmsg[10]; /* indexed by 2-zlib_error */
                                 unsigned size);
    void ZLIB_INTERNAL zcfree(voidpf _Nullable opaque, voidpf ptr);
 #endif
+ZEXTERN uLong ZEXPORT adler32(uLong adler, const Bytef *_Nullable __counted_by(len) buf,
+                              uInt len);
+ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
+                            uInt len);
+ZEXTERN uLong ZEXPORT crc32_z(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
+                              z_size_t len);
 
 #define ZALLOC(strm, items, size) \
            (*((strm)->zalloc))((strm)->opaque, (items), (size))

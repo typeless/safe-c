@@ -94,6 +94,13 @@ believed, because the compiler compared the two types after copying the contract
 A types file is trusted, like an `__unsafe` function: if it says a function frees nothing and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
 
+Every library function a Safe C file calls or takes the address of, other than the C library's, needs a types file,
+whether or not it takes a pointer: a call to one that no types file describes is an error
+(`library-undescribed-function`), outside `__unsafe`. Without one, nothing says what the function needs from its
+arguments, so nothing shows that the call cannot reach undefined behavior. The C library's functions are checked by the
+compiler's own rules instead; the compiler counts as the C library any function a header under `/usr/include` declares,
+so a library installed there (zlib, sqlite) needs no types file yet.
+
 A types file adds contracts to declarations a system header or a `#pragma clang safe_c legacy` header makes, so the
 library's own header is not changed: include it, then redeclare. A function that no such header declares before the
 types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. Such

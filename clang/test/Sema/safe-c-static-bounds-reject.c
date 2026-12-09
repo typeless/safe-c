@@ -188,10 +188,10 @@ int ctype(int c) {
                         expected-note {{pass '(unsigned char)c', or check that it is between -1 and 255 first}}
 }
 
-#include <safe-c-static-bounds-libc.h>
+#include "Inputs/safe-c-static-bounds-libc-types.h"
 int libc_size(size_t n) {
   char d[16];
-  libc_fill(d, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+  libc_fill(d, 0, n); // expected-error {{Safe C cannot prove the buffer passed to 'libc_fill' holds as much as the size or count passed with it}} \
                          expected-note {{compare}}
   return d[0];
 }
@@ -230,21 +230,21 @@ int unknown_bounds(void) {
 void tail_fill_past(char *__counted_by(cap) p, size_t cap, size_t len, size_t n) {
   if (len > cap || n > cap - len)
     return;
-  libc_fill(p + len + 1, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+  libc_fill(p + len + 1, 0, n); // expected-error {{Safe C cannot prove the buffer passed to 'libc_fill' holds as much as the size or count passed with it}} \
                                    expected-note {{compare the size or count with the buffer's before the call}}
 }
 void tail_fill_moved(char *__counted_by(cap) p, size_t cap, size_t len, size_t n) {
   if (len > cap || n > cap - len)
     return;
   len++;
-  libc_fill(p + len, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+  libc_fill(p + len, 0, n); // expected-error {{Safe C cannot prove the buffer passed to 'libc_fill' holds as much as the size or count passed with it}} \
                                    expected-note {{compare the size or count with the buffer's before the call}}
 }
 void tail_fill_killed(char *__counted_by(cap) p, size_t cap, size_t len, size_t n, size_t m) {
   if (len > cap || n > cap - len || m < len)
     return;
   len = m;
-  libc_fill(p + len, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \
+  libc_fill(p + len, 0, n); // expected-error {{Safe C cannot prove the buffer passed to 'libc_fill' holds as much as the size or count passed with it}} \
                                    expected-note {{compare the size or count with the buffer's before the call}}
 }
 struct sv2 { const char *__counted_by(len) p; size_t len; };

@@ -5,7 +5,7 @@
 // RUN:   -fnullability-default=nonnull -isystem %S/Inputs -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fbounds-safety -isystem %S/Inputs -verify %s
 // expected-no-diagnostics
-#include <safe-c-trusted-bidi.h>
+#include "Inputs/safe-c-trusted-bidi-types.h"
 char g(void) {
   char buf[4] = {'a', 'b', 'c', 'd'};
   return first_via(buf);

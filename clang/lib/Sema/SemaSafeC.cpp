@@ -269,6 +269,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "call passes it, so the call cannot be checked; describe %0's "
      "parameters in a types file (a header that starts with '#pragma clang "
      "safe_c types' and includes %0's header)"},
+    {"library-undescribed-function", false,
+     "no types file describes %0, so nothing says what it needs from its "
+     "arguments; describe %0 in a types file (a header that starts with "
+     "'#pragma clang safe_c types', includes the header that declares %0, and "
+     "declares %0 again)"},
     {"library-unchecked-ncmp", false,
      "%0 is checked only with strings ('__null_terminated'), and this "
      "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
@@ -1817,6 +1822,10 @@ public:
                        return P->getType().isRestrictQualified();
                      }))
       S.SafeCDiag(E->getExprLoc(), "restrict-indirect") << F;
+    if (F && !DirectCallees.contains(E) && isSafeCUndescribedLibrary(S, F)) {
+      S.SafeCDiag(E->getExprLoc(), "library-undescribed-function") << F;
+      return true;
+    }
     if (!F || DirectCallees.contains(E) || !F->getIdentifier() ||
         !S.getSourceManager().isInSystemHeader(F->getLocation()))
       return true;

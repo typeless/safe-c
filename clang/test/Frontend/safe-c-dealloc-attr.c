@@ -18,8 +18,17 @@ char *buf_new(void) __attribute__((ownership_returns(bufs)));
 
 struct conn *conn_peek(void);
 
-//--- main.c
+//--- net_types.h
+#pragma clang safe_c types
 #include <net.h>
+void conn_close(int flags, struct conn *_Owned c);
+struct conn *conn_open(const char *host);
+void buf_free(char *b);
+char *buf_new(void);
+struct conn *conn_peek(void);
+
+//--- main.c
+#include "net_types.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <safec.h>
@@ -39,8 +48,8 @@ int leak(void) {
 
 int twice(void) {
   struct conn *_Owned c = conn_open("a");
-  conn_close(0, c); // expected-note {{'c' is closed here}}
-  conn_close(0, c); // expected-error {{'c' is closed after it was closed on line}}
+  conn_close(0, c); // expected-note {{'c' is passed to 'conn_close' here}}
+  conn_close(0, c); // expected-error {{'c' is passed to 'conn_close' after it was passed to 'conn_close' on line}}
   return 0;
 }
 
@@ -57,7 +66,7 @@ int wrong_family(void) {
 }
 
 int no_contract(void) {
-  struct conn *c = conn_peek(); // expected-error {{'conn_peek' has no ownership contract}}
+  struct conn *c = conn_peek(); // expected-error {{'conn_peek' returns a borrow of nothing}}
   return 0;
 }
 

@@ -4,7 +4,7 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
 // expected-no-diagnostics
 
-#include <safe-c-contracts-libc.h>
+#include "Inputs/safe-c-contracts-libc-types.h"
 
 typedef __SIZE_TYPE__ size_t;
 typedef unsigned char uint8_t;

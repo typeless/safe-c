@@ -19,4 +19,15 @@ void UnityAssertEqualString(const char *_Nullable __null_terminated expected _No
                             const char *_Nullable __null_terminated msg,
                             const UNITY_LINE_TYPE lineNumber);
 void UnityFail(const char *_Nullable __null_terminated message, const UNITY_LINE_TYPE line);
+void UnityIgnore(const char *_Nullable __null_terminated message, const UNITY_LINE_TYPE line);
+int UnityEnd(void);
+void UnityAssertDoublesWithin(const UNITY_DOUBLE delta,
+                              const UNITY_DOUBLE expected,
+                              const UNITY_DOUBLE actual,
+                              const char *_Nullable __null_terminated msg,
+                              const UNITY_LINE_TYPE lineNumber);
+void UnityAssertDoubleSpecial(const UNITY_DOUBLE actual,
+                              const char *_Nullable __null_terminated msg,
+                              const UNITY_LINE_TYPE lineNumber,
+                              const UNITY_FLOAT_TRAIT_T style);
 #endif

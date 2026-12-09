@@ -1,10 +1,11 @@
 // Static bounds (the default under -fsafe-c): accesses the compiler proves in
 // bounds, one group per source of the proof. Nothing is reported.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -isystem %S/Inputs/safe-c-static-bounds-stdio -verify %s
 // expected-no-diagnostics
 
-#include <safe-c-static-bounds-libc.h>
+#include "Inputs/safe-c-static-bounds-libc-types.h"
+#include <stdio.h>
 
 typedef __SIZE_TYPE__ size_t;
 int isalpha(int);

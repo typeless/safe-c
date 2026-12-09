@@ -73,8 +73,13 @@ void f(void) {
   frame_free(&f); // expected-error {{the address of 'f' is passed where a pointer to one element is stored, so 'f' must be one too; declare it '__single'}}
 }
 
-//--- bare.c
+//--- bare_types.h
 #include <frame.h>
+#pragma clang safe_c types
+struct frame *frame_alloc(void);
+
+//--- bare.c
+#include "bare_types.h"
 // Without the contract: the one error, not also "called only by name".
 void f(void) {
   struct frame *f = frame_alloc(); // expected-note {{declare it as 'struct frame *__single f;'}}

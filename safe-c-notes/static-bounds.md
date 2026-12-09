@@ -170,6 +170,13 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
   error, because what was checked before did not use it. This holds for a
   types-file restatement of a library function too. safec.h is included
   first, so a contract written there is on the first declaration.
+- Library calls: a call to a library function that no types file
+  describes, or taking its address, is an error, whether or not it takes
+  a pointer (`library-undescribed-function`). A described one is checked against
+  the types file's declaration and its `_Pre`; that the library meets the
+  declaration and its `_Post` is assumed, and the types file's author is
+  responsible for it. C library functions are checked by the compiler's
+  own rules, not by a types file.
 - Function pointers: `_Pre` and `_Post` may also go on a declaration of a
   pointer to a function (a typedef, a field, a parameter or a variable),
   where the conditions name the parameters of the pointed-to type. The

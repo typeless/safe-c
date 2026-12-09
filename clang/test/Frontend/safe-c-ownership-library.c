@@ -7,6 +7,11 @@
 //--- sys/sig.h
 void (*_Nullable signal(int, void (*_Nullable)(int)))(int);
 
+//--- sig_types.h
+#pragma clang safe_c types
+#include <sig.h>
+void (*_Nullable signal(int, void (*_Nullable)(int)))(int);
+
 //--- a.c
 #define _Owned [[clang::annotate_type("safec_owned")]]
 #define _Static [[clang::annotate_type("safec_static")]]
@@ -16,7 +21,7 @@ void *_Nullable calloc(size_t, size_t) __attribute__((alloc_size(1, 2)));
 void *_Nullable malloc(size_t) __attribute__((alloc_size(1)));
 void *_Nullable realloc(void *_Nullable, size_t) __attribute__((alloc_size(2)));
 void free(void *_Nullable);
-#include <sig.h>
+#include "sig_types.h"
 
 struct node { int v; struct node *_Owned _Nullable next; };
 struct list { struct node *_Owned _Nullable head; };

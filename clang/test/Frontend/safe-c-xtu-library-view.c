@@ -91,6 +91,17 @@ inline int lib_inline(int c) { return c + 1; }
 int lib_weak(int c);
 int lib_odd(int c) __asm__("lib odd\n.globl injected");
 
+//--- lib_types.h
+#pragma clang safe_c types
+#include <lib.h>
+int nice(int c);
+int lib_get(void);
+int labelled(int c);
+int lib_alias(int c);
+inline int lib_inline(int c);
+int lib_weak(int c);
+int lib_odd(int c);
+
 //--- sys/weak.h
 #define LIB_WEAK __attribute__((weak))
 
@@ -105,16 +116,16 @@ int lib_get(void) { return 100000000; }
 const int lib_table[1] = {5};
 
 //--- use.c
-#include <lib.h>
+#include "lib_types.h"
 int other(void);
 int main(int argc, char **argv) { return nice(argc) + other(); }
 
 //--- use2.c
-#include <lib.h>
+#include "lib_types.h"
 int other(void) { return nice(0); }
 
 //--- plain_use.c
-#include <lib.h>
+#include "lib_types.h"
 static const char table[257] = {1};
 int main(void) {
   int c = lib_get();
@@ -127,21 +138,21 @@ int main(void) {
 int labelled(int c) _Pre(c >= 1) { return c; }
 
 //--- label_use.c
-#include <lib.h>
+#include "lib_types.h"
 int main(void) { return labelled(0); }
 
 //--- common_def.c
 const int lib_common[1];
 
 //--- common_use.c
-#include <lib.h>
+#include "lib_types.h"
 int main(void) { return lib_common[999]; }
 
 //--- inline_def.c
 int lib_inline(int c) _Pre(c >= 1) { return c; }
 
 //--- inline_use.c
-#include <lib.h>
+#include "lib_types.h"
 int main(int argc, char **argv) { return lib_inline(argc - 1); }
 
 //--- memcpy_def.c
@@ -161,11 +172,11 @@ int main(void) {
 LIB_WEAK int lib_weak(int c) _Pre(c >= 1) { return c; }
 
 //--- weak_use.c
-#include <lib.h>
+#include "lib_types.h"
 int main(void) { return lib_weak(0); }
 
 //--- odd_use.c
-#include <lib.h>
+#include "lib_types.h"
 int main(void) { return lib_odd(0); }
 
 //--- api/api.h
@@ -199,15 +210,20 @@ int plain_api_get(int c) _Pre(c >= 1 && c <= 4);
 #include "plain_api.h"
 int plain_api_get(int c) _Pre(c >= 1 && c <= 4) { return c; }
 
-//--- plain_app.c
+//--- plain_api_types.h
+#pragma clang safe_c types
 #include <plain_api.h>
+int plain_api_get(int c) _Pre(c >= 1 && c <= 4);
+
+//--- plain_app.c
+#include "plain_api_types.h"
 int main(void) { return plain_api_get(2); }
 
 //--- same.c
-#include <lib.h>
+#include "lib_types.h"
 int main(void) { return lib_alias(0); }
 int lib_impl(int c) _Pre(c >= 1) { return c; }
 
 //--- var_use.c
-#include <lib.h>
+#include "lib_types.h"
 int main(void) { return lib_table[999]; }

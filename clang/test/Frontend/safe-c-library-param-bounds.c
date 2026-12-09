@@ -1,8 +1,9 @@
 // A pointer passed to a library parameter that the library declares without
 // bounds reaches memory the caller cannot describe: the library may read or
 // write any amount through it. A types file describes each library function a
-// Safe C file calls, so such a call is an error in every bounds mode and with
-// ownership on or off. Described, the call is proved at compile time.
+// Safe C file calls, pointer parameter or not, so a call to one it does not
+// describe is an error in every bounds mode and with ownership on or off.
+// Described, the call is proved at compile time.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
 // RUN: %clang -std=c17 -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
@@ -24,6 +25,8 @@ static inline void poke_inline(int *p) { *p = 1; }
 struct holder { int *p; };
 int *poke_new(void) __attribute__((ownership_returns(poke)));
 void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
+void tick(int n);
+int tick_described(int n);
 
 //--- types/poke_types.h
 #pragma clang safe_c types
@@ -31,6 +34,13 @@ void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
 void poke_described(int *__single p);
 void poke_void(void *p);
 void poke_n(int *__counted_by(n) p, int n);
+int tick_described(int n);
+
+//--- types/poke_owned_types.h
+#pragma clang safe_c types
+#include <poke.h>
+int *poke_new(void) __attribute__((ownership_returns(poke)));
+void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
 
 //--- types/poke_va_types.h
 #pragma clang safe_c types
@@ -49,15 +59,20 @@ char *strerror(int e);
 #include <poke_types.h>
 int main(int argc, char **argv) {
   int a[4] = {0, 0, 0, 0};
-  poke(a); // expected-error {{nothing says how much memory 'poke' accesses or keeps through what this call passes it, so the call cannot be checked; describe 'poke''s parameters in a types file}}
-  poke(a + argc); // expected-error {{nothing says how much memory 'poke' accesses}}
-  poke(0);
-  poke_va(1, a); // expected-error {{nothing says how much memory 'poke_va' accesses}}
-  poke_any(a); // expected-error {{nothing says how much memory 'poke_any' accesses}}
-  poke_inline(a + argc); // expected-error {{nothing says how much memory 'poke_inline' accesses}}
+  poke(a); // expected-error {{no types file describes 'poke', so nothing says what it needs from its arguments; describe 'poke' in a types file}}
+  poke(a + argc); // expected-error {{no types file describes 'poke'}}
+  poke(0); // expected-error {{no types file describes 'poke'}}
+  tick(1); // expected-error {{no types file describes 'tick'}}
+  tick_described(1);
+  void (*tick_ptr)(int) = tick; // expected-error {{no types file describes 'tick'}}
+  tick_ptr(2);
+  int (*described_ptr)(int) = tick_described;
+  poke_va(1, a); // expected-error {{no types file describes 'poke_va'}}
+  poke_any(a); // expected-error {{no types file describes 'poke_any'}}
+  poke_inline(a + argc); // expected-error {{no types file describes 'poke_inline'}}
   struct holder h = {a};
-  poke_va(1, h); // expected-error {{nothing says how much memory 'poke_va' accesses}}
-  poke_free(a + argc); // expected-error {{nothing says how much memory 'poke_free' accesses}}
+  poke_va(1, h); // expected-error {{no types file describes 'poke_va'}}
+  poke_free(a + argc); // expected-error {{no types file describes 'poke_free'}}
   poke_described(a);
   poke_n(a, 4);
   return a[0];
@@ -76,7 +91,7 @@ int main(int argc, char **argv) {
 //--- owned.c
 // expected-no-diagnostics
 #include <safec.h>
-#include <poke_types.h>
+#include <poke_owned_types.h>
 int main(void) {
   int *_Owned o = poke_new();
   poke_free(o);
@@ -96,7 +111,7 @@ int main(int argc, char **argv) {
 void poke_va(int n, ...);
 int main(int argc, char **argv) {
   int a[4] = {0, 0, 0, 0};
-  poke_va(1, a); // expected-error {{nothing says how much memory 'poke_va' accesses}}
+  poke_va(1, a); // expected-error {{no types file describes 'poke_va'}}
   return a[0];
 }
 

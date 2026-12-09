@@ -30,7 +30,7 @@ static inline int third_checked(int *p) { return p[2]; }
 // plain-no-diagnostics
 #include "legacy.h"
 #include "checked.h"
-int use(int *p) { return third(p) + third_checked(p); } // expected-error {{nothing says how much memory 'third' accesses}}
+int use(int *p) { return third(p) + third_checked(p); } // expected-error {{no types file describes 'third'}}
 
 //--- sys/marked.h
 #pragma clang safe_c header
@@ -74,7 +74,7 @@ int use(int *p) { return third_nested(p) + third_nested_legacy(p); }
 // header-note@sys/marked.h:2 {{__counted_by}}
 #include <marked.h>
 #include <unmarked.h>
-int use(int *p) { return third_marked(p) + third_unmarked(p); } // header-error {{nothing says how much memory 'third_unmarked' accesses}}
+int use(int *p) { return third_marked(p) + third_unmarked(p); } // header-error {{no types file describes 'third_unmarked'}}
 
 //--- self.c
 #pragma clang safe_c legacy // self-error {{the file being compiled is always checked}}

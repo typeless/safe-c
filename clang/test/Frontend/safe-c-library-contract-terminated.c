@@ -77,7 +77,7 @@ int before(FILE *f, char *__counted_by(n) s, int n) {
 
 //--- global.c
 #include <level.h>
-static int (*early)(int) = level;
+static int (*early)(int) = level; // expected-error {{no types file describes 'level'}}
 #include "level_types.h" // expected-error@level_types.h:3 {{'level' gets a contract after it is used or defined}}
 
 //--- sys/level.h

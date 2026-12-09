@@ -5140,6 +5140,24 @@ static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
   return InLibc;
 }
 
+bool clang::isSafeCUndescribedLibrary(Sema &S, const FunctionDecl *FD) {
+  if (FD->isExternC() &&
+      (isSafeCLibcDecl(S, FD) || isSafeCListedLibcName(S, FD)))
+    return false;
+  bool Library = false;
+  for (const FunctionDecl *R : FD->redecls()) {
+    if ((R->getBuiltinID() &&
+         S.Context.BuiltinInfo.isPredefinedLibFunction(R->getBuiltinID())) ||
+        llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                     [](const AnnotateAttr *A) {
+                       return A->getAnnotation() == "safec_types";
+                     }))
+      return false;
+    Library |= safec::isLibraryDeclaration(S.Context, R);
+  }
+  return Library;
+}
+
 /// Safe C: raw bytes written into memory that holds pointers forge pointers.
 /// Any call that passes such memory to a writable 'void *' parameter is
 /// checked by what the callee does with it: a copy must come from the same
@@ -5188,16 +5206,16 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         Libc || llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
           return safec::isLibraryDeclaration(S.Context, R);
         })) {
+      if (isSafeCUndescribedLibrary(S, FD)) {
+        S.SafeCDiag(TheCall->getExprLoc(), "library-undescribed-function")
+            << FD;
+        return;
+      }
       const bool KnownLibc =
-          Libc || (FD->getBuiltinID() &&
+          Libc || llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+            return R->getBuiltinID() &&
                    S.Context.BuiltinInfo.isPredefinedLibFunction(
-                       FD->getBuiltinID()));
-      const bool Described =
-          llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
-            return llvm::any_of(R->specific_attrs<AnnotateAttr>(),
-                                [](const AnnotateAttr *A) {
-                                  return A->getAnnotation() == "safec_types";
-                                });
+                       R->getBuiltinID());
           });
       static const llvm::StringSet<> Checked = {
           "malloc", "calloc", "realloc", "reallocf", "free", "aligned_alloc",
@@ -5262,8 +5280,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
                      FD->getCanonicalDecl()->getLocation()))
                  .contains("/usr/include/mach/") &&
              FD->getNumParams() > 1;
-      if (!Bad && !(KnownLibc && Checked.contains(FD->getName())) &&
-          (KnownLibc || !Described))
+      if (!Bad && KnownLibc && !Checked.contains(FD->getName()))
         for (unsigned I = 0, N = std::min(FD->getNumParams(),
                                           TheCall->getNumArgs());
              I != N; ++I) {
