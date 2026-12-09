@@ -110,9 +110,10 @@ public:
   /// marked '__unsafe', processed before the function's region exists);
   /// matched to regions when unused ones are reported.
   llvm::SmallVector<SourceLocation, 2> EarlyUses;
-  /// Functions used outside system headers, by their canonical declaration:
-  /// a contract added after such a use is late, one added after a use in a
-  /// system header (code Safe C does not check) is not.
+  /// Functions used in code Safe C checks, by their canonical declaration: a
+  /// use outside system headers, or inside a function defined outside them. A
+  /// contract added after such a use is late, one added after a use in a
+  /// system header's own code is not.
   llvm::DenseSet<const FunctionDecl *> CheckedUses;
 };
 

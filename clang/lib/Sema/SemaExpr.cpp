@@ -24004,8 +24004,12 @@ void Sema::MarkFunctionReferenced(SourceLocation Loc, FunctionDecl *Func,
   assert(Func && "No function?");
 
   Func->setReferenced();
-  if (getLangOpts().SafeC && !SourceMgr.isInSystemHeader(Loc))
-    safeC().CheckedUses.insert(Func->getCanonicalDecl());
+  if (getLangOpts().SafeC) {
+    const NamedDecl *User = getCurFunctionOrMethodDecl();
+    if (!SourceMgr.isInSystemHeader(Loc) ||
+        (User && !SourceMgr.isInSystemHeader(User->getLocation())))
+      safeC().CheckedUses.insert(Func->getCanonicalDecl());
+  }
 
   // Recursive functions aren't really used until they're used from some other
   // context.

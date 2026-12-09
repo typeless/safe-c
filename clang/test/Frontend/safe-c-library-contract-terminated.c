@@ -8,6 +8,7 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/late.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/global.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/fragment.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/inline.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/legacy.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -include io_types.h -fsyntax-only -Xclang -verify %t/included.c
@@ -102,6 +103,18 @@ static int (*early)(int) = level; // expected-error {{no types file describes 'l
 
 //--- sys/level.h
 int level(int n);
+
+//--- sys/level_name.h
+level
+
+//--- fragment.c
+#include <level.h>
+int use(void) {
+  return (
+#include <level_name.h>
+  )(2); // expected-error@* {{no types file describes 'level'}}
+}
+#include "level_types.h" // expected-error@level_types.h:3 {{'level' gets a contract after it is used or defined}}
 
 //--- level_types.h
 #include <level.h>
