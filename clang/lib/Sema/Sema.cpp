@@ -365,9 +365,19 @@ public:
       }
       break;
     /* TO_UPSTREAM(BoundsSafety) ON*/
-    case SystemHeaderPragma:
-      IncludeStack.back().FAttr = SystemHeaderAttributes();
+    case SystemHeaderPragma: {
+      BoundsSafetyPointerAttributes FAttr = RootFAttr;
+      if (SrcMgr::isSystem(FileType))
+        FAttr = SystemHeaderAttributes();
+      else
+        for (size_t J = IncludeStack.size(); J-- > 1;)
+          if (!S->getSourceManager().isInSystemHeader(IncludeStack[J].FileLoc)) {
+            FAttr = IncludeStack[J - 1].FAttr;
+            break;
+          }
+      IncludeStack.back().FAttr = FAttr;
       break;
+    }
     /* TO_UPSTREAM(BoundsSafety) OFF*/
     default:
       break;

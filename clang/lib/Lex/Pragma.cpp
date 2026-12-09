@@ -491,8 +491,9 @@ void Preprocessor::HandlePragmaSystemHeader(Token &SysHeaderTok,
   // Safe C exempts system headers from its checks, so a user file must not be
   // able to declare itself one.
   if ((getLangOpts().SafeC || getLangOpts().SafeCXX) && !SafeCLegacy &&
-      !SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
-          SourceMgr.getLocForStartOfFile(TheLexer->getFileID())))) {
+      (!SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
+           SourceMgr.getLocForStartOfFile(TheLexer->getFileID()))) ||
+       !SourceMgr.isInSystemHeader(SysHeaderTok.getLocation()))) {
     Diag(SysHeaderTok, diag::err_safe_c_self_declared_system_header) << 0;
     return;
   }
@@ -2056,6 +2057,9 @@ struct PragmaAssumeNonNullHandler : public PragmaHandler {
 /// One searchable line per header marks the trust boundary. Only a header can
 /// be legacy: the file being compiled is checked, with __unsafe for the parts
 /// that cannot be. "\#pragma clang safe_c types" marks a types file instead.
+/// "\#pragma clang safe_c header" is the inverse of legacy: the rest of the
+/// header is Safe C code even when a system include directory finds it, so
+/// every file that includes it classifies it alike.
 struct PragmaSafeCHandler : public PragmaHandler {
   PragmaSafeCHandler() : PragmaHandler("safe_c") {}
 
@@ -2064,7 +2068,8 @@ struct PragmaSafeCHandler : public PragmaHandler {
     Token Tok;
     PP.LexUnexpandedToken(Tok);
     const IdentifierInfo *Mode = Tok.getIdentifierInfo();
-    if (!Mode || !(Mode->isStr("legacy") || Mode->isStr("types"))) {
+    if (!Mode || !(Mode->isStr("legacy") || Mode->isStr("types") ||
+                   Mode->isStr("header"))) {
       PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_pragma_syntax);
       return;
     }
@@ -2088,6 +2093,22 @@ struct PragmaSafeCHandler : public PragmaHandler {
         PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_types_in_main_file);
       else
         PP.markSafeCTypesFile(PP.getSourceManager().getFileID(Tok.getLocation()));
+      return;
+    }
+    if (Mode->isStr("header")) {
+      if (Main) {
+        PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_header_in_main_file);
+        return;
+      }
+      PresumedLoc PLoc = SM.getPresumedLoc(Tok.getLocation());
+      if (PLoc.isInvalid())
+        return;
+      if (PPCallbacks *Callbacks = PP.getPPCallbacks())
+        Callbacks->FileChanged(Tok.getLocation(),
+                               PPCallbacks::SystemHeaderPragma, SrcMgr::C_User);
+      SM.AddLineNote(Tok.getLocation(), PLoc.getLine() + 1,
+                     SM.getLineTableFilenameID(PLoc.getFilename()),
+                     /*IsEntry=*/false, /*IsExit=*/false, SrcMgr::C_User);
       return;
     }
     if (Main) {

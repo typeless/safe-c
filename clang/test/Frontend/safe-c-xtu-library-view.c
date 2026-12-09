@@ -33,6 +33,14 @@
 // RUN: not llc -filetype=obj %t/use_def.bc -o %t/use_def_lto.o 2>&1 | FileCheck %s --check-prefix=PRE
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/odd_use.c -o %t/odd_use.o
 // RUN: %clang -fsafe-c -isystem %t/sys -S %t/odd_use.c -o - | FileCheck %s --check-prefix=ODD
+// RUN: %clang -fsafe-c -I %t/api -c %t/api.c -o %t/api.o
+// RUN: %clang -fsafe-c -isystem %t/api -c %t/app.c -o %t/app.o
+// RUN: %clang %t/app.o %t/api.o -o %t/app
+// RUN: %clang -fsafe-c -isystem %t/api -c %t/app_umbrella.c -o %t/app_umbrella.o
+// RUN: %clang %t/app_umbrella.o %t/api.o -o %t/app
+// RUN: %clang -fsafe-c -I %t/plain_api -c %t/plain_api.c -o %t/plain_api.o
+// RUN: %clang -fsafe-c -isystem %t/plain_api -c %t/plain_app.c -o %t/plain_app.o
+// RUN: not %clang %t/plain_app.o %t/plain_api.o -o %t/f 2>&1 | FileCheck %s --check-prefix=UNMARKED
 // RUN: %clang %t/use.o %t/use2.o -o %t/callers
 // RUN: %clang %t/use.o %t/use2.o %t/inline_def.o -o %t/callers
 // RUN: not %clang %t/use.o %t/use2.o %t/def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
@@ -62,6 +70,7 @@
 // WEAK: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_weak
 // ODD: __safec_defined_in_safe_c_and_used_as_library_hex.{{(5f)?}}6c6962206f64640a2e676c6f626c20696e6a6563746564
 // ODD-NOT: {{^}}.globl injected
+// UNMARKED: __safec_defined_in_safe_c_and_used_as_library.{{_?}}plain_api_get
 // SAME: error: 'lib_impl' is defined in this file and used through a library declaration
 
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -isystem %t/sys -S -emit-llvm %t/use.c -o - | FileCheck %s --check-prefix=ELF-USE
@@ -158,6 +167,41 @@ int main(void) { return lib_weak(0); }
 //--- odd_use.c
 #include <lib.h>
 int main(void) { return lib_odd(0); }
+
+//--- api/api.h
+#pragma clang safe_c header
+int api_get(int c) _Pre(c >= 1 && c <= 4);
+int api_first(const int *p);
+
+//--- api/all.h
+#include <api.h>
+
+//--- api.c
+#include "api.h"
+int api_get(int c) _Pre(c >= 1 && c <= 4) { return c; }
+int api_first(const int *p) { return *p; }
+
+//--- app.c
+#include <api.h>
+int main(void) { return api_get(2); }
+
+//--- app_umbrella.c
+#include <all.h>
+int main(void) {
+  int x = 2;
+  return api_first(&x);
+}
+
+//--- plain_api/plain_api.h
+int plain_api_get(int c) _Pre(c >= 1 && c <= 4);
+
+//--- plain_api.c
+#include "plain_api.h"
+int plain_api_get(int c) _Pre(c >= 1 && c <= 4) { return c; }
+
+//--- plain_app.c
+#include <plain_api.h>
+int main(void) { return plain_api_get(2); }
 
 //--- same.c
 #include <lib.h>

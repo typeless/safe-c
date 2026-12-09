@@ -1800,9 +1800,10 @@ void Preprocessor::HandleDigitDirective(Token &DigitTok) {
     // from header search, recorded at the start of its FileID.
     if ((LangOpts.SafeC || LangOpts.SafeCXX) && SrcMgr::isSystem(FileKind) &&
         !SourceMgr.isInPredefinedFile(DigitTok.getLocation()) &&
-        !SrcMgr::isSystem(
-            SourceMgr.getFileCharacteristic(SourceMgr.getLocForStartOfFile(
-                SourceMgr.getFileID(DigitTok.getLocation()))))) {
+        (!SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
+             SourceMgr.getLocForStartOfFile(
+                 SourceMgr.getFileID(DigitTok.getLocation())))) ||
+         !SourceMgr.isInSystemHeader(DigitTok.getLocation()))) {
       Diag(DigitTok, diag::err_safe_c_self_declared_system_header) << 1;
       FileKind = SrcMgr::C_User;
     }
