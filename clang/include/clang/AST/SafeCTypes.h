@@ -99,6 +99,11 @@ enum class Lib {
   UntilNextCall // returns a pointer into storage a later call may change
 };
 
+/// D is the C library's, not the program's: clang's implicit declaration of a
+/// C library builtin, a declaration in a system or legacy header, or one in a
+/// types file.
+bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D);
+
 /// A C library name without its builtin or fortified spelling
 /// ("__builtin___memcpy_chk" is memcpy).
 llvm::StringRef libName(llvm::StringRef N);

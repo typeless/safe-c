@@ -99,9 +99,13 @@ library's own header is not changed: include it, then redeclare. A function that
 types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. Such
 a header declares functions that are not compiled as Safe C, so a Safe C file cannot define one: its callers that see
 only the header would not meet what the definition assumes (a contract, a bound). A Safe C function is declared in a
-Safe C header, where every caller's link checks its type. What the compiler cannot see is a Safe C file that defines a
-function a system or legacy header declares without including that header; the header's claim that the function is not
-Safe C stays the author's promise.
+Safe C header, where every caller's link checks its type. A Safe C file that defines a function or variable such a header
+declares, without including that header, is checked when the program links: it does not link with a Safe C file that
+uses the name through a library declaration (the linker names
+`__safec_defined_in_safe_c_and_used_as_library.<name>`; ELF and Mach-O only). Not checked: a definition in a shared
+library the program loads, a definition compiled as plain C, and a call the compiler makes without a declaration (a
+struct copy through `memcpy`). (Until 2026-12-09 such a definition linked, and its callers skipped its `_Pre` or used
+the libc's facts about the name, such as `getchar`'s range.)
 
 ## Testing one
 

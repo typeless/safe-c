@@ -468,6 +468,19 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
   return FA == A->field_end() && FB == B->field_end();
 }
 
+bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D) {
+  if (D->isImplicit()) {
+    const auto *FD = dyn_cast<FunctionDecl>(D);
+    return FD && FD->getBuiltinID() &&
+           Ctx.BuiltinInfo.isPredefinedLibFunction(FD->getBuiltinID());
+  }
+  return Ctx.getSourceManager().isInSystemHeader(D->getLocation()) ||
+         llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *A) {
+                        return A->getAnnotation() == "safec_types";
+                      });
+}
+
 llvm::StringRef libName(llvm::StringRef N) {
   if (N.consume_front("__builtin_"))
     N.consume_front("___");

@@ -858,17 +858,6 @@ static bool isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
              S.getSourceManager().getExpansionLoc(Loc)) == H.str();
 }
 
-static bool isLibraryDeclaration(Sema &S, const FunctionDecl *R) {
-  if (R->isImplicit())
-    return R->getBuiltinID() &&
-           S.Context.BuiltinInfo.isPredefinedLibFunction(R->getBuiltinID());
-  return S.getSourceManager().isInSystemHeader(R->getLocation()) ||
-         llvm::any_of(R->specific_attrs<AnnotateAttr>(),
-                      [](const AnnotateAttr *A) {
-                        return A->getAnnotation() == "safec_types";
-                      });
-}
-
 bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   SourceManager &SM = S.getSourceManager();
   if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion() ||
@@ -3162,7 +3151,7 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
     const FunctionDecl *Library = nullptr;
     for (const FunctionDecl *R : FD->redecls())
-      if (R != FD && isLibraryDeclaration(S, R))
+      if (R != FD && safec::isLibraryDeclaration(S.Context, R))
         Library = R;
     if (Library || S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
       S.SafeCDiag(FD->getLocation(), "library-definition") << FD;
@@ -3185,9 +3174,9 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       if (R != FD &&
           (R->isImplicit() ||
            SM.isBeforeInTranslationUnit(R->getLocation(), FD->getLocation()))) {
-        if (WritesContract(FD) && isLibraryDeclaration(S, R))
+        if (WritesContract(FD) && safec::isLibraryDeclaration(S.Context, R))
           Writer = FD;
-        else if (isLibraryDeclaration(S, FD) && WritesContract(R))
+        else if (safec::isLibraryDeclaration(S.Context, FD) && WritesContract(R))
           Writer = R;
       }
     if (Writer)
@@ -3204,7 +3193,7 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
     const FunctionDecl *Library = nullptr;
     const FunctionDecl *Header = nullptr;
     for (const FunctionDecl *R : FD->redecls())
-      if (R != FD && isLibraryDeclaration(S, R) &&
+      if (R != FD && safec::isLibraryDeclaration(S.Context, R) &&
           (R->isImplicit() || S.getSourceManager().isBeforeInTranslationUnit(
                                   R->getLocation(), FD->getLocation()))) {
         Library = R;
