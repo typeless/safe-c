@@ -7368,8 +7368,9 @@ CodeGenModule::getLLVMLinkageForDeclarator(const DeclaratorDecl *D,
   // C++ doesn't have tentative definitions and thus cannot have common
   // linkage.
   if (!getLangOpts().CPlusPlus && isa<VarDecl>(D) &&
-      !CodeGenUtils::isVarDeclStrongDefinition(Context, cast<VarDecl>(D),
-                                               CodeGenOpts.NoCommon))
+      !CodeGenUtils::isVarDeclStrongDefinition(
+          Context, cast<VarDecl>(D),
+          CodeGenOpts.NoCommon || getLangOpts().SafeC))
     return llvm::GlobalVariable::CommonLinkage;
 
   // selectany symbols are externally visible, so use weak instead of

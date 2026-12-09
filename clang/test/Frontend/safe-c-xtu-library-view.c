@@ -12,6 +12,8 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/var_def.c -o %t/var_def.o
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/var_use.c -o %t/var_use.o
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/label_def.c -o %t/label_def.o
+// RUN: %clang -fsafe-c -fcommon -isystem %t/sys -c %t/common_def.c -o %t/common_def.o
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/common_use.c -o %t/common_use.o
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/label_use.c -o %t/label_use.o
 // RUN: %clang %t/use.o %t/use2.o -o %t/callers
 // RUN: not %clang %t/use.o %t/use2.o %t/def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
@@ -21,10 +23,12 @@
 // RUN: not %clang %t/plain_use.o %t/plain_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PLAIN
 // RUN: not %clang %t/var_use.o %t/var_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=VAR
 // RUN: not %clang %t/label_use.o %t/label_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=LABEL
+// RUN: not %clang %t/common_use.o %t/common_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=COMMON
 // PRE: __safec_defined_in_safe_c_and_used_as_library.nice
 // PLAIN: __safec_defined_in_safe_c_and_used_as_library.lib_get
 // VAR: __safec_defined_in_safe_c_and_used_as_library.lib_table
 // LABEL: __safec_defined_in_safe_c_and_used_as_library.labelled
+// COMMON: __safec_defined_in_safe_c_and_used_as_library.lib_common
 
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -isystem %t/sys -S -emit-llvm %t/use.c -o - | FileCheck %s --check-prefix=ELF-USE
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -isystem %t/sys -S -emit-llvm %t/def.c -o - | FileCheck %s --check-prefix=ELF-DEF
@@ -35,6 +39,7 @@
 int nice(int c);
 int lib_get(void);
 extern const int lib_table[1000];
+extern const int lib_common[1000];
 #define LABEL_OF(P, N) LABEL_STR(P) #N
 #define LABEL_STR(P) #P
 int labelled(int c) __asm__(LABEL_OF(__USER_LABEL_PREFIX__, labelled));
@@ -74,6 +79,13 @@ int labelled(int c) _Pre(c >= 1) { return c; }
 //--- label_use.c
 #include <lib.h>
 int main(void) { return labelled(0); }
+
+//--- common_def.c
+const int lib_common[1];
+
+//--- common_use.c
+#include <lib.h>
+int main(void) { return lib_common[999]; }
 
 //--- var_use.c
 #include <lib.h>
