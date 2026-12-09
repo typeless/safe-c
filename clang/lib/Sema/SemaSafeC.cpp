@@ -3200,22 +3200,15 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !FD->isThisDeclarationADefinition() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
-    const FunctionDecl *Library = nullptr;
     const FunctionDecl *Header = nullptr;
     for (const FunctionDecl *R : FD->redecls())
-      if (R != FD && safec::isLibraryDeclaration(S.Context, R) &&
-          (R->isImplicit() || S.getSourceManager().isBeforeInTranslationUnit(
-                                  R->getLocation(), FD->getLocation()))) {
-        Library = R;
-        if (!R->isImplicit() &&
-            S.getSourceManager().isInSystemHeader(R->getLocation()))
-          Header = R;
-      }
+      if (R != FD && !R->isImplicit() &&
+          S.getSourceManager().isInSystemHeader(R->getLocation()) &&
+          S.getSourceManager().isBeforeInTranslationUnit(R->getLocation(),
+                                                         FD->getLocation()))
+        Header = R;
     if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
-      if (Library || isSafeCResourceHeader(S, FD->getLocation()))
-        const_cast<FunctionDecl *>(FD)->addAttr(AnnotateAttr::CreateImplicit(
-            S.Context, "safec_types", nullptr, 0));
-      else if (!FD->isInvalidDecl())
+      if (!safec::isLibraryDeclaration(S.Context, FD) && !FD->isInvalidDecl())
         S.SafeCDiag(FD->getLocation(), "types-file-alone") << FD;
     } else if (Header && SafeCRedeclared &&
                FD->getType() != FD->getPreviousDecl()->getType())
@@ -3346,6 +3339,18 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (const auto *V = dyn_cast<ValueDecl>(D); V && !isa<LabelDecl>(D))
     if (const char *K = unknownType(V->getType()))
       S.SafeCDiag(D->getLocation(), "type-not-in-safe-c") << K;
+}
+
+void clang::markSafeCTypesDeclaration(Sema &S, FunctionDecl *FD) {
+  if (S.getSourceManager().isInSystemHeader(FD->getLocation()) ||
+      !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+    return;
+  if (isSafeCResourceHeader(S, FD->getLocation()) ||
+      llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+        return R != FD && safec::isLibraryDeclaration(S.Context, R);
+      }))
+    FD->addAttr(
+        AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
 }
 
 void clang::checkSafeCDeclarations(Sema &S) {

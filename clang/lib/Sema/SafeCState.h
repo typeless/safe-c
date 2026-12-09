@@ -78,6 +78,9 @@ void checkSafeCPointerKindsIn(Sema &S, Decl *GlobalVar);
 void checkSafeCTaggedAccess(Sema &S, Decl *Fn, Stmt *Body);
 /// Kinds of declarations and types without rules (end of translation unit).
 void checkSafeCDeclarations(Sema &S);
+/// Marks a types file's restatement of a library function as its contract,
+/// when it is declared, so that every call after it reads the mark.
+void markSafeCTypesDeclaration(Sema &S, FunctionDecl *FD);
 
 class SafeCState {
 public:

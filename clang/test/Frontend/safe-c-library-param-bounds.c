@@ -8,6 +8,9 @@
 // RUN: %clang -std=c17 -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/described.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/owned.c
+// RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/restated.c
+// RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/redeclared.c
+// RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/libc.c
 
 //--- sys/poke.h
 void poke(int *p);
@@ -25,6 +28,19 @@ void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
 #include <poke.h>
 void poke_described(int *__single p);
 void poke_n(int *__counted_by(n) p, int n);
+
+//--- types/poke_va_types.h
+#pragma clang safe_c types
+#include <poke.h>
+void poke_va(int n, ...);
+
+//--- sys/string.h
+char *strerror(int e);
+
+//--- types/string_types.h
+#pragma clang safe_c types
+#include <string.h>
+char *strerror(int e);
 
 //--- use.c
 #include <poke_types.h>
@@ -61,4 +77,27 @@ int main(void) {
   int *_Owned o = poke_new();
   poke_free(o);
   return 0;
+}
+
+//--- restated.c
+#include <poke_va_types.h>
+int main(int argc, char **argv) {
+  int a[4] = {0, 0, 0, 0};
+  poke_va(1, a); // expected-error {{nothing says how much memory 'poke_va' accesses}}
+  return a[0];
+}
+
+//--- redeclared.c
+#include <poke.h>
+void poke_va(int n, ...);
+int main(int argc, char **argv) {
+  int a[4] = {0, 0, 0, 0};
+  poke_va(1, a); // expected-error {{nothing says how much memory 'poke_va' accesses}}
+  return a[0];
+}
+
+//--- libc.c
+#include <string_types.h>
+int main(void) {
+  return strerror(1) != 0; // expected-error {{'strerror' may write its text into one buffer every thread shares}}
 }

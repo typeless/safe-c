@@ -7659,6 +7659,10 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
   if (!New)
     return nullptr;
 
+  if (auto *FD = dyn_cast<FunctionDecl>(New);
+      FD && getLangOpts().SafeC && !D.isFunctionDefinition())
+    markSafeCTypesDeclaration(*this, FD);
+
   warnOnCTypeHiddenInCPlusPlus(New);
 
   // If this has an identifier and is not a function template specialization,

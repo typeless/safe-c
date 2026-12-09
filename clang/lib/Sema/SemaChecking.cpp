@@ -5188,11 +5188,20 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
     if (const bool Libc =
             FD->isExternC() &&
             (isSafeCLibcDecl(S, FD) || isSafeCListedLibcName(S, FD));
-        Libc || safec::isLibraryDeclaration(S.Context, FD)) {
+        Libc || llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+          return safec::isLibraryDeclaration(S.Context, R);
+        })) {
       const bool KnownLibc =
           Libc || (FD->getBuiltinID() &&
                    S.Context.BuiltinInfo.isPredefinedLibFunction(
                        FD->getBuiltinID()));
+      const bool Described =
+          llvm::any_of(FD->redecls(), [](const FunctionDecl *R) {
+            return llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                                [](const AnnotateAttr *A) {
+                                  return A->getAnnotation() == "safec_types";
+                                });
+          });
       static const llvm::StringSet<> Checked = {
           "malloc", "calloc", "realloc", "reallocf", "free", "aligned_alloc",
           "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy",
@@ -5256,7 +5265,8 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
                      FD->getCanonicalDecl()->getLocation()))
                  .contains("/usr/include/mach/") &&
              FD->getNumParams() > 1;
-      if (!Bad && !(KnownLibc && Checked.contains(FD->getName())))
+      if (!Bad && !(KnownLibc && Checked.contains(FD->getName())) &&
+          (KnownLibc || !Described))
         for (unsigned I = 0, N = std::min(FD->getNumParams(),
                                           TheCall->getNumArgs());
              I != N; ++I) {

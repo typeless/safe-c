@@ -22,6 +22,6 @@ void f(char *__counted_by(n) buf, size_t n, char *__unsafe_indexable raw) {
 // literals may go to its read-only string parameters; a slice may not.
 int g(const char *__null_terminated s, const char *__counted_by(n) slice, size_t n) {
   return strncmp(s, "abc", 3) +
-         strncmp(slice, "abc", 3) + // expected-error {{drops its bounds}}
+         strncmp(slice, "abc", 3) + // expected-error {{drops its bounds}} expected-error {{'strncmp' is checked only with strings}}
          cmp_like(s, s, 3);     // expected-error 2 {{drops its bounds}}
 }
