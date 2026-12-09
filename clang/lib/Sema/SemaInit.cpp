@@ -20,6 +20,7 @@
 #include "clang/AST/IgnoreExpr.h"
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/TypeBase.h"
 #include "clang/AST/TypeLoc.h"
 #include "clang/Basic/SourceManager.h"
@@ -8342,7 +8343,7 @@ SafeCParmCallScoped(Sema &S, const ParmVarDecl *Parm,
        "mkdir",       "rmdir",   "unlink",   "chdir",     "system",
        "perror"},
       Name);
-  if (LibcReader || S.SourceMgr.isInSystemHeader(Parm->getLocation()))
+  if (LibcReader || safec::isWrittenByLibrary(S.Context, Callee))
     return true;
   // Inference: only from a body this file has already finished (a call
   // before the definition, or inside it, does not see one), and only when

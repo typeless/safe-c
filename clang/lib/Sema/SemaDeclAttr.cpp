@@ -4877,6 +4877,16 @@ static void handleTransparentUnionAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
 
 static void handleAnnotateAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   auto *Attr = S.CreateAnnotationAttr(AL);
+  if (const auto *A = dyn_cast_or_null<AnnotateAttr>(Attr);
+      A && S.getLangOpts().SafeC && A->getAnnotation() == "safec_types") {
+    S.Diag(AL.getLoc(),
+           S.getDiagnostics().getCustomDiagID(
+               DiagnosticsEngine::Error,
+               "'safec_types' is the compiler's own mark for a declaration "
+               "in a types file; write the declaration in a types file "
+               "('#pragma clang safe_c types') instead"));
+    return;
+  }
   if (Attr) {
     D->addAttr(Attr);
   }

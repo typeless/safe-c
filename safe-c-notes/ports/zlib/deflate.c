@@ -198,6 +198,17 @@ local void zfree_raw(z_streamp strm, voidpf _Nullable p) {
     if (p != Z_NULL && zfree != (free_func)0) zfree(strm->opaque, p);
 }
 
+#ifndef Z_SOLO
+local voidpf _Nullable default_zalloc(voidpf _Nullable opaque, uInt items,
+                                      uInt size) {
+    return zcalloc(opaque, items, size);
+}
+
+local void default_zfree(voidpf _Nullable opaque, voidpf address) {
+    zcfree(opaque, address);
+}
+#endif
+
 /* Safe C: the allocations give zalloc's result its size, once, as the type it
    is used as. The window and pending_buf are bytes, prev and head are Pos. */
 local Bytef FAR *_Nullable __bidi_indexable zalloc_bytes(z_streamp strm,
@@ -578,7 +589,7 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
 #ifdef Z_SOLO
         return Z_STREAM_ERROR;
 #else
-        strm->zalloc = zcalloc;
+        strm->zalloc = default_zalloc;
         strm->opaque = (voidpf)0;
 #endif
     }
@@ -586,7 +597,7 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
 #ifdef Z_SOLO
         return Z_STREAM_ERROR;
 #else
-        strm->zfree = zcfree;
+        strm->zfree = default_zfree;
 #endif
 
 #ifdef FASTEST

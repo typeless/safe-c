@@ -4204,7 +4204,7 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           // other than malloc and calloc return it unzeroed.
           if (Name == "aligned_alloc" || FD->hasAttr<AllocSizeAttr>()) {
             if ((Name == "aligned_alloc" ||
-                 SourceMgr.isInSystemHeader(FD->getLocation())) &&
+                 safec::isLibraryFunction(Context, FD)) &&
                 !isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "alloc-pointers") << FD << D;
               noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);

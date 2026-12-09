@@ -110,6 +110,17 @@ local voidpf __single _Nullable zalloc_raw(z_streamp strm, unsigned items,
     return zalloc(strm->opaque, items, size);
 }
 
+#ifndef Z_SOLO
+local voidpf _Nullable default_zalloc(voidpf _Nullable opaque, uInt items,
+                                      uInt size) {
+    return zcalloc(opaque, items, size);
+}
+
+local void default_zfree(voidpf _Nullable opaque, voidpf address) {
+    zcfree(opaque, address);
+}
+#endif
+
 local void zfree_bytes(z_streamp strm, unsigned char FAR *p) {
     free_func zfree = strm->zfree;
     if (zfree != (free_func)0) zfree(strm->opaque, p);
@@ -247,7 +258,7 @@ int ZEXPORT inflateInit2_(z_streamp strm, int windowBits,
 #ifdef Z_SOLO
         return Z_STREAM_ERROR;
 #else
-        strm->zalloc = zcalloc;
+        strm->zalloc = default_zalloc;
         strm->opaque = (voidpf)0;
 #endif
     }
@@ -255,7 +266,7 @@ int ZEXPORT inflateInit2_(z_streamp strm, int windowBits,
 #ifdef Z_SOLO
         return Z_STREAM_ERROR;
 #else
-        strm->zfree = zcfree;
+        strm->zfree = default_zfree;
 #endif
     state = zalloc_state(strm);
     if (state == Z_NULL) return Z_MEM_ERROR;

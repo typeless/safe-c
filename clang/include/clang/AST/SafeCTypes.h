@@ -99,10 +99,24 @@ enum class Lib {
   UntilNextCall // returns a pointer into storage a later call may change
 };
 
+/// D itself is written by the library: it is in a system or legacy header, or
+/// it is a types file's declaration the compiler marked. A mark a later
+/// declaration inherited from an earlier one does not count, and clang's
+/// implicit declaration of a builtin counts by where clang made it: a
+/// header's, or the program's own line.
+bool isWrittenByLibrary(const ASTContext &Ctx, const ValueDecl *D);
+
 /// D is the C library's, not the program's: clang's implicit declaration of a
-/// C library builtin, a declaration in a system or legacy header, or one in a
-/// types file.
+/// C library builtin, or a declaration written by the library
+/// (isWrittenByLibrary).
 bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D);
+
+/// FD is a library function: one of its declarations is the library's
+/// (isLibraryDeclaration), whichever of them a call names. A rule that only
+/// adds errors asks this; one that believes a library fact or grants an
+/// exemption asks isWrittenByLibrary of one declaration: the one the call
+/// names, or the first.
+bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD);
 
 /// A C library name without its builtin or fortified spelling
 /// ("__builtin___memcpy_chk" is memcpy).

@@ -468,17 +468,28 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
   return FA == A->field_end() && FB == B->field_end();
 }
 
+bool isWrittenByLibrary(const ASTContext &Ctx, const ValueDecl *D) {
+  return Ctx.getSourceManager().isInSystemHeader(D->getLocation()) ||
+         llvm::any_of(D->specific_attrs<AnnotateAttr>(),
+                      [](const AnnotateAttr *A) {
+                        return !A->isInherited() &&
+                               A->getAnnotation() == "safec_types";
+                      });
+}
+
 bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D) {
   if (D->isImplicit()) {
     const auto *FD = dyn_cast<FunctionDecl>(D);
     return FD && FD->getBuiltinID() &&
            Ctx.BuiltinInfo.isPredefinedLibFunction(FD->getBuiltinID());
   }
-  return Ctx.getSourceManager().isInSystemHeader(D->getLocation()) ||
-         llvm::any_of(D->specific_attrs<AnnotateAttr>(),
-                      [](const AnnotateAttr *A) {
-                        return A->getAnnotation() == "safec_types";
-                      });
+  return isWrittenByLibrary(Ctx, D);
+}
+
+bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD) {
+  return FD && llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+           return isLibraryDeclaration(Ctx, R);
+         });
 }
 
 llvm::StringRef libName(llvm::StringRef N) {
@@ -570,8 +581,7 @@ bool returnsOwner(const FunctionDecl *F) {
         return true;
   }
   // The table is for the C library only: a program's own 'malloc' is its own.
-  SourceManager &SM = F->getASTContext().getSourceManager();
-  if (!F->getBuiltinID() && !SM.isInSystemHeader(F->getLocation()))
+  if (!F->getBuiltinID() && !isLibraryFunction(F->getASTContext(), F))
     return false;
   Lib K = libraryContract(F->getName());
   return K == Lib::Owner || K == Lib::ZeroedOwner || K == Lib::Reallocs;

@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
 int main(int argc, char **argv) {
   int a[4] = {0, 0, 0, 0};
   poke_described(a + argc); // expected-error {{Safe C cannot prove 'a + argc' points to a whole element}} expected-note {{index the object from its start}}
-  poke_n(a, argc); // expected-error {{Safe C cannot prove the buffer passed to 'poke_n'}} expected-note {{compare the size or count}}
+  poke_n(a, argc); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'poke_n'}} expected-note {{compare the size or count}}
   poke_void(a);
   return a[0];
 }

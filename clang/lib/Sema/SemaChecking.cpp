@@ -5203,9 +5203,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
     if (const bool Libc =
             FD->isExternC() &&
             (isSafeCLibcDecl(S, FD) || isSafeCListedLibcName(S, FD));
-        Libc || llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
-          return safec::isLibraryDeclaration(S.Context, R);
-        })) {
+        Libc || safec::isLibraryFunction(S.Context, FD)) {
       if (isSafeCUndescribedLibrary(S, FD)) {
         S.SafeCDiag(TheCall->getExprLoc(), "library-undescribed-function")
             << FD;

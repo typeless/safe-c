@@ -26,6 +26,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
@@ -42,7 +43,6 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/CommandLine.h"
-#include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
@@ -1272,8 +1272,6 @@ struct Failure {
   const RecordDecl *ZeroRecord = nullptr;
 };
 
-static bool isLibcDecl(const SourceManager &SM, const FunctionDecl *FD);
-
 class Analyzer {
   Sema &S;
   ASTContext &Ctx;
@@ -1707,7 +1705,7 @@ private:
     // A C library function's facts are believed only from its own headers.
     if (C.Pre.empty() && C.Post.empty() && C.PreTerminated.empty() &&
         C.PostTerminated.empty() && C.PostTerminatedIfNonZero.empty() &&
-        !C.HasWrites && isLibcDecl(Ctx.getSourceManager(), FD->getFirstDecl()))
+        !C.HasWrites && safec::isWrittenByLibrary(Ctx, FD))
       libraryPost(Ctx, FD, C);
     return FnCache[FD] = std::move(C);
   }
@@ -1897,7 +1895,7 @@ private:
     const auto *CE = dyn_cast<CallExpr>(E);
     const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
     if (!FD || !FD->hasAttr<AllocSizeAttr>() ||
-        !isLibcDecl(Ctx.getSourceManager(), FD))
+        !safec::isWrittenByLibrary(Ctx, FD))
       return false;
     return llvm::none_of(FD->parameters(), [](const ParmVarDecl *P) {
       return P->getType()->isPointerType();
@@ -1998,7 +1996,7 @@ private:
   /// libc.
   LibcWrites libcWrites(const FunctionDecl *FD) const {
     if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
-        !isLibcDecl(Ctx.getSourceManager(), FD))
+        !safec::isWrittenByLibrary(Ctx, FD))
       return LibcWrites::Unknown;
     StringRef N = FD->getName();
     if (llvm::is_contained({"strlen",
@@ -3437,7 +3435,7 @@ private:
     const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
     const auto *AS = FD ? FD->getAttr<AllocSizeAttr>() : nullptr;
     if (!AS || !AS->getNumElemsParam().isValid() ||
-        !isLibcDecl(Ctx.getSourceManager(), FD))
+        !safec::isWrittenByLibrary(Ctx, FD))
       return {};
     CountE = CountE->IgnoreParenImpCasts();
     if (const auto *AE = dyn_cast<AssumptionExpr>(CountE))
@@ -5640,16 +5638,6 @@ void Analyzer::checkGlobal(const VarDecl *VD) {
   }
 }
 
-static bool isLibcDecl(const SourceManager &SM, const FunctionDecl *FD) {
-  if (!FD)
-    return false;
-  SourceLocation L = FD->getLocation();
-  if (SM.isInSystemHeader(L))
-    return true;
-  return llvm::sys::path::filename(SM.getFilename(SM.getSpellingLoc(L))) ==
-         "safec.h";
-}
-
 void Analyzer::report(const Obligation &O, const Failure &F) {
   const Expr *E = O.E;
   SourceLocation Loc = E->getExprLoc();
@@ -5727,7 +5715,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
             VD && VD->hasLocalStorage() && VD->getInit())
           Call = dyn_cast<CallExpr>(VD->getInit()->IgnoreParenImpCasts());
       if (Call && Call->getDirectCallee() &&
-          !isLibcDecl(Ctx.getSourceManager(), Call->getDirectCallee())) {
+          !safec::isLibraryFunction(Ctx, Call->getDirectCallee())) {
         Note("bounds-note-result") << Check << Call->getDirectCallee();
         return;
       }
@@ -5767,7 +5755,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
       const FunctionDecl *FD = CE->getDirectCallee();
       Loc = CE->getExprLoc();
       S.SafeCDiag(Loc, "bounds-call")
-          << (isLibcDecl(Ctx.getSourceManager(), FD) ? 1 : 0)
+          << (safec::isLibraryFunction(Ctx, FD) ? 1 : 0)
           << (FD ? FD->getName() : StringRef("this function"));
       Note("bounds-note-call");
       return;

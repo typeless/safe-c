@@ -958,7 +958,7 @@ bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
                                      SourceLocation Loc, ArrayRef<Expr *> Args) {
   if (!S.getLangOpts().SafeC || !F || !F->getIdentifier() || !F->isExternC() ||
       S.getSourceManager().isInSystemHeader(Loc) ||
-      !S.getSourceManager().isInSystemHeader(F->getLocation()))
+      !safec::isLibraryFunction(S.Context, F))
     return false;
   // The header already made naming it an error that says what to use instead;
   // the call's other checks skip it. The call itself is built as usual: a
@@ -1507,7 +1507,7 @@ public:
   void checkVaList(const CallExpr *Call, const FunctionDecl *F) {
     const auto *FA = F->getAttr<FormatAttr>();
     if (!FA || FA->getFirstArg() != 0 || !F->getIdentifier() ||
-        !S.getSourceManager().isInSystemHeader(F->getLocation()))
+        !safec::isLibraryFunction(S.Context, F))
       return;
     bool Takes = false;
     for (const ParmVarDecl *P : F->parameters())
@@ -1827,7 +1827,7 @@ public:
       return true;
     }
     if (!F || DirectCallees.contains(E) || !F->getIdentifier() ||
-        !S.getSourceManager().isInSystemHeader(F->getLocation()))
+        !safec::isLibraryFunction(S.Context, F))
       return true;
     // Harmless: no pointer is written through, and no bounds are needed.
     if (llvm::is_contained({"malloc", "calloc", "free", "realloc"},
@@ -2452,9 +2452,7 @@ public:
       }
       const VarDecl *Buf = named(T->getPointer());
       bool Local = Buf && Buf->hasLocalStorage() && Buf->getType()->isArrayType();
-      bool System = F && llvm::any_of(F->redecls(), [&](const FunctionDecl *R) {
-                      return safec::isLibraryDeclaration(S.Context, R);
-                    });
+      bool System = safec::isLibraryFunction(S.Context, F);
       bool LibraryCharResult =
           System && Call->getType()->isAnyPointerType() &&
           !Call->getType()->isVoidPointerType() &&
@@ -2502,7 +2500,7 @@ public:
           bool VisitCallExpr(CallExpr *C) {
             const FunctionDecl *D = C->getDirectCallee();
             Ours |= !D || (!D->getBuiltinID() &&
-                           !S->getSourceManager().isInSystemHeader(D->getLocation()));
+                           !safec::isWrittenByLibrary(S->Context, D));
             return true;
           }
         } Cs;
@@ -2667,7 +2665,7 @@ public:
     const FunctionDecl *F = C->getDirectCallee();
     if (!F || Tested.contains(C) || !F->isExternC() ||
         !C->getType()->isValueTerminatedType() ||
-        !S.getSourceManager().isInSystemHeader(F->getLocation()))
+        !safec::isLibraryFunction(S.Context, F))
       return;
     // Any library function given a buffer to write may return it.
     for (const ParmVarDecl *P : F->parameters())
@@ -2711,7 +2709,16 @@ public:
   void checkLibraryGlobal(const DeclRefExpr *E) {
     const auto *VD = dyn_cast<VarDecl>(E->getDecl());
     if (!VD || !VD->hasGlobalStorage() || VD->getTLSKind() || !VD->getIdentifier() ||
-        !S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
+        llvm::none_of(VD->redecls(),
+                      [&](const VarDecl *R) {
+                        return safec::isLibraryDeclaration(S.Context, R);
+                      }) ||
+        llvm::any_of(VD->redecls(),
+                     [&](const VarDecl *R) {
+                       return R->isThisDeclarationADefinition() !=
+                                  VarDecl::DeclarationOnly &&
+                              !safec::isLibraryDeclaration(S.Context, R);
+                     }) ||
         S.getSourceManager().isInSystemHeader(E->getExprLoc()))
       return;
     QualType T = S.Context.getBaseElementType(VD->getType());
@@ -2824,7 +2831,7 @@ public:
     if (const FunctionDecl *F = Call->getDirectCallee();
         F && F->isExternC() && F->getIdentifier() && Call->getNumArgs() > 1 &&
         (F->getName().starts_with("strto") || F->getName().starts_with("wcsto")) &&
-        S.getSourceManager().isInSystemHeader(F->getLocation()) &&
+        safec::isLibraryFunction(S.Context, F) &&
         F->getParamDecl(1)->getType()->isPointerType() &&
         F->getParamDecl(1)->getType()->getPointeeType()->isPointerType() &&
         !plain(Call->getArg(1))
