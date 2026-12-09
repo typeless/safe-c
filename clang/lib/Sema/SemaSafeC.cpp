@@ -2713,13 +2713,14 @@ public:
                       [&](const VarDecl *R) {
                         return safec::isLibraryDeclaration(S.Context, R);
                       }) ||
-        llvm::any_of(VD->redecls(),
-                     [&](const VarDecl *R) {
-                       return R->isThisDeclarationADefinition() !=
-                                  VarDecl::DeclarationOnly &&
-                              !safec::isLibraryDeclaration(S.Context, R);
-                     }) ||
         S.getSourceManager().isInSystemHeader(E->getExprLoc()))
+      return;
+    const VarDecl *Governing = VD;
+    while (Governing &&
+           Governing->isThisDeclarationADefinition() == VarDecl::DeclarationOnly &&
+           !safec::isWrittenByLibrary(S.Context, Governing))
+      Governing = Governing->getPreviousDecl();
+    if (Governing && !safec::isWrittenByLibrary(S.Context, Governing))
       return;
     QualType T = S.Context.getBaseElementType(VD->getType());
     if (T.isConstQualified() || T->isAtomicType() || T->isFunctionType())

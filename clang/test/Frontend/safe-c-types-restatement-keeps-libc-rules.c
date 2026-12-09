@@ -10,8 +10,11 @@
 // builtin, safec.h, a types file or a prototype declared the function before
 // it, whichever of those rules reads the call, except that libraryPost asks
 // the first declaration and believes a header's. A program cannot write the
-// annotation a types file's declaration gets. A global the program defines is
-// its own, in whichever order its header declares it.
+// annotation a types file's declaration gets. A use of a global the library
+// declares is decided by the nearest declaration at or before the one the use
+// names that is a definition or the library's: a program definition makes the
+// global the program's own, a library declaration keeps the rule, a
+// program 'extern' decides nothing, and when nothing decides the rule is kept.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify=both,header %t/p.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify=both,types %t/p.c
@@ -28,7 +31,8 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/own_alloc.c
 // RUN: %clang -fsafe-c --target=arm64-apple-macosx -fsyntax-only -Xclang -verify %t/own_mark.c
 // RUN: %clang -fsafe-c -isystem %t/sys -DHEADER_FIRST -fsyntax-only -Xclang -verify %t/own_global.c
-// RUN: %clang -fsafe-c -isystem %t/sys -DHEADER_LAST -fsyntax-only -Xclang -verify %t/own_global.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -fsyntax-only -Xclang -verify %t/var_defined.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -fsyntax-only -Xclang -verify %t/var_redeclared.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -fsyntax-only -Xclang -verify %t/var.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/var.c
 
@@ -139,9 +143,6 @@ struct mtx stats_lock;
 #include <vars.h>
 #endif
 int shared _Guarded_by(stats_lock);
-#ifdef HEADER_LAST
-#include <vars.h>
-#endif
 int get(void) _Requires(stats_lock) { return shared; }
 
 //--- own_implicit.c
@@ -233,3 +234,20 @@ int reads(struct S *p, const char *__null_terminated s) {
   }
   return 0;
 }
+
+//--- var_defined.c
+int optind;
+#include <vars.h>
+void set(void) { optind = 1; } // expected-error {{'optind' is a variable of the C library that any thread may change}}
+
+//--- var_redeclared.c
+#include <vars.h>
+int shared;
+extern int shared;
+void set_shared(void) { shared = 1; }
+void set_shared_in_block(void) {
+  extern int shared;
+  shared = 2;
+}
+extern int optind;
+void set_optind(void) { optind = 1; } // expected-error {{'optind' is a variable of the C library that any thread may change}}
