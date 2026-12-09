@@ -16475,6 +16475,8 @@ public:
   QualType BuildDynamicRangePointerType(QualType PointerTy, Expr *StartPtr,
                                         Expr *EndPtr, bool ScopeCheck = false);
 
+  QualType DropAutoNullTerminated(QualType T);
+
   /// Canonicalize a count expression the same way BuildCountAttributedType
   /// does, without constructing the type. Used for redecl comparison.
   ExprResult CanonicalizeBoundsCountExpr(Expr *CountExpr, bool CountInBytes,

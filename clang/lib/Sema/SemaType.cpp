@@ -11626,9 +11626,8 @@ QualType Sema::BuildCountAttributedType(QualType PointerTy, Expr *CountExpr,
       llvm::ArrayRef(Decls.begin(), Decls.end()));
 }
 
-namespace {
-
-QualType DropAutoNullTerminated(ASTContext &Ctx, QualType T) {
+QualType Sema::DropAutoNullTerminated(QualType T) {
+  ASTContext &Ctx = Context;
   if (!T->isImplicitlyNullTerminatedType(Ctx))
     return T;
 
@@ -11651,10 +11650,9 @@ QualType DropAutoNullTerminated(ASTContext &Ctx, QualType T) {
                                  AT->getAttr());
   };
 
-  return DropPtrAutoNullTerminatedAttr(T);
+  return Ctx.getQualifiedType(DropPtrAutoNullTerminatedAttr(T),
+                              T.getQualifiers());
 }
-
-} // namespace
 
 QualType Sema::BuildDynamicRangePointerType(QualType PointerTy, Expr *StartPtr,
                                             Expr *EndPtr, bool ScopeCheck) {
@@ -11692,7 +11690,7 @@ QualType Sema::BuildDynamicRangePointerType(QualType PointerTy, Expr *StartPtr,
       assert(Ty->getAs<ValueTerminatedType>()
                  ->getTerminatorValue(Context)
                  .isZero());
-      QualType NewTy = DropAutoNullTerminated(Context, Ty);
+      QualType NewTy = DropAutoNullTerminated(Ty);
       VD->setType(NewTy);
     }
   }

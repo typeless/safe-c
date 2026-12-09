@@ -3290,9 +3290,10 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
           if (Mine->isPointerType() && Theirs->isPointerType())
             return S.Context.hasSameType(Mine->getPointeeType(),
                                          Theirs->getPointeeType()) &&
-                   SameBounds(Mine, Theirs) &&
-                   Mine->isValueTerminatedType() ==
-                       Theirs->isValueTerminatedType();
+                   ((!Bounded(Theirs) && !Theirs->isValueTerminatedType()) ||
+                    (SameBounds(Mine, Theirs) &&
+                     Mine->isValueTerminatedType() ==
+                         Theirs->isValueTerminatedType()));
           return S.Context.hasSameType(Mine, Theirs);
         });
     if (!FD->isThisDeclarationADefinition() && FD->getBuiltinID() &&
