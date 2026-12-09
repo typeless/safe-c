@@ -1380,63 +1380,76 @@ static void emitSafeCOpaqueStructCheck(CodeGenModule &CGM,
   CGM.AddGlobalCtor(Ctor, /*Priority=*/0);
 }
 
+namespace {
+struct SafeCLibraryViewSymbol {
+  llvm::StringRef Name;
+  const ValueDecl *Decl;
+  bool Defines;
+};
+} // namespace
+
 /// Safe C: a file that uses a symbol through a library declaration proved
 /// its uses with the library's facts, which no Safe C definition was checked
-/// against. Each such use and each Safe C definition emit a symbol of one
-/// name that users share and a definition cannot share: ELF, a COMDAT member
-/// against a plain definition; Mach-O, a weak byte reached by ADRP against an
-/// absolute address out of ADRP's range.
-static void emitSafeCLibraryViewCheck(
-    CodeGenModule &CGM,
-    llvm::ArrayRef<std::pair<llvm::GlobalValue *, bool>> Symbols) {
+/// against. Each such use and each Safe C definition emit a symbol named for
+/// the linker name that users share and a definition cannot share: ELF, a
+/// COMDAT member against a plain definition; Mach-O, a weak byte against an
+/// absolute address that the users' PC-relative references cannot reach,
+/// written as assembly so no code model or LTO step changes them.
+static void
+emitSafeCLibraryViewCheck(CodeGenModule &CGM,
+                          llvm::ArrayRef<SafeCLibraryViewSymbol> Symbols) {
   const llvm::Triple &T = CGM.getTriple();
-  if (!T.isOSBinFormatELF() && !T.isOSBinFormatMachO())
+  const bool MachO = T.isOSBinFormatMachO() &&
+                     (T.isAArch64() || T.getArch() == llvm::Triple::x86_64);
+  if (!T.isOSBinFormatELF() && !MachO)
     return;
   llvm::Module &M = CGM.getModule();
-  llvm::SmallVector<llvm::GlobalVariable *, 8> Reached;
-  const char Prefix = M.getDataLayout().getGlobalPrefix();
-  for (const auto &[GV, Defines] : Symbols) {
-    llvm::SmallString<64> Linked;
-    llvm::Mangler().getNameWithPrefix(Linked, GV, false);
-    llvm::StringRef Name = Linked;
-    if (Prefix)
-      Name.consume_front(llvm::StringRef(&Prefix, 1));
-    std::string Label =
-        ("__safec_defined_in_safe_c_and_used_as_library." + Name).str();
-    if (M.getNamedValue(Label))
+  llvm::StringMap<SafeCLibraryViewSymbol> Seen;
+  std::string Asm, Reach;
+  for (const SafeCLibraryViewSymbol &S : Symbols) {
+    llvm::SmallString<96> Label(
+        "__safec_defined_in_safe_c_and_used_as_library.");
+    llvm::Mangler::getNameWithPrefix(Label, S.Name, M.getDataLayout());
+    auto [It, New] = Seen.try_emplace(Label, S);
+    if (!New) {
+      if (It->second.Defines != S.Defines) {
+        const ValueDecl *Def = S.Defines ? S.Decl : It->second.Decl;
+        CGM.Error(Def->getLocation(),
+                  ("'" + Def->getName() +
+                   "' is defined in this file and used through a library "
+                   "declaration")
+                      .str());
+      }
       continue;
-    if (T.isOSBinFormatMachO() && Defines) {
-      llvm::GlobalAlias::create(
-          CGM.Int8Ty, 0, llvm::GlobalValue::ExternalLinkage, Label,
-          llvm::ConstantExpr::getIntToPtr(
-              llvm::ConstantInt::get(CGM.Int64Ty, 0x7fff00000000),
-              CGM.Int8PtrTy),
-          &M)
-          ->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    }
+    if (MachO && S.Defines) {
+      std::string Sym = ("_" + Label).str();
+      Asm += ".globl " + Sym + "\n.equiv " + Sym + ", 0x7fff00000000\n";
       continue;
     }
     auto *G = new llvm::GlobalVariable(
         M, CGM.Int8Ty, /*isConstant=*/true,
-        T.isOSBinFormatMachO() ? llvm::GlobalValue::WeakAnyLinkage
-                               : llvm::GlobalValue::ExternalLinkage,
-        llvm::ConstantInt::get(CGM.Int8Ty, Defines), Label);
-    G->setVisibility(llvm::GlobalValue::HiddenVisibility);
-    if (T.isOSBinFormatMachO())
-      Reached.push_back(G);
-    else if (!Defines)
-      G->setComdat(M.getOrInsertComdat(Label));
+        !MachO           ? llvm::GlobalValue::ExternalLinkage
+                         : llvm::GlobalValue::LinkOnceODRLinkage,
+        llvm::ConstantInt::get(CGM.Int8Ty, S.Defines), Label);
+    if (!MachO) {
+      G->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      if (!S.Defines)
+        G->setComdat(M.getOrInsertComdat(Label));
+      continue;
+    }
+    G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    CGM.addUsedGlobal(G);
+    Reach += (T.isAArch64() ? "adrp x16, _" + Label + "@PAGE\n"
+                            : "leaq _" + Label + "(%rip), %rax\n")
+                 .str();
   }
-  if (Reached.empty())
-    return;
-  auto *Anchor = llvm::Function::Create(
-      llvm::FunctionType::get(CGM.VoidTy, {CGM.Int8PtrTy}, false),
-      llvm::GlobalValue::InternalLinkage, "__safec_library_view_anchor", M);
-  Anchor->setDoesNotThrow();
-  llvm::IRBuilder<> B(llvm::BasicBlock::Create(M.getContext(), "", Anchor));
-  for (llvm::GlobalVariable *G : Reached)
-    B.CreateStore(G, Anchor->getArg(0), /*isVolatile=*/true);
-  B.CreateRetVoid();
-  CGM.addUsedGlobal(Anchor);
+  if (!Reach.empty())
+    Asm += ".section __TEXT,__safec_lv,regular,pure_instructions+"
+           "no_dead_strip\n" +
+           Reach + ".text\n";
+  if (!Asm.empty())
+    M.appendModuleInlineAsm(Asm);
 }
 
 /// Safe C: C links by name, so two files can declare one symbol with
@@ -1457,7 +1470,7 @@ void CodeGenModule::emitSafeCTypeSignatures() {
         .str();
   };
   llvm::SmallVector<llvm::GlobalValue *, 8> Refs;
-  llvm::SmallVector<std::pair<llvm::GlobalValue *, bool>, 8> LibraryView;
+  llvm::SmallVector<SafeCLibraryViewSymbol, 8> LibraryView;
   auto *NodeTy = llvm::StructType::get(getLLVMContext(), {Int8PtrTy, Int8Ty});
   auto TagOfName = [](StringRef Name, StringRef Tag) {
     return ("__safec_tagof." + Name + "." + Tag).str();
@@ -1475,17 +1488,17 @@ void CodeGenModule::emitSafeCTypeSignatures() {
     if (const auto *Var = dyn_cast<VarDecl>(VD); Var && !Var->hasGlobalStorage())
       continue;
     llvm::GlobalValue *GV = GetGlobalValue(Name);
+    const bool Defines = GV && !GV->isDeclarationForLinker();
+    if (Defines ? !GV->hasLocalLinkage() &&
+                      !SM.isInSystemHeader(VD->getLocation())
+                : VD->isUsed() &&
+                      llvm::any_of(VD->redecls(), [&](const Decl *R) {
+                        return safec::isLibraryDeclaration(getContext(),
+                                                           cast<ValueDecl>(R));
+                      }))
+      LibraryView.push_back({Name, VD, Defines});
     if (!GV || Name.starts_with("__safec_type_differs"))
       continue;
-    if (GV->isDeclaration()
-            ? llvm::any_of(VD->redecls(),
-                           [&](const Decl *R) {
-                             return safec::isLibraryDeclaration(
-                                 getContext(), cast<ValueDecl>(R));
-                           })
-            : GV->hasExternalLinkage() &&
-                  !SM.isInSystemHeader(VD->getLocation()))
-      LibraryView.push_back({GV, !GV->isDeclaration()});
     const auto *Canon = cast<ValueDecl>(VD->getCanonicalDecl());
     if (SM.isInSystemHeader(Canon->getLocation()) ||
         SM.isInSystemHeader(VD->getLocation()))

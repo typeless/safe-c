@@ -12,23 +12,53 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/var_def.c -o %t/var_def.o
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/var_use.c -o %t/var_use.o
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/label_def.c -o %t/label_def.o
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/label_use.c -o %t/label_use.o
 // RUN: %clang -fsafe-c -fcommon -isystem %t/sys -c %t/common_def.c -o %t/common_def.o
 // RUN: %clang -fsafe-c -isystem %t/sys -c %t/common_use.c -o %t/common_use.o
-// RUN: %clang -fsafe-c -isystem %t/sys -c %t/label_use.c -o %t/label_use.o
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/inline_def.c -o %t/inline_def.o
+// RUN: %clang -fsafe-c -isystem %t/sys -O2 -fno-inline -c %t/inline_use.c -o %t/inline_use.o
+// RUN: %clang -fsafe-c -ffreestanding -isystem %t/sys -c %t/memcpy_def.c -o %t/memcpy_def.o
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/memcpy_use.c -o %t/memcpy_use.o
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/weak_def.c -o %t/weak_def.o
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/weak_use.c -o %t/weak_use.o
+// RUN: %clang -fsafe-c -mcmodel=large -isystem %t/sys -c %t/use.c -o %t/use_large.o
+// RUN: %clang -fsafe-c -mcmodel=large -isystem %t/sys -c %t/use2.c -o %t/use2_large.o
+// RUN: %clang -fsafe-c -flto=thin -isystem %t/sys -c %t/def.c -o %t/def_thin.o
+// RUN: %clang -fsafe-c -flto -isystem %t/sys -c %t/use.c -o %t/use.bc
+// RUN: %clang -fsafe-c -flto -isystem %t/sys -c %t/use2.c -o %t/use2.bc
+// RUN: %clang -fsafe-c -flto -isystem %t/sys -c %t/def.c -o %t/def.bc
+// RUN: llvm-link %t/use.bc %t/use2.bc -o %t/users.bc
+// RUN: llc -filetype=obj %t/users.bc -o %t/users_lto.o
+// RUN: llvm-link %t/use.bc %t/def.bc -o %t/use_def.bc
+// RUN: not llc -filetype=obj %t/use_def.bc -o %t/use_def_lto.o 2>&1 | FileCheck %s --check-prefix=PRE
 // RUN: %clang %t/use.o %t/use2.o -o %t/callers
+// RUN: %clang %t/use.o %t/use2.o %t/inline_def.o -o %t/callers
 // RUN: not %clang %t/use.o %t/use2.o %t/def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
 // RUN: not %clang %t/def.o %t/use.o %t/use2.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
 // RUN: rm -f %t/def.a && llvm-ar rcs %t/def.a %t/def.o
 // RUN: not %clang %t/use.o %t/use2.o %t/def.a -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
+// RUN: %clang -r %t/use.o %t/use2.o -o %t/users_r.o
+// RUN: not %clang %t/users_r.o %t/def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
+// RUN: %clang -r %t/def.o -o %t/def_r.o
+// RUN: not %clang %t/use.o %t/use2.o %t/def_r.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
+// RUN: not %clang %t/use_large.o %t/use2_large.o %t/def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
 // RUN: not %clang %t/plain_use.o %t/plain_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PLAIN
 // RUN: not %clang %t/var_use.o %t/var_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=VAR
 // RUN: not %clang %t/label_use.o %t/label_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=LABEL
 // RUN: not %clang %t/common_use.o %t/common_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=COMMON
-// PRE: __safec_defined_in_safe_c_and_used_as_library.nice
-// PLAIN: __safec_defined_in_safe_c_and_used_as_library.lib_get
-// VAR: __safec_defined_in_safe_c_and_used_as_library.lib_table
-// LABEL: __safec_defined_in_safe_c_and_used_as_library.labelled
-// COMMON: __safec_defined_in_safe_c_and_used_as_library.lib_common
+// RUN: not %clang %t/inline_use.o %t/inline_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=INLINE
+// RUN: not %clang %t/memcpy_use.o %t/memcpy_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=MEMCPY
+// RUN: not %clang %t/weak_use.o %t/weak_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=WEAK
+// RUN: not %clang -fsafe-c -isystem %t/sys -c %t/same.c -o %t/same.o 2>&1 | FileCheck %s --check-prefix=SAME
+// PRE: __safec_defined_in_safe_c_and_used_as_library.{{_?}}nice
+// PLAIN: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_get
+// VAR: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_table
+// LABEL: __safec_defined_in_safe_c_and_used_as_library.{{_?}}labelled
+// COMMON: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_common
+// INLINE: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_inline
+// MEMCPY: __safec_defined_in_safe_c_and_used_as_library.{{_?}}memcpy
+// WEAK: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_weak
+// SAME: error: 'lib_impl' is defined in this file and used through a library declaration
 
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -isystem %t/sys -S -emit-llvm %t/use.c -o - | FileCheck %s --check-prefix=ELF-USE
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -isystem %t/sys -S -emit-llvm %t/def.c -o - | FileCheck %s --check-prefix=ELF-DEF
@@ -43,6 +73,12 @@ extern const int lib_common[1000];
 #define LABEL_OF(P, N) LABEL_STR(P) #N
 #define LABEL_STR(P) #P
 int labelled(int c) __asm__(LABEL_OF(__USER_LABEL_PREFIX__, labelled));
+int lib_alias(int c) __asm__(LABEL_OF(__USER_LABEL_PREFIX__, lib_impl));
+inline int lib_inline(int c) { return c + 1; }
+int lib_weak(int c);
+
+//--- sys/weak.h
+#define LIB_WEAK __attribute__((weak))
 
 //--- def.c
 static const char table[4] = {1, 2, 3, 4};
@@ -86,6 +122,38 @@ const int lib_common[1];
 //--- common_use.c
 #include <lib.h>
 int main(void) { return lib_common[999]; }
+
+//--- inline_def.c
+int lib_inline(int c) _Pre(c >= 1) { return c; }
+
+//--- inline_use.c
+#include <lib.h>
+int main(int argc, char **argv) { return lib_inline(argc - 1); }
+
+//--- memcpy_def.c
+void *memcpy(void *d, const void *s, unsigned long n) _Pre(n <= 4) { return d; }
+
+//--- memcpy_use.c
+#include <string.h>
+int main(void) {
+  char a[300] = {0};
+  char b[300] = {0};
+  memcpy(a, b, 300);
+  return a[7];
+}
+
+//--- weak_def.c
+#include <weak.h>
+LIB_WEAK int lib_weak(int c) _Pre(c >= 1) { return c; }
+
+//--- weak_use.c
+#include <lib.h>
+int main(void) { return lib_weak(0); }
+
+//--- same.c
+#include <lib.h>
+int main(void) { return lib_alias(0); }
+int lib_impl(int c) _Pre(c >= 1) { return c; }
 
 //--- var_use.c
 #include <lib.h>
