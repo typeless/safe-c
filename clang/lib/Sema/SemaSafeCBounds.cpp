@@ -2610,9 +2610,7 @@ private:
              (!Ty->isSignedIntegerOrEnumerationType() ||
               (L && !mulOv(*L, T.S, M) && !addOv(M, T.C, M)));
     }
-    if (T.C <= 0 && !Vars[T.V].Ty.isNull() &&
-        typeMax(Vars[T.V].Ty) <= typeMax(Ty) &&
-        isUnsignedOrSame(Vars[T.V].Ty, Ty))
+    if (T.C <= 0 && !Vars[T.V].Ty.isNull() && maxWithin(Vars[T.V].Ty, Ty))
       return true;
     if (St->ub(T.V))
       return true;
@@ -2622,7 +2620,7 @@ private:
       VarId Y = State::snd(K);
       int64_t R;
       if (!addOv(C, T.C, R) && R <= 0 && !Vars[Y].Ty.isNull() &&
-          Ctx.getIntWidth(Vars[Y].Ty) <= Ctx.getIntWidth(Ty))
+          maxWithin(Vars[Y].Ty, Ty))
         return true;
     }
     return false;
@@ -2641,7 +2639,10 @@ private:
       return WT > WF;
     return WT >= WF && proveLE(Term::cst(0), T, 0);
   }
-  bool isUnsignedOrSame(QualType A, QualType B) const {
+  bool maxWithin(QualType A, QualType B) const {
+    if (!A->isSignedIntegerOrEnumerationType() &&
+        B->isSignedIntegerOrEnumerationType())
+      return Ctx.getIntWidth(A) < Ctx.getIntWidth(B);
     return Ctx.getIntWidth(A) <= Ctx.getIntWidth(B);
   }
   /// x + y, which a term cannot hold: a temp t with t - x in y's bounds and

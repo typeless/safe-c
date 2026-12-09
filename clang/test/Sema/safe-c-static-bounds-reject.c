@@ -67,6 +67,22 @@ int narrow_wrap(void) {
   return a[c]; // expected-error {{for 'a[c]'}} expected-note {{check it}}
 }
 
+long long_below_size(size_t n, long i) {
+  int a[4] = {0};
+  if (i >= 0 && (size_t)i < n) {
+    long j = i + 1;
+    if (j < 4)
+      return a[j]; // expected-error {{for 'a[j]'}} expected-note {{check it}}
+  }
+  return 0;
+}
+long long_from_size(size_t x) {
+  int a[4] = {0};
+  long j = (long)x;
+  if (j < 4)
+    return a[j]; // expected-error {{for 'a[j]'}} expected-note {{check it}}
+  return 0;
+}
 int long_wrap(long i) {
   int a[4] = {0};
   if (i <= 3) {
