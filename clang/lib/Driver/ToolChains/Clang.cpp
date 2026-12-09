@@ -1170,6 +1170,12 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
   // CPATH - included following the user specified includes (but prior to
   // builtin and standard includes).
   addDirectoryList(Args, CmdArgs, "-I", "CPATH");
+  if (Args.hasFlag(options::OPT_fsafe_c, options::OPT_fno_safe_c, false)) {
+    SmallString<128> SafeCLibcTypes(D.ResourceDir);
+    llvm::sys::path::append(SafeCLibcTypes, "include", "safe-c-libc");
+    CmdArgs.push_back("-I");
+    CmdArgs.push_back(Args.MakeArgString(SafeCLibcTypes));
+  }
   // C_INCLUDE_PATH - system includes enabled when compiling C.
   addDirectoryList(Args, CmdArgs, "-c-isystem", "C_INCLUDE_PATH");
   // CPLUS_INCLUDE_PATH - system includes enabled when compiling C++.
