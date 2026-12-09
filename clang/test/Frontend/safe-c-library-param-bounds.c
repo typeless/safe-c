@@ -11,10 +11,12 @@
 // RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/restated.c
 // RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/redeclared.c
 // RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/libc.c
+// RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/libc_redeclared.c
 
 //--- sys/poke.h
 void poke(int *p);
 void poke_described(int *p);
+void poke_void(void *p);
 void poke_n(int *p, int n);
 void poke_va(int n, ...);
 void poke_any();
@@ -27,6 +29,7 @@ void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
 #pragma clang safe_c types
 #include <poke.h>
 void poke_described(int *__single p);
+void poke_void(void *p);
 void poke_n(int *__counted_by(n) p, int n);
 
 //--- types/poke_va_types.h
@@ -66,6 +69,7 @@ int main(int argc, char **argv) {
   int a[4] = {0, 0, 0, 0};
   poke_described(a + argc); // expected-error {{Safe C cannot prove 'a + argc' points to a whole element}} expected-note {{index the object from its start}}
   poke_n(a, argc); // expected-error {{Safe C cannot prove the buffer passed to 'poke_n'}} expected-note {{compare the size or count}}
+  poke_void(a);
   return a[0];
 }
 
@@ -98,6 +102,13 @@ int main(int argc, char **argv) {
 
 //--- libc.c
 #include <string_types.h>
+int main(void) {
+  return strerror(1) != 0; // expected-error {{'strerror' may write its text into one buffer every thread shares}}
+}
+
+//--- libc_redeclared.c
+#include <string.h>
+char *strerror(int e);
 int main(void) {
   return strerror(1) != 0; // expected-error {{'strerror' may write its text into one buffer every thread shares}}
 }

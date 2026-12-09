@@ -5120,7 +5120,7 @@ static bool isSafeCLibcHeader(StringRef Path) {
 }
 
 /// Safe C: a libc function, declared in a libc header (isSafeCLibcHeader), and
-/// otherwise only in types files. glibc's declaration comes after safec.h's
+/// not defined by the program. glibc's declaration comes after safec.h's
 /// restatement, so the first declaration is not always the system header's
 /// (issue 5).
 static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
@@ -5134,10 +5134,7 @@ static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
           SM.getFilename(SM.getSpellingLoc(R->getLocation())));
       continue;
     }
-    if (!llvm::any_of(R->specific_attrs<AnnotateAttr>(),
-                      [](const AnnotateAttr *A) {
-                        return A->getAnnotation() == "safec_types";
-                      }))
+    if (R->isThisDeclarationADefinition())
       return false;
   }
   return InLibc;
