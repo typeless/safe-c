@@ -31,6 +31,8 @@
 // RUN: llc -filetype=obj %t/users.bc -o %t/users_lto.o
 // RUN: llvm-link %t/use.bc %t/def.bc -o %t/use_def.bc
 // RUN: not llc -filetype=obj %t/use_def.bc -o %t/use_def_lto.o 2>&1 | FileCheck %s --check-prefix=PRE
+// RUN: %clang -fsafe-c -isystem %t/sys -c %t/odd_use.c -o %t/odd_use.o
+// RUN: %clang -fsafe-c -isystem %t/sys -S %t/odd_use.c -o - | FileCheck %s --check-prefix=ODD
 // RUN: %clang %t/use.o %t/use2.o -o %t/callers
 // RUN: %clang %t/use.o %t/use2.o %t/inline_def.o -o %t/callers
 // RUN: not %clang %t/use.o %t/use2.o %t/def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PRE
@@ -58,6 +60,8 @@
 // INLINE: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_inline
 // MEMCPY: __safec_defined_in_safe_c_and_used_as_library.{{_?}}memcpy
 // WEAK: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_weak
+// ODD: __safec_defined_in_safe_c_and_used_as_library_hex.{{(5f)?}}6c6962206f64640a2e676c6f626c20696e6a6563746564
+// ODD-NOT: {{^}}.globl injected
 // SAME: error: 'lib_impl' is defined in this file and used through a library declaration
 
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -isystem %t/sys -S -emit-llvm %t/use.c -o - | FileCheck %s --check-prefix=ELF-USE
@@ -76,6 +80,7 @@ int labelled(int c) __asm__(LABEL_OF(__USER_LABEL_PREFIX__, labelled));
 int lib_alias(int c) __asm__(LABEL_OF(__USER_LABEL_PREFIX__, lib_impl));
 inline int lib_inline(int c) { return c + 1; }
 int lib_weak(int c);
+int lib_odd(int c) __asm__("lib odd\n.globl injected");
 
 //--- sys/weak.h
 #define LIB_WEAK __attribute__((weak))
@@ -149,6 +154,10 @@ LIB_WEAK int lib_weak(int c) _Pre(c >= 1) { return c; }
 //--- weak_use.c
 #include <lib.h>
 int main(void) { return lib_weak(0); }
+
+//--- odd_use.c
+#include <lib.h>
+int main(void) { return lib_odd(0); }
 
 //--- same.c
 #include <lib.h>

@@ -1400,16 +1400,25 @@ emitSafeCLibraryViewCheck(CodeGenModule &CGM,
                           llvm::ArrayRef<SafeCLibraryViewSymbol> Symbols) {
   const llvm::Triple &T = CGM.getTriple();
   const bool MachO = T.isOSBinFormatMachO() &&
-                     (T.isAArch64() || T.getArch() == llvm::Triple::x86_64);
+                     (T.getArch() == llvm::Triple::aarch64 ||
+                      T.getArch() == llvm::Triple::x86_64);
   if (!T.isOSBinFormatELF() && !MachO)
     return;
   llvm::Module &M = CGM.getModule();
   llvm::StringMap<SafeCLibraryViewSymbol> Seen;
   std::string Asm, Reach;
   for (const SafeCLibraryViewSymbol &S : Symbols) {
-    llvm::SmallString<96> Label(
-        "__safec_defined_in_safe_c_and_used_as_library.");
-    llvm::Mangler::getNameWithPrefix(Label, S.Name, M.getDataLayout());
+    llvm::SmallString<64> Linked;
+    llvm::Mangler::getNameWithPrefix(Linked, S.Name, M.getDataLayout());
+    const std::string Label =
+        llvm::all_of(Linked,
+                     [](char C) {
+                       return llvm::isAlnum(C) || C == '_' || C == '.' ||
+                              C == '$';
+                     })
+            ? ("__safec_defined_in_safe_c_and_used_as_library." + Linked).str()
+            : "__safec_defined_in_safe_c_and_used_as_library_hex." +
+                  llvm::toHex(Linked, /*LowerCase=*/true);
     auto [It, New] = Seen.try_emplace(Label, S);
     if (!New) {
       if (It->second.Defines != S.Defines) {
@@ -1423,7 +1432,7 @@ emitSafeCLibraryViewCheck(CodeGenModule &CGM,
       continue;
     }
     if (MachO && S.Defines) {
-      std::string Sym = ("_" + Label).str();
+      std::string Sym = "_" + Label;
       Asm += ".globl " + Sym + "\n.equiv " + Sym + ", 0x7fff00000000\n";
       continue;
     }
@@ -1440,9 +1449,8 @@ emitSafeCLibraryViewCheck(CodeGenModule &CGM,
     }
     G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
     CGM.addUsedGlobal(G);
-    Reach += (T.isAArch64() ? "adrp x16, _" + Label + "@PAGE\n"
-                            : "leaq _" + Label + "(%rip), %rax\n")
-                 .str();
+    Reach += T.isAArch64() ? "adrp x16, _" + Label + "@PAGE\n"
+                           : "leaq _" + Label + "(%rip), %rax\n";
   }
   if (!Reach.empty())
     Asm += ".section __TEXT,__safec_lv,regular,pure_instructions+"
