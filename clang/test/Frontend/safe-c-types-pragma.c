@@ -40,7 +40,7 @@ int main(void) {
 struct clock { int sec; char *_Owned _Nullable zone; }; // expected-error {{this restatement of 'clock' here is believed as the library's contract, and nothing checks it}}
 int main(void) {
   struct clock c = {0};
-  clock_now(&c);
+  clock_now(&c); // expected-error {{nothing says how much memory 'clock_now' accesses}}
   free(_Take(c.zone)); // expected-error {{}}
   return 0;
 }

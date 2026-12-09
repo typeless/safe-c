@@ -5448,6 +5448,21 @@ bool Sema::MergeCompatibleFunctionDecls(FunctionDecl *New, FunctionDecl *Old,
       Old->getType().getCanonicalType() == New->getType().getCanonicalType() &&
       !Context.mergeTypes(Old->getType(), New->getType()).isNull())
     return false;
+  if (const auto *NewProto = New->getType()->getAs<FunctionProtoType>();
+      getLangOpts().SafeC && NewProto && NewProto->hasExtParameterInfos() &&
+      getSourceManager().isInSystemHeader(Old->getLocation()) &&
+      PP.isSafeCTypesFile(New->getLocation())) {
+    SmallVector<FunctionProtoType::ExtParameterInfo, 4> Escaping;
+    for (FunctionProtoType::ExtParameterInfo I :
+         NewProto->getExtParameterInfos())
+      Escaping.push_back(I.withIsNoEscape(false));
+    FunctionProtoType::ExtProtoInfo EPI = NewProto->getExtProtoInfo();
+    EPI.ExtParameterInfos = Escaping.data();
+    QualType NewEscaping = Context.getFunctionType(
+        NewProto->getReturnType(), NewProto->getParamTypes(), EPI);
+    if (Context.mergeTypes(Old->getType(), NewEscaping) == NewEscaping)
+      return false;
+  }
 
   // Merge the function types so the we get the composite types for the return
   // and argument types. Per C11 6.2.7/4, only update the type if the old decl

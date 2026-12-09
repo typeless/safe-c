@@ -24,6 +24,7 @@
 #define CJSON_TESTS_COMMON_H
 
 #include "../cJSON.c"
+#include "unity_types.h"
 
 void reset(cJSON *item);
 void reset(cJSON *item) {

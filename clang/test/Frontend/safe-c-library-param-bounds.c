@@ -1,0 +1,50 @@
+// A pointer passed to a library parameter that the library declares without
+// bounds reaches memory the caller cannot describe: the library may read or
+// write any amount through it. A types file describes each library function a
+// Safe C file calls, so such a call is an error in every bounds mode and with
+// ownership on or off. Described, the call is proved at compile time.
+// RUN: rm -rf %t && split-file %s %t
+// RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
+// RUN: %clang -std=c17 -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/described.c
+
+//--- sys/poke.h
+void poke(int *p);
+void poke_described(int *p);
+void poke_n(int *p, int n);
+void poke_va(int n, ...);
+void poke_any();
+static inline void poke_inline(int *p) { *p = 1; }
+struct holder { int *p; };
+
+//--- types/poke_types.h
+#pragma clang safe_c types
+#include <poke.h>
+void poke_described(int *__single p);
+void poke_n(int *__counted_by(n) p, int n);
+
+//--- use.c
+#include <poke_types.h>
+int main(int argc, char **argv) {
+  int a[4] = {0, 0, 0, 0};
+  poke(a); // expected-error {{nothing says how much memory 'poke' accesses or keeps through what this call passes it, so the call cannot be checked; describe 'poke''s parameters in a types file}}
+  poke(a + argc); // expected-error {{nothing says how much memory 'poke' accesses}}
+  poke(0);
+  poke_va(1, a); // expected-error {{nothing says how much memory 'poke_va' accesses}}
+  poke_any(a); // expected-error {{nothing says how much memory 'poke_any' accesses}}
+  poke_inline(a + argc); // expected-error {{nothing says how much memory 'poke_inline' accesses}}
+  struct holder h = {a};
+  poke_va(1, h); // expected-error {{nothing says how much memory 'poke_va' accesses}}
+  poke_described(a);
+  poke_n(a, 4);
+  return a[0];
+}
+
+//--- described.c
+#include <poke_types.h>
+int main(int argc, char **argv) {
+  int a[4] = {0, 0, 0, 0};
+  poke_described(a + argc); // expected-error {{Safe C cannot prove 'a + argc' points to a whole element}} expected-note {{index the object from its start}}
+  poke_n(a, argc); // expected-error {{Safe C cannot prove the buffer passed to 'poke_n'}} expected-note {{compare the size or count}}
+  return a[0];
+}

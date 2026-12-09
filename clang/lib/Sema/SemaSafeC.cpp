@@ -264,6 +264,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
      "write one wrapper for it that checks its sizes, with the call itself in "
      "'__unsafe'"},
+    {"library-undescribed", false,
+     "nothing says how much memory %0 accesses or keeps through what this "
+     "call passes it, so the call cannot be checked; describe %0's "
+     "parameters in a types file (a header that starts with '#pragma clang "
+     "safe_c types' and includes %0's header)"},
     {"library-unchecked-ncmp", false,
      "%0 is checked only with strings ('__null_terminated'), and this "
      "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
@@ -2438,7 +2443,9 @@ public:
       }
       const VarDecl *Buf = named(T->getPointer());
       bool Local = Buf && Buf->hasLocalStorage() && Buf->getType()->isArrayType();
-      bool System = F && S.getSourceManager().isInSystemHeader(F->getLocation());
+      bool System = F && llvm::any_of(F->redecls(), [&](const FunctionDecl *R) {
+                      return safec::isLibraryDeclaration(S.Context, R);
+                    });
       if (Call->getType()->isAnyPointerType() &&
           !Call->getType()->isVoidPointerType() &&
           Call->getType()->getPointeeType()->isAnyCharacterType() && System &&
