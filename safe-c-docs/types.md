@@ -81,8 +81,10 @@ declared again with different annotations.
 
 When a library header includes another of the library's headers that has a types file, include that types file first,
 before `#include_next` (see [libavcodec/avcodec.h](../safe-c-types/libavcodec/avcodec.h)). A header the library's
-header reaches itself is either found in its own directory, skipping the types file, or counts as a system header,
-whose declarations give no contract. Either way its calls are rejected, not let through.
+header reaches itself with `#include "..."` is found in its own directory, skipping the types file, so its calls are
+rejected, not let through. One it reaches with `#include <...>` finds the types file, which gives its contracts whatever
+header includes it: a types file found outside the system directories is not a system header from
+`#pragma clang safe_c types` on, as after `#pragma clang safe_c header`, though a system header includes it.
 
 Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
 else is an error, and a plain redeclaration there gives no contract, so `grep "safe_c types"` lists every one, as

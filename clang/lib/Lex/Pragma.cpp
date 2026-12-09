@@ -2083,22 +2083,25 @@ struct PragmaSafeCHandler : public PragmaHandler {
     // The main file included by itself is still the main file (memory round
     // 10): compare the file, not the FileID.
     SourceManager &SM = PP.getSourceManager();
-    OptionalFileEntryRef Here = SM.getFileEntryRefForID(SM.getFileID(Tok.getLocation()));
+    const FileID HereID = SM.getFileID(SM.getExpansionLoc(Tok.getLocation()));
+    OptionalFileEntryRef Here = SM.getFileEntryRefForID(HereID);
     bool Main = PP.isInPrimaryFile() ||
                 (Here && Here == SM.getFileEntryRefForID(SM.getMainFileID()));
     // "types": the header's declarations of library functions and structs are
     // contracts Safe C believes (types.md); its own code is still checked.
-    if (Mode->isStr("types")) {
-      if (Main)
-        PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_types_in_main_file);
-      else
-        PP.markSafeCTypesFile(PP.getSourceManager().getFileID(Tok.getLocation()));
-      return;
-    }
-    if (Mode->isStr("header")) {
+    if (Mode->isStr("types") || Mode->isStr("header")) {
+      const bool Types = Mode->isStr("types");
       if (Main) {
-        PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_header_in_main_file);
+        PP.Diag(Tok.getLocation(),
+                Types ? diag::err_pp_safe_c_types_in_main_file
+                      : diag::err_pp_safe_c_header_in_main_file);
         return;
+      }
+      if (Types) {
+        PP.markSafeCTypesFile(HereID);
+        if (Here && SrcMgr::isSystem(
+                        PP.getHeaderSearchInfo().getFileDirFlavor(*Here)))
+          return;
       }
       PresumedLoc PLoc = SM.getPresumedLoc(Tok.getLocation());
       if (PLoc.isInvalid())

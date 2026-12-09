@@ -13,6 +13,8 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/bounds.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/alone.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/before.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/via_system.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/operator.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/block_extern.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/system_block_extern.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t -fsyntax-only -Xclang -verify %t/program.c
@@ -32,6 +34,39 @@ int post(int n);
 
 //--- sys/late.h
 int late(int n);
+
+//--- sys/outer.h
+#include <inner.h>
+int outer(int n);
+
+//--- sys/inner.h
+#ifndef SYS_INNER_H
+#define SYS_INNER_H
+int inner(int n);
+#endif
+
+//--- inner.h
+#pragma once
+#pragma clang safe_c types
+#include_next <inner.h>
+int inner(int n) _Pre(n >= 1); // expected-note {{the precondition is written here}}
+int absent(int n);
+
+//--- via_system.c
+#include <outer.h>
+int use(void) { return inner(0); } // expected-error {{Safe C cannot prove '0 >= 1' for this call to 'inner'}} \
+    // expected-note {{check it before the call}}
+int use_absent(void) { return absent(1); } // expected-error {{call to undeclared function 'absent'}}
+
+//--- operator_types.h
+#include <lib.h>
+_Pragma("clang safe_c types")
+int post(int n) _Pre(n >= 1); // expected-note {{the precondition is written here}}
+
+//--- operator.c
+#include "operator_types.h"
+int use(void) { return post(0); } // expected-error {{Safe C cannot prove '0 >= 1' for this call to 'post'}} \
+    // expected-note {{check it before the call}}
 
 //--- block_types.h
 #pragma clang safe_c types

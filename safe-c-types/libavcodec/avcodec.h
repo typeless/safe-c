@@ -2,9 +2,8 @@
    avcodec_free_context(&c), which leaves c null. Codecs are FFmpeg's own
    static tables. */
 /* Each types file avcodec.h reaches is included first, from here: FFmpeg's
-   header would reach "packet.h" in its own directory (skipping the types
-   file), and a file a system header includes is a system header too, whose
-   declarations give no contract. */
+   header would reach "packet.h" in its own directory, skipping the types
+   file. */
 #include <libavcodec/packet.h>
 #include <libavutil/frame.h>
 #include_next <libavcodec/avcodec.h>
