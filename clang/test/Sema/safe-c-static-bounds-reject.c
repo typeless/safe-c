@@ -67,6 +67,30 @@ int narrow_wrap(void) {
   return a[c]; // expected-error {{for 'a[c]'}} expected-note {{check it}}
 }
 
+int long_wrap(long i) {
+  int a[4] = {0};
+  if (i <= 3) {
+    long j = i - 1;
+    if (j >= 0)
+      return a[j]; // expected-error {{for 'a[j]'}} expected-note {{check it}}
+  }
+  return 0;
+}
+struct long_len { long len; } _Invariant(len <= 3); // expected-note {{the invariant is written here}}
+long long_field_wrap(struct long_len *p) {
+  p->len--; // expected-error {{after this write}} expected-note {{check the new value first}}
+  return p->len;
+}
+int signed_wrap(int i) {
+  int a[4] = {0};
+  if (i >= 2) {
+    int j = i + 1;
+    if (j < 4)
+      return a[j]; // expected-error {{for 'a[j]'}} expected-note {{check it}}
+  }
+  return 0;
+}
+
 struct buf {
   size_t len;
   char *__counted_by(len) data;
@@ -564,9 +588,14 @@ int fill_past_end(char *__counted_by(num) str, int num) _Pre(num >= 2) {
 size_t fill_without_room(char *__counted_by(num) str, int num) {
   size_t i = 0;
   while ((int)i < num - 1)
-    str[i++] = 'a'; // expected-error {{Safe C cannot prove 'i++ < num' for 'str[i++]'}} \
-                    // expected-note {{check it before the access, for example: if (i++ >= num) return -1;}}
+    str[i++] = 'a';
   str[i] = 0; // expected-error {{Safe C cannot prove 'i < num' for 'str[i]'}} \
               // expected-note {{check it before the access, for example: if (i >= num) return -1;}}
   return i;
+}
+
+int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
+  if (i < 0 || argc - i != 2)
+    return 0;
+  return argv[i] + argv[i + 1]; // expected-error {{for 'argv[i + 1]'}} expected-note {{check it}}
 }

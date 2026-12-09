@@ -49,7 +49,7 @@ One flag; no other flags are needed:
 ## What `-fsafe-cxx` turns on
 
 - The Safe C++ allowlist and borrow rules, and Clang's lifetime analysis as errors.
-- Traps on integer divide by zero, signed overflow, bad shifts, null, VLA bounds, bad `enum` and `bool` values;
+- Traps on integer divide by zero and `INT_MIN / -1`, bad shifts, null, VLA bounds, bad `enum` and `bool` values;
   signed overflow wraps (`-fwrapv`).
 - Locals start zeroed, and stack-clash protection.
 - Bounds checks come from libc++'s hardening.

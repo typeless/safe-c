@@ -185,10 +185,10 @@ struct sv tail(struct sv s, size_t from) {
   struct sv r = {s.p + from, s.len - from};
   return r;
 }
-int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
+int one_before_end(int argc, const int *__counted_by(argc) argv, int i) {
   if (i < 0 || argc - i != 2)
     return 0;
-  return argv[i] + argv[i + 1];
+  return argv[i];
 }
 
 // A multiple of a value is at least the value (G5).

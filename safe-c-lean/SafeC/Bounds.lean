@@ -1,7 +1,7 @@
 -- Static bounds (static-bounds.md, R12), static mode only: no access is checked at run time, so one out of
 -- bounds is UB. The checker is the ideal one: an access is accepted when its facts, any predicate on the
 -- state, entail the index is in bounds; that Safe C's prover accepts no more is not proved here. Integers
--- are mathematical, as Safe C's facts are only because signed overflow traps (static-bounds.md:58).
+-- are mathematical; Safe C wraps signed overflow, so its facts are exact only where they prove no wrap.
 namespace SafeC.Bounds
 
 def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else f y

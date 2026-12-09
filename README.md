@@ -288,8 +288,8 @@ The order, the four levels a file goes through and the tooling: [adoption](safe-
 
 Safe C and Safe C++ are primarily compile-time checks, which cost nothing at run time. Safe C inserts no bounds
 checks: an access the compiler cannot prove in bounds is a compile error that shows the check to write. The run-time
-cost is libc++'s hardening in C++, and in both, traps on a few kinds of undefined behavior (null, signed overflow,
-division by zero, shift range, VLA size).
+cost is libc++'s hardening in C++, and in both, traps on a few kinds of undefined behavior (null, division by zero and
+`INT_MIN / -1`, shift range, VLA size). Signed overflow wraps.
 
 **Run time.**
 

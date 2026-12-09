@@ -55,9 +55,11 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   `i <= INT_MAX - 1`); there is no longer path search.
 - Pointers: an indexable pointer local tracks (object, offset, count) when
   assigned from a known object plus a provable offset; unknown means unproven.
-- Signed arithmetic: Safe C already traps signed overflow, so `i + 1` is exact
-  in facts. Unsigned: only facts on the exact variable, no derived arithmetic
-  that could wrap.
+- Arithmetic: signed overflow wraps (`-fwrapv`) and nothing traps it, so a
+  sum or difference, signed or unsigned, is exact in facts only where the
+  facts show it does not wrap; otherwise it holds only its type's range. A
+  `__counted_by(n)` parameter's count is at least 0 at entry: every Safe C
+  caller proves it, and a plain C caller is trusted, as for `_Pre`.
 
 ## Obligation kinds
 
@@ -389,10 +391,10 @@ the local it initialized) suggests a `_Post`.
 ## Phase 2
 
 - The same rule for Safe C++: container sizes, with libc++ hardening off.
-- The same rule for the other inserted traps: signed overflow, division by
-  zero, shift range.
-- Null, signed overflow, division by zero, shift range, vla-bound sanitizer
-  traps are hidden checks too. A proven subscript still gets the null
+- The same rule for the other inserted traps: division by zero (and
+  `INT_MIN / -1`), shift range.
+- Null, division by zero, shift range, vla-bound sanitizer traps are hidden
+  checks too. Signed overflow wraps (`-fwrapv`); nothing traps it. A proven subscript still gets the null
   sanitizer's check at -O0 (`icmp ne ptr %arrayidx, null`, then
   `safec.panic`).
 
