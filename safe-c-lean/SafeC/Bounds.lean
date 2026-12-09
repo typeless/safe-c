@@ -2,6 +2,7 @@
 -- bounds is UB. The checker is the ideal one: an access is accepted when its facts, any predicate on the
 -- state, entail the index is in bounds; that Safe C's prover accepts no more is not proved here. Program
 -- `+` and `-` wrap at one width (static-bounds.md:58, -fwrapv); a run has no overflow trap.
+-- `_Pre` and `_Post` are predicates over a function's entry state and result (iteration 2).
 namespace SafeC.Bounds
 
 def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else f y
@@ -39,6 +40,18 @@ inductive Stmt where
   | ite (a b : Expr) (s t : Stmt)
   /-- `while (a < b) s` -/
   | loop (a b : Expr) (s : Stmt)
+  /-- `x = f(args)`, a direct call. -/
+  | call (x f : Nat) (args : List Expr)
+
+/-- A function with a contract over its entry state `e`: `_Pre` is `pre e`, and `_Post` is `post e r` for the
+result `r`, the value of `ret` at the end of `body`. -/
+structure Fn where
+  body : Stmt
+  ret : Nat
+  pre : St → Prop
+  post : St → Int → Prop
+
+def St.entry (st : St) (args : List Expr) : St := ⟨fun k => (args.getD k (.lit 0)).eval st, st.len⟩
 
 /-- No `trap`: under R12 there is no check to stop at. -/
 inductive Out where
@@ -56,17 +69,19 @@ def Out.then (o : Out) (f : St → Out) : Out :=
   | .ub => .ub
   | .outOfFuel => .outOfFuel
 
-def exec : Nat → St → Stmt → Out
+def exec (Γ : Nat → Fn) : Nat → St → Stmt → Out
   | 0, _, _ => .outOfFuel
   | n + 1, st, s =>
     match s with
     | .skip => .ok st
     | .assign x e => .ok (st.set x (e.eval st))
     | .access k i => if 0 ≤ i.eval st ∧ i.eval st < st.len k then .ok st else .ub
-    | .seq s t => (exec n st s).then fun st' => exec n st' t
-    | .ite a b s t => if a.eval st < b.eval st then exec n st s else exec n st t
+    | .seq s t => (exec Γ n st s).then fun st' => exec Γ n st' t
+    | .ite a b s t => if a.eval st < b.eval st then exec Γ n st s else exec Γ n st t
     | .loop a b s =>
-      if a.eval st < b.eval st then (exec n st s).then fun st' => exec n st' (.loop a b s) else .ok st
+      if a.eval st < b.eval st then (exec Γ n st s).then fun st' => exec Γ n st' (.loop a b s) else .ok st
+    | .call x f args =>
+      (exec Γ n (st.entry args) (Γ f).body).then fun st' => .ok (st.set x (st'.v (Γ f).ret))
 
 /-- One switch per rule of S this model has that keeps a program from being accepted. -/
 structure Rules where
@@ -78,29 +93,43 @@ structure Rules where
   loopStable : Bool
   /-- static-bounds.md:58: a sum is exact in facts only where the facts show it does not wrap. -/
   noWrap : Bool
+  /-- static-bounds.md:148: each direct call proves the callee's `_Pre`. -/
+  callProvesPre : Bool
+  /-- static-bounds.md:154: each `return` proves the `_Post`. It gates `Checked`, not a constructor (as
+  Core.lean `pOk`): the obligation is the end of a body's derivation, which no constructor of `Ok` carries. -/
+  bodyProvesPost : Bool
 
-def Rules.full : Rules := ⟨true, true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true, true, true⟩
 
 abbrev Assn := St → Prop
 
 /-- The checker: `Ok R P s Q` when `s`, started in a state with facts `P`, is accepted and ends with `Q`.
 A branch adds its condition on the edge taken (static-bounds.md:31-33). -/
-inductive Ok (R : Rules) : Assn → Stmt → Assn → Prop
-  | skip : Ok R P .skip P
-  | assign : Ok R (fun st => Q (st.set x (e.eval st))) (.assign x e) Q
-  | assignKeeps : R.assignKills = false → Ok R P (.assign x e) P
+inductive Ok (R : Rules) (Γ : Nat → Fn) : Assn → Stmt → Assn → Prop
+  | skip : Ok R Γ P .skip P
+  | assign : Ok R Γ (fun st => Q (st.set x (e.eval st))) (.assign x e) Q
+  | assignKeeps : R.assignKills = false → Ok R Γ P (.assign x e) P
   | assignExact : R.noWrap = false →
-      Ok R (fun st => Q (st.set x (a.eval st + b.eval st))) (.assign x (.add a b)) Q
-  | access : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k) → Ok R P (.access k i) P
-  | accessUnproved : R.accessProved = false → Ok R P (.access k i) P
-  | seq : Ok R P s Q → Ok R Q t S → Ok R P (.seq s t) S
-  | ite : Ok R (fun st => P st ∧ a.eval st < b.eval st) s Q →
-      Ok R (fun st => P st ∧ ¬ a.eval st < b.eval st) t Q → Ok R P (.ite a b s t) Q
-  | loop : Ok R (fun st => P st ∧ a.eval st < b.eval st) s P →
-      Ok R P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
-  | loopUnstable : R.loopStable = false → Ok R (fun st => P st ∧ a.eval st < b.eval st) s Q →
-      Ok R P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
-  | conseq : (∀ st, P' st → P st) → Ok R P s Q → (∀ st, Q st → Q' st) → Ok R P' s Q'
+      Ok R Γ (fun st => Q (st.set x (a.eval st + b.eval st))) (.assign x (.add a b)) Q
+  | access : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k) → Ok R Γ P (.access k i) P
+  | accessUnproved : R.accessProved = false → Ok R Γ P (.access k i) P
+  | seq : Ok R Γ P s Q → Ok R Γ Q t S → Ok R Γ P (.seq s t) S
+  | ite : Ok R Γ (fun st => P st ∧ a.eval st < b.eval st) s Q →
+      Ok R Γ (fun st => P st ∧ ¬ a.eval st < b.eval st) t Q → Ok R Γ P (.ite a b s t) Q
+  | loop : Ok R Γ (fun st => P st ∧ a.eval st < b.eval st) s P →
+      Ok R Γ P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
+  | loopUnstable : R.loopStable = false → Ok R Γ (fun st => P st ∧ a.eval st < b.eval st) s Q →
+      Ok R Γ P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
+  | call : (∀ st, P st → (Γ f).pre (st.entry args)) →
+      (∀ st r, P st → (Γ f).post (st.entry args) r → Q (st.set x r)) → Ok R Γ P (.call x f args) Q
+  | callUnproved : R.callProvesPre = false →
+      (∀ st r, P st → (Γ f).post (st.entry args) r → Q (st.set x r)) → Ok R Γ P (.call x f args) Q
+  | conseq : (∀ st, P' st → P st) → Ok R Γ P s Q → (∀ st, Q st → Q' st) → Ok R Γ P' s Q'
+
+/-- Every function is accepted: its body, started in an entry state `e` with `_Pre`, ends with `_Post`. -/
+def Checked (R : Rules) (Γ : Nat → Fn) : Prop :=
+  ∀ f e, (Γ f).pre e →
+    Ok R Γ (fun st => st = e) (Γ f).body (fun st => R.bodyProvesPost = false ∨ (Γ f).post e (st.v (Γ f).ret))
 
 /-! ## Soundness -/
 
@@ -122,49 +151,55 @@ theorem Safe.then {Q S : Assn} {o : Out} {f : St → Out} (ho : Safe Q o)
   | ub => exact ho.elim
   | outOfFuel => trivial
 
-theorem sound {P Q : Assn} {s : Stmt} (h : Ok Rules.full P s Q) :
-    ∀ (fuel : Nat) (st : St), P st → Safe Q (exec fuel st s) := by
-  induction h with
-  | skip => intro fuel st hP; cases fuel <;> simp [exec, Safe, hP]
-  | assign => intro fuel st hP; cases fuel <;> simp [exec, Safe, hP]
-  | assignKeeps h => exact absurd h (by decide)
-  | assignExact h => exact absurd h (by decide)
-  | access hb =>
-    intro fuel st hP; cases fuel with
-    | zero => trivial
-    | succ n => simp only [exec, hb st hP, and_self, ↓reduceIte]; exact hP
-  | accessUnproved h => exact absurd h (by decide)
-  | seq _ _ ih1 ih2 =>
-    intro fuel st hP; cases fuel with
-    | zero => trivial
-    | succ n => exact Safe.then (ih1 n st hP) fun st' h' => ih2 n st' h'
-  | ite _ _ ih1 ih2 =>
-    intro fuel st hP; cases fuel with
-    | zero => trivial
-    | succ n =>
-      simp only [exec]; split
-      · exact ih1 n st ⟨hP, by assumption⟩
-      · exact ih2 n st ⟨hP, by assumption⟩
-  | @loop P a b s _ ih =>
-    intro fuel; induction fuel with
-    | zero => intro _ _; trivial
-    | succ n ihn =>
+theorem sound {Γ : Nat → Fn} (hΓ : Checked Rules.full Γ) :
+    ∀ (fuel : Nat) {P Q : Assn} {s : Stmt}, Ok Rules.full Γ P s Q →
+      ∀ (st : St), P st → Safe Q (exec Γ fuel st s) := by
+  intro fuel
+  induction fuel with
+  | zero => intro _ _ _ _ _ _; trivial
+  | succ n ihn =>
+    intro P Q s h
+    induction h with
+    | skip => intro st hP; simp [exec, Safe, hP]
+    | assign => intro st hP; simp [exec, Safe, hP]
+    | assignKeeps h => exact absurd h (by decide)
+    | assignExact h => exact absurd h (by decide)
+    | access hb => intro st hP; simp only [exec, hb st hP, and_self, ↓reduceIte]; exact hP
+    | accessUnproved h => exact absurd h (by decide)
+    | seq h1 h2 _ _ =>
+      intro st hP; exact Safe.then (ihn h1 st hP) fun st' h' => ihn h2 st' h'
+    | ite h1 h2 _ _ =>
       intro st hP; simp only [exec]; split
-      · exact Safe.then (ih n st ⟨hP, by assumption⟩) fun st' h' => ihn st' h'
+      · exact ihn h1 st ⟨hP, by assumption⟩
+      · exact ihn h2 st ⟨hP, by assumption⟩
+    | loop hb _ =>
+      intro st hP; simp only [exec]; split
+      · exact Safe.then (ihn hb st ⟨hP, by assumption⟩) fun st' h' => ihn (.loop hb) st' h'
       · exact ⟨hP, by assumption⟩
-  | loopUnstable h => exact absurd h (by decide)
-  | conseq hP _ hQ ih => intro fuel st h; exact Safe.mono hQ (ih fuel st (hP st h))
+    | loopUnstable h => exact absurd h (by decide)
+    | call hpre hpost =>
+      intro st hP
+      exact Safe.then (ihn (hΓ _ _ (hpre st hP)) _ rfl) fun _ h' =>
+        hpost st _ hP (Or.resolve_left h' (by decide))
+    | callUnproved h => exact absurd h (by decide)
+    | conseq hP _ hQ ih => intro st h; exact Safe.mono hQ (ih st (hP st h))
 
-/-- R2 and R12 for bounds: an accepted program, started in a state its facts hold in, never reaches UB. -/
-theorem bounds_sound {P Q : Assn} {s : Stmt} (h : Ok Rules.full P s Q) (fuel : Nat) (st : St)
-    (hP : P st) : (exec fuel st s).isUB = false := by
-  have := sound h fuel st hP
-  revert this; cases exec fuel st s <;> simp [Safe, Out.isUB]
+/-- R2 for bounds and contracts: an accepted program, started in a state its facts hold in, never reaches UB.
+R3 and R4 hold by the form of `Ok.call` and `Checked`, not by this theorem. -/
+theorem bounds_sound {Γ : Nat → Fn} (hΓ : Checked Rules.full Γ) {P Q : Assn} {s : Stmt}
+    (h : Ok Rules.full Γ P s Q) (fuel : Nat) (st : St) (hP : P st) : (exec Γ fuel st s).isUB = false := by
+  have := sound hΓ fuel h st hP
+  revert this; cases exec Γ fuel st s <;> simp [Safe, Out.isUB]
 
 /-- A program that reaches UB from a state its facts hold in has no derivation under the full rules. -/
-theorem rejected {P Q : Assn} {s : Stmt} {fuel : Nat} {st : St} (hP : P st)
-    (hub : (exec fuel st s).isUB = true) : ¬ Ok Rules.full P s Q := fun h => by
-  rw [bounds_sound h fuel st hP] at hub; exact absurd hub (by decide)
+theorem rejected {Γ : Nat → Fn} (hΓ : Checked Rules.full Γ) {P Q : Assn} {s : Stmt} {fuel : Nat} {st : St}
+    (hP : P st) (hub : (exec Γ fuel st s).isUB = true) : ¬ Ok Rules.full Γ P s Q := fun h => by
+  rw [bounds_sound hΓ h fuel st hP] at hub; exact absurd hub (by decide)
+
+def noFns : Nat → Fn := fun _ => ⟨.skip, 0, fun _ => True, fun _ _ => True⟩
+
+theorem noFns_checked : Checked Rules.full noFns := fun _ _ _ =>
+  .conseq (fun _ h => h) .skip fun _ _ => Or.inr trivial
 
 /-! ## Coherence: the rules accept a program that accesses an array -/
 
@@ -179,7 +214,7 @@ def scan : Stmt :=
 
 def scanPre : Assn := fun st => st.v 1 = st.len 0 ∧ (st.len 0 : Int) < M
 
-theorem scan_ok : Ok Rules.full scanPre scan (fun _ => True) := by
+theorem scan_ok : Ok Rules.full noFns scanPre scan (fun _ => True) := by
   let I : Assn := fun st => 0 ≤ st.v 0 ∧ st.v 1 = st.len 0 ∧ (st.len 0 : Int) < M
   refine .seq (Q := I) (.conseq (fun st (h : scanPre st) => ?_) .assign fun _ h => h) ?_
   · simpa [I, Expr.eval, scanPre] using h
@@ -196,7 +231,7 @@ def scanStart : St := ⟨upd (fun _ => 0) 1 3, fun _ => 3⟩
 
 theorem scanStart_pre : scanPre scanStart := by simp [scanPre, scanStart, upd, M]
 
-theorem scan_runs : (match exec 20 scanStart scan with | .ok _ => true | _ => false) = true := by decide
+theorem scan_runs : (match exec noFns 20 scanStart scan with | .ok _ => true | _ => false) = true := by decide
 
 /-! ## Each rule is needed: relaxed, it accepts a program that reaches UB -/
 
@@ -205,35 +240,35 @@ def unproved : Stmt := .access 0 (.lit 5)
 def lenOne : St := ⟨fun _ => 0, fun _ => 1⟩
 
 theorem need_accessProved :
-    Ok { Rules.full with accessProved := false } (fun _ => True) unproved (fun _ => True) ∧
-    (exec 5 lenOne unproved).isUB = true ∧ ¬ Ok Rules.full (fun _ => True) unproved (fun _ => True) :=
-  ⟨.accessUnproved rfl, by decide, rejected (fuel := 5) (st := lenOne) trivial (by decide)⟩
+    Ok { Rules.full with accessProved := false } noFns (fun _ => True) unproved (fun _ => True) ∧
+    (exec noFns 5 lenOne unproved).isUB = true ∧ ¬ Ok Rules.full noFns (fun _ => True) unproved (fun _ => True) :=
+  ⟨.accessUnproved rfl, by decide, rejected noFns_checked (fuel := 5) (st := lenOne) trivial (by decide)⟩
 
 /-- `int a[1]; i = 0; i = 5; a[i];`, with `i = 0` kept across `i = 5`. -/
 def stale : Stmt := .seq (.assign 0 (.lit 5)) (.access 0 (.var 0))
 def zeroAndOne : Assn := fun st => st.v 0 = 0 ∧ st.len 0 = 1
 
 theorem need_assignKills :
-    Ok { Rules.full with assignKills := false } zeroAndOne stale zeroAndOne ∧
-    (exec 5 lenOne stale).isUB = true ∧ ¬ Ok Rules.full zeroAndOne stale zeroAndOne :=
+    Ok { Rules.full with assignKills := false } noFns zeroAndOne stale zeroAndOne ∧
+    (exec noFns 5 lenOne stale).isUB = true ∧ ¬ Ok Rules.full noFns zeroAndOne stale zeroAndOne :=
   ⟨.seq (.assignKeeps rfl) (.access fun st h => by
       simp only [zeroAndOne] at h; simp only [Expr.eval, h.1, h.2]; decide),
-   by decide, rejected (fuel := 5) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
+   by decide, rejected noFns_checked (fuel := 5) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
 
 /-- `int a[1]; i = 0; while (i < 3) { a[i]; i++; }`, with `i = 0` assumed at the head on every pass. -/
 def unstable : Stmt :=
   .loop (.var 0) (.lit 3) (.seq (.access 0 (.var 0)) (.assign 0 (.add (.var 0) (.lit 1))))
 
 theorem need_loopStable :
-    Ok { Rules.full with loopStable := false } zeroAndOne unstable
+    Ok { Rules.full with loopStable := false } noFns zeroAndOne unstable
       (fun st => zeroAndOne st ∧ ¬ (Expr.var 0).eval st < (Expr.lit 3).eval st) ∧
-    (exec 10 lenOne unstable).isUB = true ∧
-    ¬ Ok Rules.full zeroAndOne unstable
+    (exec noFns 10 lenOne unstable).isUB = true ∧
+    ¬ Ok Rules.full noFns zeroAndOne unstable
       (fun st => zeroAndOne st ∧ ¬ (Expr.var 0).eval st < (Expr.lit 3).eval st) :=
   ⟨.loopUnstable rfl (.seq (.access fun st h => by
       simp only [zeroAndOne] at h; simp only [Expr.eval, h.1.1, h.1.2]; decide)
       (.conseq (fun _ _ => trivial) (Ok.assign (Q := fun _ => True)) fun _ _ => trivial)),
-   by decide, rejected (fuel := 10) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
+   by decide, rejected noFns_checked (fuel := 10) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
 
 /-- `int a[4]; if (1 < i) { j = i + 1; if (j < 4) a[j]; }`, with `i + 1` taken as exact: at `i = M - 1`
 it wraps to `-M`. -/
@@ -244,9 +279,9 @@ def lenFour : Assn := fun st => st.len 0 = 4
 def atMax : St := ⟨upd (fun _ => 0) 0 (M - 1), fun _ => 4⟩
 
 theorem need_noWrap :
-    Ok { Rules.full with noWrap := false } lenFour signedWrap (fun _ => True) ∧
-    (exec 6 atMax signedWrap).isUB = true ∧ ¬ Ok Rules.full lenFour signedWrap (fun _ => True) := by
-  refine ⟨?_, by decide, rejected (fuel := 6) (st := atMax) rfl (by decide)⟩
+    Ok { Rules.full with noWrap := false } noFns lenFour signedWrap (fun _ => True) ∧
+    (exec noFns 6 atMax signedWrap).isUB = true ∧ ¬ Ok Rules.full noFns lenFour signedWrap (fun _ => True) := by
+  refine ⟨?_, by decide, rejected noFns_checked (fuel := 6) (st := atMax) rfl (by decide)⟩
   refine .ite ?_ (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
   refine .seq (Q := fun st => st.len 0 = 4 ∧ 3 ≤ st.v 1)
     (.conseq (fun st h => ?_) (.assignExact rfl) fun _ h => h) ?_
@@ -255,6 +290,80 @@ theorem need_noWrap :
   · refine .ite (.conseq (fun _ h => h) (.access fun st h => ?_) fun _ _ => trivial)
       (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
     obtain ⟨⟨h1, h2⟩, h3⟩ := h; simp only [Expr.eval] at h3 ⊢; omega
+
+/-! ## Contracts: a call proves `_Pre` and gets `_Post` -/
+
+@[simp] theorem St.entry_v (st : St) (args : List Expr) (k : Nat) :
+    (st.entry args).v k = (args.getD k (.lit 0)).eval st := rfl
+@[simp] theorem St.entry_len (st : St) (args : List Expr) : (st.entry args).len = st.len := rfl
+
+/-- `int last(int n) _Pre(1 <= n) _Post(0 <= return && return < n) { int r = n - 1; return r; }` -/
+def last : Fn :=
+  ⟨.assign 1 (.sub (.var 0) (.lit 1)), 1, fun e => 1 ≤ e.v 0 ∧ e.v 0 < M,
+   fun e r => 0 ≤ r ∧ r < e.v 0⟩
+
+theorem last_checked : Checked Rules.full (fun _ => last) := fun _ e hpre =>
+  .conseq (fun st (h : st = e) => by
+      subst h; simp only [last, Expr.eval, St.set_v, ↓reduceIte] at hpre ⊢
+      simp only [wrap, M] at *; right; omega)
+    .assign fun _ h => h
+
+/-- `int a[n]; if (0 < n) { x = last(n); a[x]; }` -/
+def lastCall : Stmt :=
+  .ite (.lit 0) (.var 0) (.seq (.call 1 0 [.var 0]) (.access 0 (.var 1))) .skip
+def lastPre : Assn := fun st => st.v 0 = st.len 0 ∧ (st.len 0 : Int) < M
+
+theorem lastCall_ok : Ok Rules.full (fun _ => last) lastPre lastCall (fun _ => True) := by
+  refine .ite (.seq (Q := fun st => 0 ≤ st.v 1 ∧ st.v 1 < st.len 0) (.call ?_ ?_) ?_)
+    (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
+  · intro st ⟨⟨h1, h2⟩, h3⟩; simp only [Expr.eval] at h3; simp [last, Expr.eval]; omega
+  · intro st r ⟨⟨h1, h2⟩, _⟩ hpost
+    simp [last, Expr.eval] at hpost; simp; omega
+  · exact .conseq (fun _ h => h) (.access fun st h => by simp only [Expr.eval]; omega) fun _ _ => trivial
+
+def lastStart : St := ⟨upd (fun _ => 0) 0 3, fun _ => 3⟩
+
+theorem lastStart_pre : lastPre lastStart := by simp [lastPre, lastStart, upd, M]
+
+theorem lastCall_runs :
+    (match exec (fun _ => last) 10 lastStart lastCall with | .ok st => st.v 1 == 2 | _ => false) = true := by
+  decide
+
+/-- `void at(int p) _Pre(0 <= p && p < 1) { a[p]; }` called as `at(5)`, with `int a[1]`. -/
+def atFn : Fn := ⟨.access 0 (.var 0), 0, fun e => 0 ≤ e.v 0 ∧ e.v 0 < e.len 0, fun _ _ => True⟩
+def callAt : Stmt := .call 1 0 [.lit 5]
+
+theorem atFn_checked (R : Rules) : Checked R (fun _ => atFn) := fun _ e hpre =>
+  .conseq (fun st (h : st = e) => h) (.access fun st h => by subst h; exact hpre) fun _ _ => Or.inr trivial
+
+theorem need_callProvesPre :
+    (Checked { Rules.full with callProvesPre := false } (fun _ => atFn) ∧
+      Ok { Rules.full with callProvesPre := false } (fun _ => atFn) (fun _ => True) callAt (fun _ => True)) ∧
+    (exec (fun _ => atFn) 5 lenOne callAt).isUB = true ∧
+    ¬ Ok Rules.full (fun _ => atFn) (fun _ => True) callAt (fun _ => True) :=
+  ⟨⟨atFn_checked _, .callUnproved rfl fun _ _ _ _ => trivial⟩, by decide,
+   rejected (atFn_checked _) (fuel := 5) (st := lenOne) trivial (by decide)⟩
+
+/-- `int five(void) _Post(0 <= return && return < 1) { int r = 5; return r; }`, then `x = five(); a[x];`
+with `int a[1]`. -/
+def five : Fn := ⟨.assign 0 (.lit 5), 0, fun _ => True, fun _ r => 0 ≤ r ∧ r < 1⟩
+def callFive : Stmt := .seq (.call 1 0 []) (.access 0 (.var 1))
+def lenOneA : Assn := fun st => st.len 0 = 1
+
+theorem need_bodyProvesPost :
+    (Checked { Rules.full with bodyProvesPost := false } (fun _ => five) ∧
+      Ok { Rules.full with bodyProvesPost := false } (fun _ => five) lenOneA callFive (fun _ => True)) ∧
+    (exec (fun _ => five) 5 lenOne callFive).isUB = true ∧
+    ¬ Checked Rules.full (fun _ => five) := by
+  refine ⟨⟨fun _ _ _ => .conseq (fun _ _ => trivial) (Ok.assign (Q := fun _ => True))
+      fun _ _ => Or.inl rfl, ?_⟩, by decide, fun h => ?_⟩
+  · refine .seq (Q := fun st => 0 ≤ st.v 1 ∧ st.v 1 < st.len 0)
+      (.call (fun _ _ => trivial) fun st r h hpost => ?_)
+      (.conseq (fun _ h => h) (.access fun st h => by simp only [Expr.eval]; omega) fun _ _ => trivial)
+    simp only [five] at hpost; simp only [lenOneA] at h; simp [h]; omega
+  · have := sound h 2 (h 0 lenOne trivial) lenOne rfl
+    simp [exec, Safe, five, Expr.eval] at this
+    exact absurd this (by decide)
 
 #print axioms bounds_sound
 
