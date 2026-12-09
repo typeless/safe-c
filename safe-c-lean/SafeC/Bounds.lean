@@ -1,7 +1,7 @@
 -- Static bounds (static-bounds.md, R12), static mode only: no access is checked at run time, so one out of
 -- bounds is UB. The checker is the ideal one: an access is accepted when its facts, any predicate on the
--- state, entail the index is in bounds; that Safe C's prover accepts no more is not proved here. Integers
--- are mathematical; Safe C wraps signed overflow, so its facts are exact only where they prove no wrap.
+-- state, entail the index is in bounds; that Safe C's prover accepts no more is not proved here. Program
+-- `+` and `-` wrap at one width (static-bounds.md:58, -fwrapv); a run has no overflow trap.
 namespace SafeC.Bounds
 
 def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else f y
@@ -13,6 +13,10 @@ structure St where
 
 def St.set (st : St) (x : Nat) (z : Int) : St := { st with v := upd st.v x z }
 
+def M : Int := 2 ^ 31
+
+def wrap (z : Int) : Int := (z + M) % (2 * M) - M
+
 inductive Expr where
   | var (x : Nat)
   | lit (z : Int)
@@ -22,8 +26,8 @@ inductive Expr where
 def Expr.eval (st : St) : Expr → Int
   | .var x => st.v x
   | .lit z => z
-  | .add a b => a.eval st + b.eval st
-  | .sub a b => a.eval st - b.eval st
+  | .add a b => wrap (a.eval st + b.eval st)
+  | .sub a b => wrap (a.eval st - b.eval st)
 
 inductive Stmt where
   | skip
@@ -66,14 +70,16 @@ def exec : Nat → St → Stmt → Out
 
 /-- One switch per rule of S this model has that keeps a program from being accepted. -/
 structure Rules where
-  /-- static-bounds.md:4-5, :70: an access the facts do not prove in bounds is an error. -/
+  /-- static-bounds.md:4-5, :72: an access the facts do not prove in bounds is an error. -/
   accessProved : Bool
   /-- static-bounds.md:41: an assignment drops the facts on its variable. -/
   assignKills : Bool
   /-- static-bounds.md:45: the facts at a loop's head are those stable across the back edge. -/
   loopStable : Bool
+  /-- static-bounds.md:58: a sum is exact in facts only where the facts show it does not wrap. -/
+  noWrap : Bool
 
-def Rules.full : Rules := ⟨true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true⟩
 
 abbrev Assn := St → Prop
 
@@ -83,6 +89,8 @@ inductive Ok (R : Rules) : Assn → Stmt → Assn → Prop
   | skip : Ok R P .skip P
   | assign : Ok R (fun st => Q (st.set x (e.eval st))) (.assign x e) Q
   | assignKeeps : R.assignKills = false → Ok R P (.assign x e) P
+  | assignExact : R.noWrap = false →
+      Ok R (fun st => Q (st.set x (a.eval st + b.eval st))) (.assign x (.add a b)) Q
   | access : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k) → Ok R P (.access k i) P
   | accessUnproved : R.accessProved = false → Ok R P (.access k i) P
   | seq : Ok R P s Q → Ok R Q t S → Ok R P (.seq s t) S
@@ -120,6 +128,7 @@ theorem sound {P Q : Assn} {s : Stmt} (h : Ok Rules.full P s Q) :
   | skip => intro fuel st hP; cases fuel <;> simp [exec, Safe, hP]
   | assign => intro fuel st hP; cases fuel <;> simp [exec, Safe, hP]
   | assignKeeps h => exact absurd h (by decide)
+  | assignExact h => exact absurd h (by decide)
   | access hb =>
     intro fuel st hP; cases fuel with
     | zero => trivial
@@ -168,20 +177,24 @@ def scan : Stmt :=
   .seq (.assign 0 (.lit 0))
     (.loop (.var 0) (.var 1) (.seq (.access 0 (.var 0)) (.assign 0 (.add (.var 0) (.lit 1)))))
 
-def scanPre : Assn := fun st => st.v 1 = st.len 0
+def scanPre : Assn := fun st => st.v 1 = st.len 0 ∧ (st.len 0 : Int) < M
 
 theorem scan_ok : Ok Rules.full scanPre scan (fun _ => True) := by
-  let I : Assn := fun st => 0 ≤ st.v 0 ∧ st.v 1 = st.len 0
+  let I : Assn := fun st => 0 ≤ st.v 0 ∧ st.v 1 = st.len 0 ∧ (st.len 0 : Int) < M
   refine .seq (Q := I) (.conseq (fun st (h : scanPre st) => ?_) .assign fun _ h => h) ?_
   · simpa [I, Expr.eval, scanPre] using h
   · refine .conseq (fun _ h => h) (.loop ?_) fun _ _ => trivial
     refine .seq (.access fun st h => ?_) (.conseq (fun st h => ?_) .assign fun _ h => h)
-    · obtain ⟨⟨h0, h1⟩, h2⟩ := h; simp only [Expr.eval] at h2 ⊢; omega
-    · obtain ⟨⟨h0, h1⟩, _⟩ := h; simp [I, Expr.eval]; exact ⟨by omega, h1⟩
+    · obtain ⟨⟨h0, h1, _⟩, h2⟩ := h; simp only [Expr.eval] at h2 ⊢; omega
+    · obtain ⟨⟨h0, h1, h3⟩, h2⟩ := h
+      simp only [Expr.eval] at h2
+      simp only [I, Expr.eval, St.set_v, St.set_len, ↓reduceIte]
+      simp only [wrap, M] at *
+      omega
 
 def scanStart : St := ⟨upd (fun _ => 0) 1 3, fun _ => 3⟩
 
-theorem scanStart_pre : scanPre scanStart := by simp [scanPre, scanStart, upd]
+theorem scanStart_pre : scanPre scanStart := by simp [scanPre, scanStart, upd, M]
 
 theorem scan_runs : (match exec 20 scanStart scan with | .ok _ => true | _ => false) = true := by decide
 
@@ -221,6 +234,27 @@ theorem need_loopStable :
       simp only [zeroAndOne] at h; simp only [Expr.eval, h.1.1, h.1.2]; decide)
       (.conseq (fun _ _ => trivial) (Ok.assign (Q := fun _ => True)) fun _ _ => trivial)),
    by decide, rejected (fuel := 10) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
+
+/-- `int a[4]; if (1 < i) { j = i + 1; if (j < 4) a[j]; }`, with `i + 1` taken as exact: at `i = M - 1`
+it wraps to `-M`. -/
+def signedWrap : Stmt :=
+  .ite (.lit 1) (.var 0)
+    (.seq (.assign 1 (.add (.var 0) (.lit 1))) (.ite (.var 1) (.lit 4) (.access 0 (.var 1)) .skip)) .skip
+def lenFour : Assn := fun st => st.len 0 = 4
+def atMax : St := ⟨upd (fun _ => 0) 0 (M - 1), fun _ => 4⟩
+
+theorem need_noWrap :
+    Ok { Rules.full with noWrap := false } lenFour signedWrap (fun _ => True) ∧
+    (exec 6 atMax signedWrap).isUB = true ∧ ¬ Ok Rules.full lenFour signedWrap (fun _ => True) := by
+  refine ⟨?_, by decide, rejected (fuel := 6) (st := atMax) rfl (by decide)⟩
+  refine .ite ?_ (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
+  refine .seq (Q := fun st => st.len 0 = 4 ∧ 3 ≤ st.v 1)
+    (.conseq (fun st h => ?_) (.assignExact rfl) fun _ h => h) ?_
+  · obtain ⟨h1, h2⟩ := h; simp only [Expr.eval] at h2; simp [Expr.eval, lenFour] at h1 ⊢
+    exact ⟨h1, by omega⟩
+  · refine .ite (.conseq (fun _ h => h) (.access fun st h => ?_) fun _ _ => trivial)
+      (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h; simp only [Expr.eval] at h3 ⊢; omega
 
 #print axioms bounds_sound
 
