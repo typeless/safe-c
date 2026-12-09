@@ -5304,14 +5304,6 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           // An unannotated parameter, by what is passed: nothing, a
           // terminated string for `const char *`, or a whole variable of
           // exactly the parameter's type.
-          if (llvm::any_of(FD->specific_attrs<OwnershipAttr>(),
-                           [&](const OwnershipAttr *O) {
-                             return O->isTakes() &&
-                                    llvm::any_of(O->args(), [&](const ParamIdx &X) {
-                                      return X.getASTIndex() == I;
-                                    });
-                           }))
-            continue;
           const Expr *A = TheCall->getArg(I)->IgnoreParenImpCasts();
           for (;;) {
             if (const auto *OVE = dyn_cast<OpaqueValueExpr>(A);
@@ -5323,6 +5315,16 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
             else
               break;
           }
+          if (isa<DeclRefExpr>(A) &&
+              safeCPointerKind(A->getType()) == "owned" &&
+              llvm::any_of(FD->specific_attrs<OwnershipAttr>(),
+                           [&](const OwnershipAttr *O) {
+                             return O->isTakes() &&
+                                    llvm::any_of(O->args(), [&](const ParamIdx &X) {
+                                      return X.getASTIndex() == I;
+                                    });
+                           }))
+            continue;
           if (A->isNullPointerConstant(S.Context,
                                        Expr::NPC_ValueDependentIsNotNull))
             continue;

@@ -2446,9 +2446,11 @@ public:
       bool System = F && llvm::any_of(F->redecls(), [&](const FunctionDecl *R) {
                       return safec::isLibraryDeclaration(S.Context, R);
                     });
-      if (Call->getType()->isAnyPointerType() &&
+      bool LibraryCharResult =
+          System && Call->getType()->isAnyPointerType() &&
           !Call->getType()->isVoidPointerType() &&
-          Call->getType()->getPointeeType()->isAnyCharacterType() && System &&
+          Call->getType()->getPointeeType()->isAnyCharacterType();
+      if (LibraryCharResult &&
           !llvm::is_contained({"strdup", "strndup", "getenv", "strcpy", "strcat"},
                               F->getName()))
         S.SafeCDiag(T->getExprLoc(), "string-result");
@@ -2462,7 +2464,8 @@ public:
                    (T->isAnyPointerType() && K != "owned" && K != "static" &&
                     K != "unchecked"));
       }
-      if (!System && First && Kind != "owned" && Kind != "static" && Kind != "unchecked" &&
+      if (!LibraryCharResult && First && Kind != "owned" && Kind != "static" &&
+          Kind != "unchecked" &&
           (Call->getType()->isValueTerminatedType() ||
            Call->getType()->isRecordType()))
         S.SafeCDiag(T->getExprLoc(), "string-result");

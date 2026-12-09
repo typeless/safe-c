@@ -7,6 +7,7 @@
 // RUN: %clang -std=c17 -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
 // RUN: %clang -std=c17 -fsafe-c -fsafe-c-bounds=runtime -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/described.c
+// RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/owned.c
 
 //--- sys/poke.h
 void poke(int *p);
@@ -16,6 +17,8 @@ void poke_va(int n, ...);
 void poke_any();
 static inline void poke_inline(int *p) { *p = 1; }
 struct holder { int *p; };
+int *poke_new(void) __attribute__((ownership_returns(poke)));
+void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
 
 //--- types/poke_types.h
 #pragma clang safe_c types
@@ -35,6 +38,7 @@ int main(int argc, char **argv) {
   poke_inline(a + argc); // expected-error {{nothing says how much memory 'poke_inline' accesses}}
   struct holder h = {a};
   poke_va(1, h); // expected-error {{nothing says how much memory 'poke_va' accesses}}
+  poke_free(a + argc); // expected-error {{nothing says how much memory 'poke_free' accesses}}
   poke_described(a);
   poke_n(a, 4);
   return a[0];
@@ -47,4 +51,14 @@ int main(int argc, char **argv) {
   poke_described(a + argc); // expected-error {{Safe C cannot prove 'a + argc' points to a whole element}} expected-note {{index the object from its start}}
   poke_n(a, argc); // expected-error {{Safe C cannot prove the buffer passed to 'poke_n'}} expected-note {{compare the size or count}}
   return a[0];
+}
+
+//--- owned.c
+// expected-no-diagnostics
+#include <safec.h>
+#include <poke_types.h>
+int main(void) {
+  int *_Owned o = poke_new();
+  poke_free(o);
+  return 0;
 }
