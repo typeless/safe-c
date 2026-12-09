@@ -8571,8 +8571,8 @@ ACCEPT spatial/p/w11/k073.c
 ACCEPT spatial/p/w11/k074.c
 REJECT spatial/p/w11/k075.c
 ACCEPT spatial/p/w11/k076.c
-ACCEPT spatial/p/w11/k077.c
-ACCEPT spatial/p/w11/k078.c
+REJECT spatial/p/w11/k077.c
+REJECT spatial/p/w11/k078.c
 REJECT spatial/p/w11/k079.c
 REJECT spatial/p/w11/k080.c
 ACCEPT spatial/p/w11/k081.c
