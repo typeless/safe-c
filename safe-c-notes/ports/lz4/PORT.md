@@ -182,3 +182,17 @@ its start), then drop `LZ4_AUDITED` and measure again.
 
 With ownership on, lz4.c has about 50 findings, nearly all byte casts of raw state, pointers into earlier output kept across calls (now marked
 `_Unchecked`), and one hot cursor passed as `BYTE **`. It allocates in two places, so there is little ownership to check.
+
+## Static bounds (2026-12-11): not yet
+
+lz4 still builds with `-fsafe-c-bounds=runtime`. Outside the audited cores, 5 sites are
+unproven (from 12), all in `LZ4_copyMatchExact`, whose `op` and `match` carry bounds that
+nothing in it compares with `length`. Inside the two `LZ4_AUDITED` cores, 103 more are
+unproven; they run without bounds checks already, on the audit above, so a static build
+would rest on that audit and not on a proof. Three edits serve the prover:
+
+| Where | Change |
+|---|---|
+| `LZ4_compress_generic`, empty block | `dst[0]` is written only if `dst` is within its bounds (`return 0` if not): in notLimited mode `dstCapacity` says nothing of dst |
+| `LZ4_attach_dictionary` | `dictCtx` is set inside `dictionaryStream != NULL`, not from `?:` with NULL, and the size is read through `dictionaryStream` |
+| `LZ4_saveDict` | the copy's test restates `dictSize <= maxDictSize` and `dictSize <= dict->dictSize`, which the clamps above give but the prover loses where their paths join |

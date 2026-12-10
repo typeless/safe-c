@@ -387,6 +387,19 @@ The value domain gained, for the same programs:
   equal to them, as other kills do, so `room = 512 - m` keeps the relation
   in room (2026-12-10). Still open: a pointer `buf + 512 - m`, whose offset
   is the same shape in `evalPtr`.
+- A `__bidi_indexable` parameter has a ghost offset and count from entry,
+  with no fact on them, so an access through it proves only from the
+  function's own tests of its bounds (`if (p < lower(p) || p >= upper(p))
+  return 0;`). A branch on a pointer comparison whose sides have one root
+  now gives the positions' relation, as a bounds check already read it;
+  before this, `assume` read only integer comparisons. Still open:
+  `__indexable` parameters get no ghosts (2026-12-11).
+- `__unsafe_forge_bidi_indexable(T *, p, n)` has offset 0 and n bytes, and
+  `__unsafe_forge_single(T *, p)` one T: the bounds runtime mode gives
+  them, which the `__unsafe` code vouches for (2026-12-11). Still open: a
+  pointer that is null on one path and `&s->f` on another loses its bounds
+  at the join, even after a null test (lz4's `LZ4_attach_dictionary` was
+  rewritten for it).
 - `c ? a : b` (integer or pointer) is a variable (an offset and a size for
   a pointer) that each arm's CFG block sets to the arm's value; the block
   that branches on c forgets it first, so an arm that is not an element of
@@ -467,19 +480,26 @@ heatshrink's encoder is the third (2026-12-10): port edits in the decoder's
 style and the room check above took it from 16 to 0 (its PORT.md), so all of
 heatshrink builds in static mode.
 
-| Port | Unproven before contracts | After contracts | 2026-12-10 | Other errors |
-|---|---|---|---|---|
-| cjson | 324 | 325 | 146 | 0 |
-| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 0 (static mode) | 0 |
-| inih | 41 | 41 | 36 | 0 |
-| jsmn | (header only, not counted) | | | |
-| lwrb | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
-| lz4 | 13 | 13 | 12 | 0 |
-| minmea | 10 | 10 | 0 (static mode) | 0 |
-| parson | 300 | 299 | 176 | 0 |
-| puff | 30 | 28 | 27 | 0 |
-| stb_image | 669 | 668 | 604 | 0 |
-| zlib | 1659 | 1623 | not measured | 105 (not fully ported, unchanged from runtime mode) |
+lz4 (2026-12-11) went from 12 to 5 with the bidi parameter, comparison and
+forge changes above and three port edits; the 5 are `LZ4_copyMatchExact`'s
+copies. Its count leaves out the two cores marked `LZ4_AUDITED` (`__unsafe
+_No_bounds_checks`, see its PORT.md), which already run without bounds
+checks on an audit and hold 103 more unproven sites, so lz4 at 0 would not
+be proven as heatshrink and minmea are.
+
+| Port | Unproven before contracts | After contracts | 2026-12-10 | 2026-12-11 | Other errors |
+|---|---|---|---|---|---|
+| cjson | 324 | 325 | 146 | 146 | 0 |
+| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 0 (static mode) | 0 (static mode) | 0 |
+| inih | 41 | 41 | 36 | 36 | 0 |
+| jsmn | (header only, not counted) | | | | |
+| lwrb | 17 | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
+| lz4 | 13 | 13 | 12 | 5 (and 103 in the audited cores) | 0 |
+| minmea | 10 | 10 | 0 (static mode) | 0 (static mode) | 0 |
+| parson | 300 | 299 | 176 | 176 | 0 |
+| puff | 30 | 28 | 27 | 27 | 0 |
+| stb_image | 669 | 668 | 604 | 604 | 0 |
+| zlib | 1659 | 1623 | not measured | not measured | 105 (not fully ported, unchanged from runtime mode) |
 
 "After" is 2026-12-03 with contracts and the prover changes above; only
 heatshrink's decoder uses contracts (see its PORT.md), the other drops come

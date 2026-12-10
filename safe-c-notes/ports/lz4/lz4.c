@@ -1453,6 +1453,10 @@ LZ4_FORCE_INLINE int LZ4_compress_generic(
         if (outputDirective != notLimited && dstCapacity <= 0) return 0;  /* no output, can't write anything */
         DEBUGLOG(5, "Generating an empty block");
         assert(outputDirective == notLimited || dstCapacity >= 1);
+#if defined(__SAFE_C__)
+        /* Safe C port: in notLimited mode dstCapacity says nothing, so the byte is checked against dst's own bounds */
+        if (dst < (char*)__ptr_lower_bound(dst) || dst >= (char*)__ptr_upper_bound(dst)) return 0;
+#endif
         dst[0] = 0;
         if (outputDirective == fillOutput) {
             assert (inputConsumed != NULL);
@@ -1820,14 +1824,15 @@ int LZ4_loadDictSlow(LZ4_stream_t* LZ4_dict, const char* _Nullable __counted_by(
 
 void LZ4_attach_dictionary(LZ4_stream_t* workingStream, const LZ4_stream_t* _Nullable dictionaryStream)
 {
-    const LZ4_stream_t_internal* _Nullable dictCtx = (dictionaryStream == NULL) ? NULL :
-        &(dictionaryStream->internal_donotuse);
+    const LZ4_stream_t_internal* _Nullable dictCtx = NULL;
 
     DEBUGLOG(4, "LZ4_attach_dictionary (%p, %p, size %u)",
              (void*)workingStream, (void*)dictionaryStream,
-             dictCtx != NULL ? dictCtx->dictSize : 0);
+             dictionaryStream != NULL ? dictionaryStream->internal_donotuse.dictSize : 0);
 
-    if (dictCtx != NULL) {
+    /* Safe C port: dictCtx is set inside the test, so the prover knows where it points (it does not follow a pointer that is null or &member) */
+    if (dictionaryStream != NULL) {
+        dictCtx = &(dictionaryStream->internal_donotuse);
         /* If the current offset is zero, we will never look in the
          * external dictionary context, since there is no value a table
          * entry can take that indicate a miss. In that case, we need
@@ -1841,7 +1846,7 @@ void LZ4_attach_dictionary(LZ4_stream_t* workingStream, const LZ4_stream_t* _Nul
 
         /* Don't actually attach an empty dictionary.
          */
-        if (dictCtx->dictSize == 0) {
+        if (dictionaryStream->internal_donotuse.dictSize == 0) {
             dictCtx = NULL;
         }
     }
@@ -2013,7 +2018,8 @@ int LZ4_saveDict (LZ4_stream_t* LZ4_dict, char* _Nullable __counted_by(maxDictSi
     if ((U32)dictSize > dict->dictSize) { dictSize = (int)dict->dictSize; }
 
     if (safeBuffer == NULL) dictSize = 0;   /* Safe C port: was assert(dictSize == 0) */
-    if ((dictSize > 0) && (safeBuffer != NULL)) {
+    /* Safe C port: the clamps above keep dictSize <= maxDictSize and <= dict->dictSize; stated again, because the prover loses them where the clamps' paths join */
+    if ((dictSize > 0) && (dictSize <= maxDictSize) && ((U32)dictSize <= dict->dictSize) && (safeBuffer != NULL)) {
         const BYTE* previous = NULL;
         /* the history is dict->dictSize bytes the streaming API requires to stay alive until saved */
         __unsafe { previous = __unsafe_forge_bidi_indexable(const BYTE*, dict->dictionary, dict->dictSize); }   // GAP 1
