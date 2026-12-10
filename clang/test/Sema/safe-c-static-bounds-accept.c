@@ -537,6 +537,21 @@ void fill_while_and(void) {
     j++;
   }
 }
+void fill_to_guarded_count(int b) {
+  long a[4] = {0};
+  int j = -1;
+  if (b > 2)
+    return;
+  while (j++ < b)
+    a[j] = 1;
+}
+void fill_while_count_left(int *__counted_by(n) a, int n, int b) {
+  int j = 0;
+  if (b > n)
+    return;
+  while (j++ < b)
+    a[j - 1] = 1;
+}
 void clear_post_in_condition(int *__counted_by(n) a, int n) _Pre(n >= 10) {
   int j = -1;
   while (j++ < n - 1)

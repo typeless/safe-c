@@ -1296,6 +1296,14 @@ class Analyzer {
   llvm::SmallVector<VarId, 8> UsedTemps;
   llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> Triggers;
   llvm::DenseSet<const Expr *> ExactIncs;
+  struct HeldInc {
+    VarId X, Old;
+    int64_t K;
+    QualType Ty;
+  };
+  llvm::DenseMap<const Expr *, HeldInc> HeldIncs;
+  llvm::DenseMap<const Expr *, VarId> OldValues;
+  const CFGBlock *CurBlock = nullptr;
   bool Strict = false;
   bool InUnsafeCode = false;
   State *St = nullptr;
@@ -3017,6 +3025,8 @@ private:
         if (ExactIncs.count(UO))
           return addTerms(evalLValue(UO->getSubExpr()),
                           Term::cst(UO->isIncrementOp() ? -1 : 1));
+        if (auto It = HeldIncs.find(UO); It != HeldIncs.end())
+          return Term::var(It->second.Old);
         return rangeTemp(E, Ty);
       default:
         return rangeTemp(E, Ty);
@@ -5065,6 +5075,38 @@ private:
           if (UO->isPostfix())
             ExactIncs.insert(UO);
         } else {
+          const Expr *Cond =
+              CurBlock && CurBlock->succ_size() == 2
+                  ? dyn_cast_or_null<Expr>(CurBlock->getTerminatorCondition(
+                        /*StripParens=*/false))
+                  : nullptr;
+          unsigned Writes = 0;
+          bool Inside = false;
+          std::function<void(const Stmt *)> Scan = [&](const Stmt *S) {
+            if (!S)
+              return;
+            Inside = Inside || S == UO;
+            if (const auto *U = dyn_cast<UnaryOperator>(S);
+                U && U->isIncrementDecrementOp() &&
+                localDecl(U->getSubExpr()->IgnoreParens()) == VD)
+              ++Writes;
+            if (const auto *A = dyn_cast<BinaryOperator>(S);
+                A && A->isAssignmentOp() &&
+                localDecl(A->getLHS()->IgnoreParens()) == VD)
+              ++Writes;
+            for (const Stmt *Child : S->children())
+              Scan(Child);
+          };
+          Scan(Cond);
+          if (UO->isPostfix() && Inside && Writes == 1) {
+            auto [It, New] = OldValues.try_emplace(UO, 0);
+            if (New)
+              It->second = newVar(VD->getType());
+            St->kill(It->second);
+            St->addLE(It->second, *X, 0);
+            St->addLE(*X, It->second, 0);
+            HeldIncs[UO] = {*X, It->second, K, VD->getType()};
+          }
           St->kill(*X);
           addRange(*X, VD->getType());
         }
@@ -5102,6 +5144,15 @@ private:
   }
 
   void edge(const CFGBlock *B, unsigned SuccIdx, const CFGBlock *Succ) {
+    llvm::scope_exit Restore([&] {
+      for (auto &[UO, H] : HeldIncs) {
+        if (fits(addTerms(Term::var(H.Old), Term::cst(H.K)), H.Ty)) {
+          St->addLE(H.X, H.Old, H.K);
+          St->addLE(H.Old, H.X, -H.K);
+        }
+        St->kill(H.Old);
+      }
+    });
     const Stmt *T = B->getTerminatorStmt();
     if (const auto *SS = dyn_cast_or_null<SwitchStmt>(T)) {
       const auto *CS = dyn_cast_or_null<CaseStmt>(Succ->getLabel());
@@ -5344,6 +5395,8 @@ private:
 
   void runBlock(const CFGBlock *B, bool Check) {
     ExactIncs.clear();
+    HeldIncs.clear();
+    CurBlock = B;
     for (const CFGElement &El : *B) {
       auto CS = El.getAs<CFGStmt>();
       if (!CS)

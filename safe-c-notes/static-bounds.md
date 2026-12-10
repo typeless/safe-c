@@ -68,6 +68,10 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
 - Arithmetic: signed overflow wraps (`-fwrapv`) and nothing traps it, so a
   sum or difference, signed or unsigned, is exact in facts only where the
   facts show it does not wrap; otherwise it holds only its type's range.
+  A `j++` or `j--` in a branch condition that writes j nowhere else is
+  the exception: its value is j's old value, and on each edge where the
+  facts then show the old value plus or minus one in range, j is that
+  value (`while (j++ < b)` with `b <= 2` gives `j <= 2` in the body).
   In a 64-bit type, a sum the facts bound by 2^61 does not wrap. A
   `__counted_by(n)` parameter's count is at least 0 at entry: every Safe C
   caller proves it, and a plain C caller is trusted, as for `_Pre`.

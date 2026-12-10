@@ -659,11 +659,41 @@ void store_if_comma_or(int *__counted_by(n) a, int n, int i) {
               // expected-note {{'i' is a parameter: check it in this function}}
 }
 
+void fill_to_guarded_count_past(int b) {
+  long a[4] = {0};
+  int j = -1;
+  if (b > 4)
+    return;
+  while (j++ < b)
+    a[j] = 1; // expected-error {{Safe C cannot prove 'j < 4' for 'a[j]'}} \
+              // expected-note {{check it before the access}}
+}
+
+void fill_after_post_step(int b) {
+  long a[4] = {0};
+  int j = -1;
+  if (b > 2)
+    return;
+  while (j++ < b && (j = j + 2, 1))
+    a[j] = 1; // expected-error {{Safe C cannot prove}} \
+              // expected-note {{check it before the access}}
+}
+
+void fill_after_post_rewrite(int b) {
+  long a[3] = {0};
+  int j = -1, k;
+  if (b > 2)
+    return;
+  while ((k = j++, j = k + 2, k < b))
+    a[j] = 1; // expected-error {{Safe C cannot prove}} \
+              // expected-note {{check it before the access}}
+}
+
 void clear_post_past_end(int *__counted_by(n) a, int n) _Pre(n >= 10) {
   int j = -1;
   while (j++ < n)
-    a[j] = 0; // expected-error {{Safe C cannot prove '0 <= j && j < n' for 'a[j]'}} \
-              // expected-note {{check it before the access, for example: if (j < 0 || j >= n) return -1;}}
+    a[j] = 0; // expected-error {{Safe C cannot prove 'j < n' for 'a[j]'}} \
+              // expected-note {{check it before the access, for example: if (j >= n) return -1;}}
 }
 
 int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
