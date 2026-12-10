@@ -1303,7 +1303,7 @@ class Analyzer {
   };
   llvm::DenseMap<const Expr *, HeldInc> HeldIncs;
   llvm::DenseMap<const Expr *, VarId> OldValues;
-  const CFGBlock *CurBlock = nullptr;
+  llvm::DenseSet<const Expr *> Unsequenced;
   bool Strict = false;
   bool InUnsafeCode = false;
   State *St = nullptr;
@@ -2918,6 +2918,81 @@ private:
     return llvm::utohexstr(uintptr_t(VD)) + Key;
   }
 
+  std::optional<std::string> storageKey(const Expr *L) {
+    if (!L)
+      return std::nullopt;
+    L = L->IgnoreParens();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
+      L = OVE->getSourceExpr()->IgnoreParens();
+    if (const auto *UO = dyn_cast<UnaryOperator>(L);
+        UO && UO->getOpcode() == UO_Deref) {
+      const VarDecl *VD = localDecl(UO->getSubExpr()->IgnoreParenImpCasts());
+      if (!isLocal(VD))
+        return std::nullopt;
+      return "*" + llvm::utohexstr(uintptr_t(VD));
+    }
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
+      const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+      if (!isLocal(VD))
+        return std::nullopt;
+      return llvm::utohexstr(uintptr_t(VD));
+    }
+    const VarDecl *Root = nullptr;
+    return pathKey(L, Root);
+  }
+  static const Expr *writtenLValue(const Expr *E) {
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->isAssignmentOp())
+      return BO->getLHS();
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && UO->isIncrementDecrementOp())
+      return UO->getSubExpr();
+    return nullptr;
+  }
+  static const Expr *readLValue(const Expr *E) {
+    if (const auto *C = dyn_cast<ImplicitCastExpr>(E);
+        C && C->getCastKind() == CK_LValueToRValue)
+      return C->getSubExpr();
+    return writtenLValue(E);
+  }
+  void findUnsequenced(const Stmt *S) {
+    if (!S)
+      return;
+    for (const Stmt *C : S->children())
+      findUnsequenced(C);
+    const auto *E = dyn_cast<Expr>(S);
+    const auto *BO = dyn_cast_or_null<BinaryOperator>(E);
+    if (!E || isa<AbstractConditionalOperator, StmtExpr>(E) ||
+        (BO && (BO->isLogicalOp() || BO->isCommaOp())))
+      return;
+    llvm::SmallVector<std::set<std::string>, 4> Stores;
+    llvm::SmallVector<std::vector<std::pair<const Expr *, std::string>>, 4>
+        Reads;
+    for (const Stmt *C : E->children()) {
+      auto &W = Stores.emplace_back();
+      auto &R = Reads.emplace_back();
+      std::function<void(const Stmt *)> Walk = [&](const Stmt *X) {
+        if (!X)
+          return;
+        if (const auto *XE = dyn_cast<Expr>(X)) {
+          if (auto K = storageKey(writtenLValue(XE)))
+            W.insert(*K);
+          if (auto K = storageKey(readLValue(XE)))
+            R.push_back({XE, *K});
+        }
+        for (const Stmt *Y : X->children())
+          Walk(Y);
+      };
+      Walk(C);
+    }
+    for (size_t I = 0; I < Stores.size(); ++I)
+      for (size_t J = 0; J < Reads.size(); ++J)
+        if (I != J)
+          for (const auto &[R, K] : Reads[J])
+            if (Stores[I].count(K))
+              Unsequenced.insert(R);
+  }
+
   /// The current value of an integer lvalue.
   Term evalLValue(const Expr *L) {
     L = L->IgnoreParens();
@@ -2987,6 +3062,8 @@ private:
       return evalInt(BCE->getGuardedExpr());
     if (!Ty->isIntegralOrEnumerationType())
       return {};
+    if (Unsequenced.count(E))
+      return rangeTemp(E, Ty);
     if (!Strict || isLeaf(E))
       if (auto C = constant(E))
         return Term::cst(*C);
@@ -5075,30 +5152,7 @@ private:
           if (UO->isPostfix())
             ExactIncs.insert(UO);
         } else {
-          const Expr *Cond =
-              CurBlock && CurBlock->succ_size() == 2
-                  ? dyn_cast_or_null<Expr>(CurBlock->getTerminatorCondition(
-                        /*StripParens=*/false))
-                  : nullptr;
-          unsigned Writes = 0;
-          bool Inside = false;
-          std::function<void(const Stmt *)> Scan = [&](const Stmt *S) {
-            if (!S)
-              return;
-            Inside = Inside || S == UO;
-            if (const auto *U = dyn_cast<UnaryOperator>(S);
-                U && U->isIncrementDecrementOp() &&
-                localDecl(U->getSubExpr()->IgnoreParens()) == VD)
-              ++Writes;
-            if (const auto *A = dyn_cast<BinaryOperator>(S);
-                A && A->isAssignmentOp() &&
-                localDecl(A->getLHS()->IgnoreParens()) == VD)
-              ++Writes;
-            for (const Stmt *Child : S->children())
-              Scan(Child);
-          };
-          Scan(Cond);
-          if (UO->isPostfix() && Inside && Writes == 1) {
+          if (UO->isPostfix() && !Unsequenced.count(UO)) {
             auto [It, New] = OldValues.try_emplace(UO, 0);
             if (New)
               It->second = newVar(VD->getType());
@@ -5396,7 +5450,6 @@ private:
   void runBlock(const CFGBlock *B, bool Check) {
     ExactIncs.clear();
     HeldIncs.clear();
-    CurBlock = B;
     for (const CFGElement &El : *B) {
       auto CS = El.getAs<CFGStmt>();
       if (!CS)
@@ -5414,6 +5467,17 @@ private:
         nonTermAfter(Elt);
         snprintfAfter(Elt);
       }
+      if (const auto *E = dyn_cast<Expr>(Elt))
+        if (auto K = storageKey(writtenLValue(E))) {
+          llvm::SmallVector<const Expr *, 2> Later;
+          for (auto &[UO, H] : HeldIncs)
+            if (UO != E && storageKey(writtenLValue(UO)) == K)
+              Later.push_back(UO);
+          for (const Expr *UO : Later) {
+            St->kill(HeldIncs.find(UO)->second.Old);
+            HeldIncs.erase(UO);
+          }
+        }
       dropTemps();
     }
     // The block that branches on a ?: condition forgets the last value: an
@@ -5477,6 +5541,7 @@ private:
 
 void Analyzer::run() {
   Col.walk(D->getBody(), nullptr);
+  findUnsequenced(D->getBody());
   findFreshVars(D->getBody());
   findArms(D->getBody());
   findEscapes(D->getBody(), nullptr);

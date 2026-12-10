@@ -689,6 +689,58 @@ void fill_after_post_rewrite(int b) {
               // expected-note {{check it before the access}}
 }
 
+void store_read_before_write(void) {
+  long a[4] = {0};
+  int j = 7;
+  a[j + (j = 0, 0)] = 1; // expected-warning {{unsequenced modification and access to 'j'}} \
+                         // expected-error {{Safe C cannot prove}} \
+                         // expected-note {{check it before the access}}
+}
+
+struct stale_holder {
+  int i;
+};
+
+void store_field_read_before_write(struct stale_holder *h) {
+  long a[4] = {0};
+  h->i = 7;
+  a[h->i + (h->i = 0, 0)] = 1; // expected-error {{Safe C cannot prove}} \
+                               // expected-note {{check it before the access}}
+}
+
+void store_read_before_branch_write(int k) {
+  long a[4] = {0};
+  int j = 7;
+  a[j + (k ? (j = 0) : (j = 0)) * 0] = 1; // expected-warning {{unsequenced modification and access to 'j'}} \
+                                          // expected-error {{Safe C cannot prove}} \
+                                          // expected-note {{check it before the access}}
+}
+
+void store_read_before_logical_write(int k) {
+  long a[4] = {0};
+  int j = 7;
+  a[j + (k && (j = 0, 1) || (j = 0, 1))] = 1; // expected-warning {{unsequenced modification and access to 'j'}} \
+                                              // expected-error {{Safe C cannot prove}} \
+                                              // expected-note {{check it before the access}}
+}
+
+void store_field_read_before_branch_write(struct stale_holder *h, int k) {
+  long a[4] = {0};
+  h->i = 7;
+  a[h->i + (k ? (h->i = 0) : (h->i = 0)) * 0] = 1; // expected-error {{Safe C cannot prove}} \
+                                                   // expected-note {{check it before the access}}
+}
+
+void fill_post_before_write(void) {
+  long a[4] = {0};
+  int j = -1;
+  while (j++ < (j = 7) - 5) { // expected-warning {{multiple unsequenced modifications to 'j'}}
+    a[j] = 1; // expected-error {{Safe C cannot prove}} \
+              // expected-note {{check it before the access}}
+    break;
+  }
+}
+
 void clear_post_past_end(int *__counted_by(n) a, int n) _Pre(n >= 10) {
   int j = -1;
   while (j++ < n)
