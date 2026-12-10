@@ -2,13 +2,13 @@
 // (its void * result may be given a type), and its body is checked to return
 // only fresh memory or null.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
-// RUN: %clang_cc1 -fsyntax-only -include safec.h -verify=plain %s
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
+// RUN: %clang_cc1 -fsyntax-only -include safec.h -isystem %S/Inputs -verify=plain %s
 // plain-no-diagnostics
 
 typedef __SIZE_TYPE__ size_t;
 void *_Nullable malloc(size_t);
-void *memset(void *, int, size_t);
+#include <safe-c-unannotated-libc.h>
 
 static _Thread_local int counter;
 struct node { int v; struct node *_Nullable next; };

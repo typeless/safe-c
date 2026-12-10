@@ -2,12 +2,12 @@
 // const global), and bytes cannot be reinterpreted as _Bool, whose only valid
 // values are 0 and 1 (probe q05: an index the optimizer assumed was 0 or 1).
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -verify -verify-ignore-unexpected=note %s
-// RUN: %clang_cc1 -fsyntax-only -include safec.h -verify=plain %s
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify -verify-ignore-unexpected=note %s
+// RUN: %clang_cc1 -fsyntax-only -include safec.h -isystem %S/Inputs -verify=plain %s
 // plain-no-diagnostics
 
 typedef __SIZE_TYPE__ size_t;
-void *memcpy(void *, const void *, size_t);
+#include <safe-c-unannotated-libc.h>
 static const int k = 5;
 struct Flags { _Bool on; int n; };
 

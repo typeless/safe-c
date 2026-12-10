@@ -1,13 +1,15 @@
 // A types file restates a function its library header already declares: the
 // restatement inherits every bound the header gives, on the result and on each
 // parameter, so restating a function with bare types never drops a bound, and
-// a bound it states must equal the inherited one.
+// a bound it states must equal the inherited one. A restatement that inherits
+// a bound also inherits the header's attributes.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/use.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/stated.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/differs.c
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -ast-dump %t/dump.c | FileCheck %s
 // RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/builtin.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/attrs.c
 
 //--- sys/lib.h
 int fmt(char *__counted_by(n) s, unsigned long n,
@@ -34,6 +36,18 @@ int sz(char *__sized_by(n) p, unsigned long n);
 //--- sys/print.h
 int snprintf(char *restrict __counted_by(n) s, __SIZE_TYPE__ n,
              const char *restrict f, ...);
+
+//--- sys/attrs.h
+__attribute__((warn_unused_result)) char *__counted_by(n) mk_must(int n);
+__attribute__((warn_unused_result)) int fill_must(char *__counted_by(n) p, int n);
+__attribute__((warn_unused_result)) char *__null_terminated name_must(void);
+
+//--- types/attrs_types.h
+#pragma clang safe_c types
+#include <attrs.h>
+char *mk_must(int n);
+int fill_must(char *p, int n);
+char *name_must(void);
 
 //--- types/print_types.h
 #pragma clang safe_c types
@@ -125,4 +139,13 @@ int main(void) { return 0; }
 int main(void) {
   char d[8];
   return snprintf(d, sizeof d, "x");
+}
+
+//--- attrs.c
+#include <attrs_types.h>
+void f(void) {
+  char d[8];
+  mk_must(4); // expected-error {{ignoring return value of function declared with 'warn_unused_result' attribute}}
+  fill_must(d, 8); // expected-error {{ignoring return value of function declared with 'warn_unused_result' attribute}}
+  name_must(); // expected-error {{ignoring return value of function declared with 'warn_unused_result' attribute}}
 }

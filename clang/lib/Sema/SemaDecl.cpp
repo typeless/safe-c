@@ -4992,7 +4992,7 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       if (!diagnoseFunctionConflictWithDynamicBoundTypes(New, Old, *this))
         return true;
     } else if (mergeFunctionDeclBoundsAttributes(New, Old, *this)) {
-      NewQType = New->getType();
+      NewQType = Context.getCanonicalType(New->getType());
     }
   }
 
@@ -5000,7 +5000,7 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       mergeFunctionDeclTerminatedByAttribute(New, Old, *this)) {
     // TODO: Merge __terminated_by() attributes in attribute-only mode.
     // rdar://137984921
-    NewQType = New->getType();
+    NewQType = Context.getCanonicalType(New->getType());
   }
 
   if (isSafeCRestatement(New, Old, *this))

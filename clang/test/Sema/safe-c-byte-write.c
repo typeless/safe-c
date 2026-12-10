@@ -2,13 +2,12 @@
 // holds pointers must not forge one: copy from the same type, fill with zero,
 // or read into a pointer-free buffer.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
-// RUN: %clang_cc1 -fsyntax-only -include safec.h -verify=plain %s
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
+// RUN: %clang_cc1 -fsyntax-only -include safec.h -isystem %S/Inputs -verify=plain %s
 // plain-no-diagnostics
 
 typedef __SIZE_TYPE__ size_t;
-void *memcpy(void *, const void *, size_t);
-void *memset(void *, int, size_t);
+#include <safe-c-unannotated-libc.h>
 typedef struct FILE FILE;
 size_t fread(void *, size_t, size_t, FILE *);
 
