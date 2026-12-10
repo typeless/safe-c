@@ -510,6 +510,33 @@ size_t fill_after_guard(char *__counted_by(num) str, int num) {
   str[i] = 0;
   return i;
 }
+int more(void);
+void fill_do_while_and(void) {
+  int a[10] = {0};
+  int j = 0;
+  do {
+    a[j] = 1;
+    j++;
+  } while (more() && j < 10);
+}
+void store_after_do_while_or(int k) {
+  int a[10] = {0};
+  int j = 0;
+  if (k > 9 || k < 0)
+    return;
+  do
+    j++;
+  while (j < 3 || k < 5);
+  a[k - 5] = 1;
+}
+void fill_while_and(void) {
+  int a[10] = {0};
+  int j = 0;
+  while (more() && j < 10) {
+    a[j] = 1;
+    j++;
+  }
+}
 void clear_post_in_condition(int *__counted_by(n) a, int n) _Pre(n >= 10) {
   int j = -1;
   while (j++ < n - 1)

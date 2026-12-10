@@ -34,6 +34,12 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   `&&`), loop conditions (`for (i = 0; i < n; i++)`), `x % n` in `[0, n)` for
   n > 0, `x & m` in `[0, m]` for unsigned/non-negative m, casts to
   `unsigned char` in `[0, 255]`.
+- A `&&` or `||` condition whose value a block computes from both operands
+  (the merge block of `do ... while (a || b)`) gives facts only on the
+  edge where every operand's value is known: `&&` true and `||` false give
+  each operand, and an operand is assumed only when nothing evaluated
+  after it has side effects. The other edge gives none, since the right
+  operand may not have been evaluated.
 - A variable-length array `T a[n]` holds the `n` it had when declared (at
   least 1). A flexible array member `d[] __counted_by(n)` read through `p`
   holds `p->n` elements; facts on `p->n` hold until a store that may write it

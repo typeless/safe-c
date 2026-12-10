@@ -5130,6 +5130,32 @@ private:
       }
       if (const auto *BO = dyn_cast<BinaryOperator>(Bare);
           BO && (BO->isLogicalOp() || BO->isCommaOp())) {
+        if (BO->isLogicalOp() &&
+            llvm::any_of(*B, [&](const CFGElement &El) {
+              auto CS = El.getAs<CFGStmt>();
+              return CS && CS->getStmt() == BO;
+            })) {
+          std::function<void(const Expr *, bool)> AssumeEach =
+              [&](const Expr *E, bool T) {
+                const Expr *X = E->IgnoreParenImpCasts();
+                if (const auto *U = dyn_cast<UnaryOperator>(X);
+                    U && U->getOpcode() == UO_LNot)
+                  return AssumeEach(U->getSubExpr(), !T);
+                const auto *L = dyn_cast<BinaryOperator>(X);
+                if (L && L->isCommaOp())
+                  return AssumeEach(L->getRHS(), T);
+                if (L && L->isLogicalOp()) {
+                  if ((L->getOpcode() == BO_LAnd) != T)
+                    return;
+                  if (!L->getRHS()->HasSideEffects(Ctx))
+                    AssumeEach(L->getLHS(), T);
+                  return AssumeEach(L->getRHS(), T);
+                }
+                assume(E, T);
+              };
+          AssumeEach(BO, Truth);
+          return;
+        }
         Cond = BO->getRHS();
         continue;
       }

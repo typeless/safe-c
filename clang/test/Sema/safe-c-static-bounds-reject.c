@@ -610,6 +610,37 @@ size_t fill_without_room(char *__counted_by(num) str, int num) {
   return i;
 }
 
+void clear_do_while_or(int *__counted_by(n) a, int n) _Pre(n >= 10) {
+  int j = 2;
+  do {
+    a[j] = 0; // expected-error {{Safe C cannot prove '0 <= j && j < n' for 'a[j]'}} \
+              // expected-note {{check it before the access, for example: if (j < 0 || j >= n) return -1;}}
+    j++;
+  } while (j < n + 1 || j < 0);
+}
+
+void store_after_do_while_and(int *__counted_by(n) a, int n, int k)
+    _Pre(n >= 10) {
+  int j = 0;
+  if (k > 9)
+    return;
+  do
+    j++;
+  while (j < 3 && k < 5);
+  a[k - 5] = 1; // expected-error {{Safe C cannot prove '0 <= k - 5 && k - 5 < n' for 'a[k - 5]'}} \
+                // expected-note {{check it before the access}}
+}
+
+void fill_do_while_and_step(void) {
+  int a[10] = {0};
+  int j = 0;
+  do {
+    a[j] = 1; // expected-error {{Safe C cannot prove}} \
+              // expected-note {{check it before the access}}
+    j++;
+  } while (j < 10 && (j = j + 5, 1));
+}
+
 void clear_post_past_end(int *__counted_by(n) a, int n) _Pre(n >= 10) {
   int j = -1;
   while (j++ < n)
