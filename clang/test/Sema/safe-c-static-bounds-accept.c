@@ -617,3 +617,52 @@ void clear_array_room(size_t m) {
   size_t room = 512 - m;
   memset(&buf[m], 0, room);
 }
+
+struct attached {
+  int size;
+  void *other;
+};
+
+int attached_size(struct attached *a) {
+  const struct attached *_Nullable o = 0;
+  __unsafe { o = __unsafe_forge_single(const struct attached *, a->other); }
+  if (o == 0)
+    return 0;
+  const struct attached *ctx = o;
+  return o->size + ctx->size;
+}
+
+struct history {
+  const unsigned char *bytes;
+  unsigned size;
+};
+
+void copy_history_tail(struct history *h, unsigned char *__counted_by(k) out,
+                       unsigned k) {
+  if (k > h->size)
+    return;
+  const unsigned char *all = 0;
+  __unsafe { all = __unsafe_forge_bidi_indexable(const unsigned char *, h->bytes, h->size); }
+  memmove(out, all + (h->size - k), k);
+}
+
+int last_word(const int *words) {
+  const int *w = 0;
+  __unsafe { w = __unsafe_forge_bidi_indexable(const int *, words, 8); }
+  return w[1];
+}
+
+int first_byte_checked(char *__bidi_indexable p) {
+  if (p < __builtin_get_pointer_lower_bound(p) ||
+      p >= __builtin_get_pointer_upper_bound(p))
+    return 0;
+  p[0] = 1;
+  return p[0];
+}
+
+int first_byte_negated(char *__bidi_indexable p) {
+  if (!(p >= __builtin_get_pointer_lower_bound(p)) ||
+      !(p < __builtin_get_pointer_upper_bound(p)))
+    return 0;
+  return p[0];
+}

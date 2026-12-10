@@ -3406,7 +3406,9 @@ private:
 
   /// A __single pointer made wide: one element, the bounds CodeGen gives it
   /// and what a __single pointer (or null) points to. Through casts between
-  /// __single pointers, the smallest element any of them names.
+  /// __single pointers, the smallest element any of them names; the void
+  /// pointer '__unsafe_forge_single' makes names none, and the type it is
+  /// cast to is the one its __unsafe code vouches for.
   PtrVal singleVal(const Expr *E) {
     PtrVal P;
     int64_t Sz = 0;
@@ -3415,8 +3417,11 @@ private:
       if (!T->isSinglePointerType() || T->isBoundsAttributedType())
         return P;
       int64_t S1 = pointeeSize(T);
-      if (!S1)
+      if (!S1) {
+        if (Sz && isa<ForgePtrExpr>(E->IgnoreParens()))
+          break;
         return P;
+      }
       Sz = Sz ? std::min(Sz, S1) : S1;
       const auto *CE = dyn_cast<CastExpr>(E->IgnoreParens());
       if (!CE ||
@@ -3659,6 +3664,19 @@ private:
       P.CountElem = pointeeSize(E->getType());
       return P;
     }
+    if (const auto *FP = dyn_cast<ForgePtrExpr>(E))
+      if (const Expr *Size = FP->getSize()) {
+        Term N = evalInt(Size);
+        if (!N.Known)
+          return P;
+        P.Known = true;
+        P.Off = Term::cst(0);
+        P.Cnt = N;
+        P.CountText = text(Size);
+        P.CountElem = 1;
+        P.Root = FP;
+        return P;
+      }
     if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E)) {
       P = promotion(PPE);
       if (const VarDecl *VD = bytesOf(PPE->getPointer());
@@ -3833,28 +3851,42 @@ private:
                     Expr::NPCK_NotNull &&
                 (Op == BO_NE) == Truth)
               assumeNonZeroResult(P);
-        if (!BO->getLHS()->getType()->isIntegralOrEnumerationType() ||
-            !BO->getRHS()->getType()->isIntegralOrEnumerationType())
+        Term L, R;
+        bool Positions = BO->getLHS()->getType()->isPointerType() &&
+                         BO->getRHS()->getType()->isPointerType();
+        if (Positions) {
+          const void *RL = nullptr, *RR = nullptr;
+          L = position(BO->getLHS(), RL);
+          R = position(BO->getRHS(), RR);
+          if (!RL || RL != RR || RL == &NullPointerRoot)
+            return;
+        } else if (!BO->getLHS()->getType()->isIntegralOrEnumerationType() ||
+                   !BO->getRHS()->getType()->isIntegralOrEnumerationType()) {
           return;
-        Term L = evalInt(BO->getLHS()), R = evalInt(BO->getRHS());
+        } else {
+          L = evalInt(BO->getLHS());
+          R = evalInt(BO->getRHS());
+        }
         if (!Truth)
           Op = BinaryOperator::negateComparisonOp(Op);
-        for (auto [H, Other] :
-             {std::pair(BO->getLHS(), R), {BO->getRHS(), L}}) {
-          if (const VarDecl *VD = headOf(H);
-              VD && Other.isConst() &&
-              ((Op == BO_NE && Other.C == 0) || (Op == BO_EQ && Other.C != 0)))
-            St->setNonTerm(VD);
-          if (Op == BO_EQ && Other.isConst() && Other.C == 0) {
-            zeroElement(H);
-            zeroAt(H);
+        if (!Positions)
+          for (auto [H, Other] :
+               {std::pair(BO->getLHS(), R), {BO->getRHS(), L}}) {
+            if (const VarDecl *VD = headOf(H);
+                VD && Other.isConst() &&
+                ((Op == BO_NE && Other.C == 0) ||
+                 (Op == BO_EQ && Other.C != 0)))
+              St->setNonTerm(VD);
+            if (Op == BO_EQ && Other.isConst() && Other.C == 0) {
+              zeroElement(H);
+              zeroAt(H);
+            }
+            if (Other.isConst() && ((Op == BO_NE && Other.C == 0) ||
+                                    (Op == BO_EQ && Other.C != 0))) {
+              nonZeroAt(H);
+              assumeNonZeroResult(H);
+            }
           }
-          if (Other.isConst() && ((Op == BO_NE && Other.C == 0) ||
-                                  (Op == BO_EQ && Other.C != 0))) {
-            nonZeroAt(H);
-            assumeNonZeroResult(H);
-          }
-        }
         switch (Op) {
         case BO_LT:
           return assertLE(L, R, -1);
@@ -5562,6 +5594,11 @@ private:
         else
           O.Outside = true;
         St->Objs[P] = O;
+        if (P->getType()->isBidiIndexablePointerType()) {
+          ghost(GhostOff, P);
+          ghost(GhostCnt, P);
+          St->Unit[P] = 1;
+        }
       }
     }
     // Every caller proved the preconditions, as these atoms.

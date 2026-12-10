@@ -825,3 +825,98 @@ void clear_array_room_after_call(size_t m) {
     return;
   memset(&buf[m], 0, room); // expected-error {{the C library function 'memset'}} expected-note {{}}
 }
+
+struct attached {
+  int size;
+  void *other;
+};
+
+int attached_past_one(struct attached *a) {
+  const struct attached *_Nullable o = 0;
+  __unsafe { o = __unsafe_forge_single(const struct attached *, a->other); }
+  if (o == 0)
+    return 0;
+  return o[1].size; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int attached_as_char(struct attached *a) {
+  const char *_Nullable c = 0;
+  __unsafe { c = (const char *)__unsafe_forge_single(const struct attached *, a->other); }
+  if (c == 0)
+    return 0;
+  return c[1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+struct history {
+  const unsigned char *bytes;
+  unsigned size;
+};
+
+void copy_history_past_end(struct history *h, unsigned char *__counted_by(k) out,
+                           unsigned k) {
+  if (k > h->size)
+    return;
+  const unsigned char *all = 0;
+  __unsafe { all = __unsafe_forge_bidi_indexable(const unsigned char *, h->bytes, h->size); }
+  memmove(out, all + (h->size - k) + 1, k); // expected-error {{the C library function 'memmove'}} expected-note {{}}
+}
+
+int word_past_bytes(const int *words) {
+  const int *w = 0;
+  __unsafe { w = __unsafe_forge_bidi_indexable(const int *, words, 8); }
+  return w[2]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int word_size_changed(const int *words, unsigned n) {
+  const int *w = 0;
+  __unsafe { w = __unsafe_forge_bidi_indexable(const int *, words, n); }
+  n += 4;
+  if (n < 8)
+    return 0;
+  return w[1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int first_byte_unchecked(char *__bidi_indexable p) {
+  return p[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int first_byte_upper_only(char *__bidi_indexable p) {
+  if (p >= __builtin_get_pointer_upper_bound(p))
+    return 0;
+  return p[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int second_byte_checked_one(char *__bidi_indexable p) {
+  if (p < __builtin_get_pointer_lower_bound(p) ||
+      p >= __builtin_get_pointer_upper_bound(p))
+    return 0;
+  return p[1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int byte_after_step(char *__bidi_indexable p) {
+  if (p < __builtin_get_pointer_lower_bound(p) ||
+      p >= __builtin_get_pointer_upper_bound(p))
+    return 0;
+  p++;
+  return p[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int first_byte_other_bounds(char *__bidi_indexable p, char *__bidi_indexable q) {
+  if (p < __builtin_get_pointer_lower_bound(q) ||
+      p >= __builtin_get_pointer_upper_bound(q))
+    return 0;
+  return p[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int first_byte_not_end(char *__bidi_indexable p) {
+  if (p != __builtin_get_pointer_upper_bound(p))
+    return p[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+char step_past_start(const char *__bidi_indexable s) _Pre(_Terminated(s)) {
+  if (s == __builtin_get_pointer_lower_bound(s))
+    return 0;
+  s++;
+  return s[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
