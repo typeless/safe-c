@@ -83,9 +83,12 @@ void checkSafeCDeclarations(Sema &S);
 /// when it is declared, so that every call after it reads the mark.
 void markSafeCTypesDeclaration(Sema &S, FunctionDecl *FD);
 /// A declaration in a types file that is neither safec.h nor a system header:
-/// one of a function no header declared before it (the compiler's implicit
-/// builtin does not count) declares nothing.
+/// one of a function no header declared before it (neither the compiler's
+/// implicit builtin nor safec.h's declaration counts) declares nothing.
 bool isSafeCTypesFileDeclaration(Sema &S, SourceLocation Loc);
+/// A location in the compiler's own safec.h, which the driver includes by
+/// full path, so it is not a system header.
+bool isSafeCResourceHeader(Sema &S, SourceLocation Loc);
 /// A library function that is not the C library's and that no types file
 /// restates: nothing says what it needs from its arguments.
 bool isSafeCUndescribedLibrary(Sema &S, const FunctionDecl *FD);

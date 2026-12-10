@@ -862,7 +862,7 @@ struct FieldRebinder : TreeTransform<FieldRebinder> {
 };
 } // namespace
 
-static bool isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
+bool clang::isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
   llvm::SmallString<128> H(
       S.getPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts()
           .ResourceDir);

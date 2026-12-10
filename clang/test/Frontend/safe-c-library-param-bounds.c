@@ -48,12 +48,13 @@ void poke_free(int *p) __attribute__((ownership_takes(poke, 1)));
 void poke_va(int n, ...);
 
 //--- sys/string.h
+typedef __SIZE_TYPE__ size_t;
 char *strerror(int e);
 
 //--- types/string_types.h
 #pragma clang safe_c types
 #include <string.h>
-char *strerror(int e);
+char *__null_terminated strerror(int e);
 
 //--- use.c
 #include <poke_types.h>
@@ -123,7 +124,7 @@ int main(void) {
 
 //--- libc_redeclared.c
 #include <string.h>
-char *strerror(int e);
+char *__null_terminated strerror(int e);
 int main(void) {
   return strerror(1) != 0; // expected-error {{'strerror' may write its text into one buffer every thread shares}}
 }

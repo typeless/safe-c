@@ -5596,9 +5596,9 @@ static void constSafeCSearchResult(Sema &S, CallExpr *TheCall,
     Const = !Elem.isNull() && Elem.isConstQualified();
   }
   if (!Const && TheCall->getNumArgs() > 0 &&
-      llvm::is_contained({"strchr", "strrchr", "strstr", "strpbrk", "memchr",
-                          "memrchr", "memmem", "strcasestr", "strnstr", "index",
-                          "rindex"},
+      llvm::is_contained({"strchr", "strrchr", "strchrnul", "strstr", "strpbrk",
+                          "memchr", "memrchr", "memmem", "strcasestr",
+                          "strnstr", "index", "rindex"},
                          N)) {
     const Expr *A = safec::peelBounds(TheCall->getArg(0));
     QualType T = A->getType();

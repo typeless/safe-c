@@ -7763,8 +7763,9 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
     New = ActOnTypedefDeclarator(S, D, DC, TInfo, Previous);
   } else if (R->isFunctionType()) {
     const bool DeclaresNothing =
-        InSafeCTypesFile && llvm::all_of(Previous, [](const NamedDecl *P) {
-          return P->isImplicit();
+        InSafeCTypesFile && llvm::all_of(Previous, [&](const NamedDecl *P) {
+          return P->isImplicit() ||
+                 isSafeCResourceHeader(*this, P->getLocation());
         });
     if (DeclaresNothing)
       Previous.clear();
