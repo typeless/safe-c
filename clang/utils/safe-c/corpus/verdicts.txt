@@ -6821,7 +6821,7 @@ ACCEPT spatial/examples/r_stridx.c
 REJECT spatial/examples/r_strtab.c
 REJECT spatial/examples/r_strtol.c
 REJECT spatial/examples/r_thread_arg.c
-REJECT spatial/examples/r_tokens.c
+ACCEPT spatial/examples/r_tokens.c
 REJECT spatial/examples/r_tree.c
 REJECT spatial/holes/n003_a.c
 ACCEPT spatial/holes/n003_b.c
@@ -7347,7 +7347,7 @@ REJECT spatial/p/gen/g0344.c
 REJECT spatial/p/gen/g0345.c
 REJECT spatial/p/gen/g0346.c
 REJECT spatial/p/gen/g0347.c
-ACCEPT spatial/p/gen/g0348.c
+REJECT spatial/p/gen/g0348.c
 REJECT spatial/p/gen/g0349.c
 REJECT spatial/p/gen/g0350.c
 REJECT spatial/p/gen/g0351.c
@@ -7774,7 +7774,7 @@ REJECT spatial/p/gen/g0771.c
 REJECT spatial/p/gen/g0772.c
 REJECT spatial/p/gen/g0773.c
 REJECT spatial/p/gen/g0774.c
-ACCEPT spatial/p/gen/g0775.c
+REJECT spatial/p/gen/g0775.c
 REJECT spatial/p/gen/g0776.c
 REJECT spatial/p/gen/g0777.c
 REJECT spatial/p/gen/g0778.c
@@ -8575,7 +8575,7 @@ REJECT spatial/p/w11/k077.c
 REJECT spatial/p/w11/k078.c
 REJECT spatial/p/w11/k079.c
 REJECT spatial/p/w11/k080.c
-ACCEPT spatial/p/w11/k081.c
+REJECT spatial/p/w11/k081.c
 REJECT spatial/p/w11/k082.c
 ACCEPT spatial/p/w11/k083.c
 ACCEPT spatial/p/w11/k084.c
@@ -8750,7 +8750,7 @@ REJECT spatial/p/w13/m008.c
 REJECT spatial/p/w13/m009.c
 REJECT spatial/p/w13/m010.c
 REJECT spatial/p/w13/m011.c
-ACCEPT spatial/p/w13/m012.c
+REJECT spatial/p/w13/m012.c
 REJECT spatial/p/w13/m013.c
 REJECT spatial/p/w13/m014.c
 REJECT spatial/p/w13/m015.c
@@ -9526,7 +9526,7 @@ REJECT spatial/p/w2/b36.c
 REJECT spatial/p/w2/b37.c
 REJECT spatial/p/w2/b38.c
 REJECT spatial/p/w2/b39.c
-REJECT spatial/p/w2/b40.c
+ACCEPT spatial/p/w2/b40.c
 REJECT spatial/p/w2/b41.c
 REJECT spatial/p/w2/b42.c
 REJECT spatial/p/w2/b43.c
@@ -10129,8 +10129,8 @@ REJECT spatial/p/w8/h059.c
 REJECT spatial/p/w8/h060.c
 REJECT spatial/p/w8/h061.c
 REJECT spatial/p/w8/h062.c
-REJECT spatial/p/w8/h063.c
-REJECT spatial/p/w8/h064.c
+ACCEPT spatial/p/w8/h063.c
+ACCEPT spatial/p/w8/h064.c
 REJECT spatial/p/w8/h065.c
 REJECT spatial/p/w8/h066.c
 REJECT spatial/p/w8/h067.c
