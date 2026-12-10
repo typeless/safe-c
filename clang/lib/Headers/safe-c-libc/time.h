@@ -2,18 +2,19 @@
    writes in _time.h: strftime's buffer is counted by its size, and a format
    or a string strptime parses or returns is terminated. time's pointer and
    nanosleep's remainder may be null, as POSIX allows. struct tm is restated
-   field for field, its zone name terminated, static and possibly null, on
-   Apple too, since a struct tm the program fills itself has none, so a call
-   that passes one (strptime) can be checked: glibc names the zone by
-   __USE_MISC, musl renames it by macro, and picolibc has one only under
-   __TM_ZONE. A function is restated under the condition its libc declares it
-   with, Apple's keyed on its _time.h, glibc's on __GLIBC__, picolibc's on
-   __PICOLIBC__ and musl's otherwise, so a strict mode gains no declaration
-   and clockid_t is named only where the libc defines it. A function Safe C
-   rejects by name (asctime, ctime, gmtime, localtime) is left out, since its
-   own error comes first, and so is a function no gate program calls (clock,
-   difftime, clock_getres and the rest). On a libc without a <time.h> this
-   file declares nothing. */
+   field for field, its zone name terminated and static, and off Apple
+   possibly null, since a struct tm the program fills itself has none
+   (Apple's field keeps its own nullability), so a call that passes one
+   (strptime) can be checked: glibc names the zone by __USE_MISC, musl
+   renames it by macro, and picolibc has one only under __TM_ZONE. A function
+   is restated under the condition its libc declares it with, Apple's keyed
+   on its _time.h, glibc's on __GLIBC__, picolibc's on __PICOLIBC__ and
+   musl's otherwise, so a strict mode gains no declaration and clockid_t is
+   named only where the libc defines it. A function Safe C rejects by name
+   (asctime, ctime, gmtime, localtime) is left out, since its own error comes
+   first, and so is a function no gate program calls (clock, difftime,
+   clock_getres and the rest). On a libc without a <time.h> this file
+   declares nothing. */
 #pragma once
 #if __has_include_next(<time.h>)
 #pragma clang diagnostic push
@@ -42,7 +43,7 @@ struct tm {
   int tm_yday;
   int tm_isdst;
   long tm_gmtoff;
-  char *__null_terminated _Static _Nullable tm_zone;
+  char *__null_terminated _Static tm_zone;
 };
 struct tm *(gmtime_r)(const time_t *t, struct tm *result);
 struct tm *(localtime_r)(const time_t *t, struct tm *result);

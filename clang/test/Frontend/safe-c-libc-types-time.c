@@ -6,32 +6,34 @@
 // musl's own condition, so a strict mode gains no declaration.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_GNU_SOURCE -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
-// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_GNU_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_GNU_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=ZONE,FULL
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=BASE --implicit-check-not=gmtime_r --implicit-check-not=localtime_r --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_XOPEN_SOURCE=700 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=MUSL-XOPEN --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_POSIX_C_SOURCE=200809L -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=MUSL-POSIX --implicit-check-not=strptime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_POSIX_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=MUSL-POSIX --implicit-check-not=strptime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_BSD_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=MUSL-BSD
-// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/glibc -D__USE_POSIX -D__USE_XOPEN -D__USE_MISC -D__USE_POSIX199309 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/glibc -D__USE_POSIX -D__USE_XOPEN -D__USE_MISC -D__USE_POSIX199309 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=ZONE,FULL
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/glibc -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=BASE --implicit-check-not=gmtime_r --implicit-check-not=localtime_r --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/glibc -D__GLIBC_USE_ISOC2X=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=GLIBC-C2X --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/glibc -D__USE_POSIX -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=GLIBC-POSIX --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime --implicit-check-not=timegm
-// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__BSD_VISIBLE=1 -D__XSI_VISIBLE=1 -D__POSIX_VISIBLE=1 -D_POSIX_TIMERS -D__TM_GMTOFF=__tm_gmtoff -D__TM_ZONE=__tm_zone -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__BSD_VISIBLE=1 -D__XSI_VISIBLE=1 -D__POSIX_VISIBLE=1 -D_POSIX_TIMERS -D__TM_GMTOFF=__tm_gmtoff -D__TM_ZONE=__tm_zone -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=ZONE,FULL
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-BASE --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__SVID_VISIBLE=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-SVID --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__GNU_VISIBLE=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-SVID --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__TM_ZONE=__tm_zone -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-ZONE --implicit-check-not=GMTOFF --implicit-check-not=gmtoff
-// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -verify %t/zone.c
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=APPLE-ZONE,FULL
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_ANSI_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=APPLE-ANSI --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_POSIX_C_SOURCE=200809L -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=APPLE-POSIX --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_POSIX_C_SOURCE=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=APPLE-POSIX1 --implicit-check-not=timegm --implicit-check-not=clock_gettime
-// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
-// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_DARWIN_FEATURE_CLOCK_GETTIME=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=APPLE-ZONE,FULL
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_DARWIN_FEATURE_CLOCK_GETTIME=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=APPLE-ZONE,FULL
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_DARWIN_FEATURE_CLOCK_GETTIME=0 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=APPLE-NOCLOCK --implicit-check-not=clock_gettime
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -pedantic -Werror -fsyntax-only -Xclang -verify %t/pedantic.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/empty -fsyntax-only -Xclang -verify %t/absent.c
 
-// FULL: FieldDecl {{.*}}tm_zone '{{(const )?}}char *__single __terminated_by(0) _Nullable {{\[\[}}clang::annotate_type(...)]]'
+// ZONE: FieldDecl {{.*}}tm_zone 'const char *__single __terminated_by(0) _Nullable {{\[\[}}clang::annotate_type(...)]]'
+// APPLE-ZONE: FieldDecl {{.*}}tm_zone 'char *__single __terminated_by(0) {{\[\[}}clang::annotate_type(...)]]'
 // FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}time.h{{.*}} time 'time_t (time_t *__single _Nullable)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} mktime 'time_t (struct tm *__single)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} strftime 'size_t (char *__single __counted_by(maxsize), size_t, const char *__single __terminated_by(0), const struct tm *__single)'
@@ -299,6 +301,11 @@ void f(void) {
 char *__null_terminated parse(const char *__null_terminated s, struct tm *tm) {
   return strptime(s, "%Y", tm);
 }
+
+//--- zone.c
+// expected-no-diagnostics
+#include <time.h>
+char zone(struct tm *t) { return t->tm_zone[0]; }
 
 //--- all.c
 #include <time.h>
