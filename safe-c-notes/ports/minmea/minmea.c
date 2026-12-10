@@ -63,11 +63,11 @@ bool minmea_check(const char *sentence, bool strict)
         // Extract checksum.
         sentence++;
         int upper = hex2int(*sentence);
-        if (upper == -1)
+        if (upper == -1 || !*sentence)
             return false;
         sentence++;
         int lower = hex2int(*sentence);
-        if (lower == -1)
+        if (lower == -1 || !*sentence)
             return false;
         sentence++;
         int expected = upper << 4 | lower;
@@ -463,8 +463,9 @@ enum minmea_sentence_id minmea_sentence_id(const char *sentence, bool strict)
         return MINMEA_INVALID;
 
     for (unsigned int i = 0; i < countof(sentence_id_map); i++) {
-        size_t n = strlen(sentence_id_map[i].str);
-        if (n >= 3 && !memcmp(type.sentence_id, __null_terminated_to_indexable(sentence_id_map[i].str), sizeof(type.sentence_id))) {
+        const char *str = sentence_id_map[i].str;
+        size_t n = strlen(str);
+        if (n >= 3 && !memcmp(type.sentence_id, __null_terminated_to_indexable(str), sizeof(type.sentence_id))) {
             return sentence_id_map[i].id;
         }
     }

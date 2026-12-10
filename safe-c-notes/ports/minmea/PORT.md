@@ -7,6 +7,7 @@ often on a microcontroller. `original/` is the code as it was.
 |---|---|
 | Unchanged code under `-fsafe-c` | 32 errors in 681 lines |
 | Port | no `__unsafe`; every parser keeps its signature |
+| Bounds | static mode: every access is proved at compile time, no checks at run time |
 | Against the original (`run.sh`) | 50,000 generated and damaged sentences: the same output, except where the original overflows (below) |
 | Original under ASan and UBSan, same input | no memory errors; two cases of undefined behaviour |
 
@@ -27,5 +28,10 @@ function that does the same on the sentence's bytes.
 **What Safe C stopped at while porting:** `*sentence++ != '$'` on an empty string steps a string pointer past its terminator, which C
 allows and Safe C does not; it is tested first now. `memset` over a `struct tm` (it holds a pointer) became `*tm = (struct tm){0}`.
 `timegm` had no rule in the compiler, like `mktime`; it has now.
+
+**For static bounds** three lines changed. The checksum's two hex digits are each tested for the terminator as well as with
+`hex2int`: `hex2int('\0')` is -1, but no contract can say that a result other than -1 means a non-zero argument (a condition has
+no `||`), so the step past the digit is not proved without the test. `minmea_sentence_id` reads the table's string into a local before
+`strlen` and `memcmp`, so the length it checks is the one the `memcmp` buffer has.
 
 minmea's own tests are not run: most of them test `minmea_scan` itself, and they need the `check` library.

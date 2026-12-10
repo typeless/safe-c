@@ -447,20 +447,23 @@ only: no tests, harnesses or benchmarks). The ports gate still builds them with
 `-fsafe-c-bounds=runtime`; a port moves to static mode when its count is 0.
 heatshrink's decoder is the first: the ports gate checks it in static mode and
 its run.sh builds it that way.
+minmea is the second (2026-12-10): the prover changes had brought it from 10
+to 3, three port edits (its PORT.md) took it to 0, and the ports gate checks
+it in static mode, with ownership on, and runs its run.sh on that build.
 
-| Port | Unproven before contracts | After contracts | Other errors |
-|---|---|---|---|
-| cjson | 324 | 325 | 0 |
-| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 0 |
-| inih | 41 | 41 | 0 |
-| jsmn | (header only, not counted) | | |
-| lwrb | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
-| lz4 | 13 | 13 | 0 |
-| minmea | 10 | 10 | 0 |
-| parson | 300 | 299 | 0 |
-| puff | 30 | 28 | 0 |
-| stb_image | 669 | 668 | 0 |
-| zlib | 1659 | 1623 | 105 (not fully ported, unchanged from runtime mode) |
+| Port | Unproven before contracts | After contracts | 2026-12-10 | Other errors |
+|---|---|---|---|---|
+| cjson | 324 | 325 | 146 | 0 |
+| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 16 (encoder) | 0 |
+| inih | 41 | 41 | 36 | 0 |
+| jsmn | (header only, not counted) | | | |
+| lwrb | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
+| lz4 | 13 | 13 | 12 | 0 |
+| minmea | 10 | 10 | 0 (static mode) | 0 |
+| parson | 300 | 299 | 176 | 0 |
+| puff | 30 | 28 | 27 | 0 |
+| stb_image | 669 | 668 | 604 | 0 |
+| zlib | 1659 | 1623 | not measured | 105 (not fully ported, unchanged from runtime mode) |
 
 "After" is 2026-12-03 with contracts and the prover changes above; only
 heatshrink's decoder uses contracts (see its PORT.md), the other drops come
