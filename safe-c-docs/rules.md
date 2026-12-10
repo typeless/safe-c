@@ -31,6 +31,9 @@ are they.
 - **Except:** a function whose `__unsafe` allows an attribute that needs it (`no_sanitize`, as in
   `_No_bounds_checks`, or `no_thread_safety_analysis`) keeps its ownership checks, and the error above does not apply
   to it.
+- **Not lifted:** a definition of a function that a system or legacy header or a types file declares
+  (`library-definition`) is an error inside `__unsafe` too, in either order: a call that names the library's
+  declaration would be checked against the library's facts, not against this body.
 
 ## 0. What is in the language
 

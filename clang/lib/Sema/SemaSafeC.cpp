@@ -128,572 +128,574 @@ void Sema::emitSafeCUnusedUnsafeWarnings() {
 
 namespace {
 /// A Safe C diagnostic registered at run time. Errors are issued as errors no
-/// flag or pragma can lower, and are ignored inside `__unsafe`; notes attach
-/// to the preceding error.
+/// flag or pragma can lower; a SafeCError is ignored inside `__unsafe`, and a
+/// SafeCErrorInUnsafeToo is not. Notes attach to the preceding error.
+enum SafeCDiagKind { SafeCError, SafeCErrorInUnsafeToo, SafeCNote };
+
 struct SafeCDiagInfo {
   const char *Key;
-  bool IsNote;
+  SafeCDiagKind Kind;
   const char *Text;
 };
 
 // New Safe C diagnostics go here. Say why the code is unsafe and what to
 // write instead; never suggest __unsafe first.
 const SafeCDiagInfo SafeCDiagTable[] = {
-    {"take-operand", false,
+    {"take-operand", SafeCError,
      "'_Take' moves a pointer out of a field or global and leaves "
      "null behind, so it needs a pointer that can be assigned, such as "
      "'_Take(n->next)'"},
-    {"take-nonnull", false,
+    {"take-nonnull", SafeCError,
      "'_Take' leaves null behind, so '%0' must be declared "
      "'_Nullable'"},
-    {"no-bounds-checks-needs-unsafe", false,
+    {"no-bounds-checks-needs-unsafe", SafeCError,
      "%0 is '_No_bounds_checks', which compiles it without run-time bounds "
      "checks; that is a promise only an audited function can make, so mark "
      "it '__unsafe' too (and say in a comment why every access is in bounds)"},
-    {"constructor-needs-unsafe", false,
+    {"constructor-needs-unsafe", SafeCError,
      "a '%0' function runs before or after 'main', in an order the linker "
      "picks, so it can run before the program's startup checks (that every "
      "struct the files pass between them has one definition); mark it "
      "'__unsafe', or call it from 'main'"},
-    {"outparam-local-type", true,
+    {"outparam-local-type", SafeCNote,
      "the callee stores a pointer without bounds into %0, but a local "
      "pointer carries them by default; declare it as '%1;'"},
-    {"tag-field-missing", false,
+    {"tag-field-missing", SafeCError,
      "the union is tagged by '%0', but the struct has no field of that name; "
      "name the field that holds the tag, as in '_Tagged_by(kind)'"},
-    {"tag-field-type", false,
+    {"tag-field-type", SafeCError,
      "the tag '%0' must be an integer or enum field, so its value can say "
      "which member is live"},
-    {"when-missing", false,
+    {"when-missing", SafeCError,
      "member %0 of a tagged union does not say when it is live; add "
      "'_When(VALUE)' with the tag values for which it holds data"},
-    {"when-duplicate", false,
+    {"when-duplicate", SafeCError,
      "tag value %0 is claimed by both %1 and %2; each value must name one "
      "live member"},
-    {"switch-not-exhaustive", false,
+    {"switch-not-exhaustive", SafeCError,
      "this switch on '%0' does not handle %1, a tag value of the union it "
      "describes; add 'case %1:' (or 'default:')"},
-    {"union-member-unchecked", false,
+    {"union-member-unchecked", SafeCError,
      "%select{reading|writing}0 %1 needs the tag '%2' known to be %3 here, "
      "or the union's bytes could be another member's; check it first (as in "
      "%select{'if (x.%2 == %3)' or 'case %3:'|'if (x.%2)'|'if (!x.%2)'}4)"
      "%select{|, or set it ('x.%2 = %3;') before writing}0"},
-    {"tagged-member-address", false,
+    {"tagged-member-address", SafeCError,
      "a pointer to %0 would outlive a change of the tag '%1', after which "
      "these bytes may be another member's (one that holds pointers); use the "
      "member by name, or copy its value out ('x = s.%2;')"},
-    {"wide-copy-unchecked", false,
+    {"wide-copy-unchecked", SafeCError,
      "%0 can write past the end of its destination, which nothing checks; "
      "use the size-bounded form, as in 'wcslcat(dst, src, N)' with N the "
      "destination's length in wide characters"},
-    {"union-member-untracked", false,
+    {"union-member-untracked", SafeCError,
      "%0 is reached through something whose tag cannot be followed here (an "
      "array element or a call result); take a pointer to the struct first "
      "('struct T *e = &a[i];') and check 'e''s tag before using 'e->...'"},
-    {"union-member-unwritten", false,
+    {"union-member-unwritten", SafeCError,
      "the tag '%1' now names %0, but %0 has not been written since the tag "
      "changed, so the union still holds another member's bytes; write %0 "
      "first"},
-    {"union-init-mismatch", false,
+    {"union-init-mismatch", SafeCError,
      "this initializer sets the tag to %0 but fills %1, which is not live "
      "for that tag; initialize the member the tag names"},
-    {"sort-size", false,
+    {"sort-size", SafeCError,
      "the element size must be the size of %0 (write it with 'sizeof'): with "
      "any other size the sort would mix or overrun its elements"},
-    {"void-over-pointers", false,
+    {"void-over-pointers", SafeCError,
      "%0 holds pointers, and as a 'void *' kept here its bytes could be "
      "overwritten (memcpy, memset, read), forging them; keep the pointer's "
      "own type, use 'const void *' if it is only read, or pass it "
      "directly in the call that needs 'void *'"},
-    {"realloc-pointers", false,
+    {"realloc-pointers", SafeCError,
      "%0 holds pointers, and the memory 'realloc' adds is not zeroed, so its "
      "pointers would be garbage; 'calloc' the larger array and move the "
      "elements over ('_Take' each owned pointer)"},
-    {"alloc-pointers", false,
+    {"alloc-pointers", SafeCError,
      "the memory %0 returns is not zeroed, and %1 holds pointers, which would "
      "be garbage; use 'calloc' (or 'malloc', which Safe C zeroes)"},
-    {"printf-star", false,
+    {"printf-star", SafeCError,
      "nothing checks that this buffer holds as many characters as '%%.*s' is "
      "told to print; print it with 'fwrite(p, 1, n, file)', or pass a "
      "terminated string ('__null_terminated')"},
-    {"scanf-size", false,
+    {"scanf-size", SafeCError,
      "this conversion can store %0 characters here, so the argument must be an "
      "array of at least that size; lower the width, or enlarge the array"},
-    {"scanf-arg", false,
+    {"scanf-arg", SafeCError,
      "scanf stores a whole value here unchecked; pass '&variable' of exactly "
      "the conversion's type, with no cast, that cannot be null"},
-    {"builtin-unchecked", false,
+    {"builtin-unchecked", SafeCError,
      "%0 is a compiler builtin that accesses memory without any check; call "
      "the library function it stands for ('memcpy', 'strlcpy', 'snprintf', or "
      "'<stdatomic.h>' operations on an '_Atomic' object)"},
-    {"free-handle", false,
+    {"free-handle", SafeCError,
      "a %0 is closed, not freed, and only its own library makes one; use "
      "'fclose', 'pclose' or 'closedir'"},
-    {"fn-promise", false,
+    {"fn-promise", SafeCError,
      "%0 of this function has different ownership or bounds annotations than "
      "in %1, so a call through the pointer would not be checked the same way; "
      "write the function's annotations in the pointer's type"},
-    {"lock-field", false,
+    {"lock-field", SafeCError,
      "a lock's fields are used only by its lock and unlock functions (marked "
      "'__unsafe'); a write here races with every thread that takes the lock"},
-    {"guard-not-shared", false,
+    {"guard-not-shared", SafeCError,
      "%0 is guarded by a lock each thread has its own copy of, or that is not a "
      "global, so holding it keeps no other thread out; guard it with a global "
      "lock"},
-    {"global-shared", false,
+    {"global-shared", SafeCError,
      "%0 can be changed by any thread, so two threads could race on it; "
      "declare it '_Thread_local' (one per thread, the same as now in a program "
      "with one thread), '_Atomic', '_Guarded_by(lock)', 'const' if it never "
      "changes, or mark it '__unsafe' if one thread sets it before the others "
      "start"},
-    {"fn-library-pointer", false,
+    {"fn-library-pointer", SafeCError,
      "%0 is checked only when called by name; call it inside a function of "
      "your own and use that one's address"},
-    {"block", false,
+    {"block", SafeCError,
      "blocks are not checked: what one captures may be gone when it runs; use "
      "a function and pass it what it needs"},
-    {"tag-address", false,
+    {"tag-address", SafeCError,
      "%0 is a tag: changing it through a pointer would leave the union holding "
      "another member's bytes; assign it by name, together with the member"},
-    {"address-of-wide-local", false,
+    {"address-of-wide-local", SafeCError,
      "the address of %0 is passed where a pointer to one element is stored, "
      "so %0 must be one too; declare it '__single' (as in 'T *__single "
      "_Owned _Nullable x')"},
-    {"library-unchecked", false,
+    {"library-unchecked", SafeCError,
      "nothing says how much memory %0 accesses or keeps, so this call cannot "
      "be checked; use a checked function ('snprintf', 'fread', 'strtol'), or "
      "write one wrapper for it that checks its sizes, with the call itself in "
      "'__unsafe'"},
-    {"library-undescribed", false,
+    {"library-undescribed", SafeCError,
      "nothing says how much memory %0 accesses or keeps through what this "
      "call passes it, so the call cannot be checked; describe %0's "
      "parameters in a types file (a header that starts with '#pragma clang "
      "safe_c types' and includes %0's header)"},
-    {"library-undescribed-function", false,
+    {"library-undescribed-function", SafeCError,
      "no types file describes %0, so nothing says what it needs from its "
      "arguments; describe %0 in a types file (a header that starts with "
      "'#pragma clang safe_c types', includes the header that declares %0, and "
      "declares %0 again)"},
-    {"library-unchecked-ncmp", false,
+    {"library-unchecked-ncmp", SafeCError,
      "%0 is checked only with strings ('__null_terminated'), and this "
      "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
      "which checks the length against both buffers"},
-    {"builtin-unchecked-name", false,
+    {"builtin-unchecked-name", SafeCError,
      "'%0' is a compiler builtin that accesses memory without any check; use "
      "'<stdatomic.h>' operations on an '_Atomic' object"},
-    {"tag-init-unknown", false,
+    {"tag-init-unknown", SafeCError,
      "the tag %0 is known only at run time, so the member initialized beside "
      "it may be the wrong one; set them together in a branch for each value"},
-    {"tag-unpaired", false,
+    {"tag-unpaired", SafeCError,
      "after this the tag %0 says one member is live while the union still "
      "holds another's bytes; assign a constant tag, and make the very next "
      "statement write the member it selects, in the same object"},
-    {"printf-n", false,
+    {"printf-n", SafeCError,
      "'%%n' stores through a pointer nothing checks; use the value 'printf' "
      "returns"},
-    {"valist", false,
+    {"valist", SafeCError,
      "nothing checks these arguments against the format; write one function "
      "marked 'format(printf, ...)' that passes its own format and '...' on "
      "once, between 'va_start' and 'va_end'"},
-    {"tagged-pointers", false,
+    {"tagged-pointers", SafeCError,
      "a tag is not checked for a union that holds pointers; use a struct with "
      "one field per member and leave the others null"},
-    {"alloca", false,
+    {"alloca", SafeCError,
      "'alloca' is checked only with a constant size and in a function with no "
      "variable-length array; use a fixed-size array, or 'malloc' and 'free'"},
-    {"out-arg", false,
+    {"out-arg", SafeCError,
      "%0 writes through this pointer unchecked; pass '&variable' of a plain "
      "local variable and copy the value where it belongs after the call"},
-    {"over-aligned", false,
+    {"over-aligned", SafeCError,
      "%0 needs more alignment than 'malloc' gives, so this pointer may be "
      "misaligned; use a type with at most 16-byte alignment"},
-    {"aligned-typedef", false,
+    {"aligned-typedef", SafeCError,
      "an 'aligned' type alias changes what a pointer to it promises without "
      "a cast Safe C can check; put '_Alignas' on the variable or field"},
-    {"vla-type-name", false,
+    {"vla-type-name", SafeCError,
      "a run-time array length in a cast or compound literal's type is not "
      "checked; give the length to a local variable-length array, or use a "
      "pointer to the element"},
-    {"offsetof-index", false,
+    {"offsetof-index", SafeCError,
      "'offsetof' with an index known only at run time is not supported; use "
      "a constant index, or add the element's offset times its size"},
-    {"vla-pointer", false,
+    {"vla-pointer", SafeCError,
      "the length in this pointer's type (%0) is not checked against what it "
      "points to; use a pointer to the element with '__counted_by(n)'"},
-    {"flex-bytes", false,
+    {"flex-bytes", SafeCError,
      "%0 keeps the length of its own array, so writing its bytes can make the "
      "length wrong; assign its fields by name"},
-    {"unsafe-function", false, "'%0' %1; use %2"},
-    {"order", false,
+    {"unsafe-function", SafeCError, "'%0' %1; use %2"},
+    {"order", SafeCError,
      "C does not say which side of this runs first, and one reads a pointer "
      "from memory that the other may change or free; do it in two statements"},
-    {"count-group-base", false,
+    {"count-group-base", SafeCError,
      "a pointer and its count are set together, through a plain variable "
      "('p->n', 's.n'); make a pointer to the element first"},
-    {"count-group-between", false,
+    {"count-group-between", SafeCError,
      "a pointer and its count are set together, with nothing between them; "
      "move this before or after them, or use '_Set'"},
-    {"count-behind", false,
+    {"count-behind", SafeCError,
      "a count behind a pointer can be changed through another name; pass the "
      "count by value and return the new one"},
-    {"take-shared-count", false,
+    {"take-shared-count", SafeCError,
      "the count of %0 is also the count of another pointer, which '_Take' would "
      "change; give each its own count"},
-    {"main-count", false,
+    {"main-count", SafeCError,
      "the only count 'main' is given is 'argc'"},
-    {"printf-format", false,
+    {"printf-format", SafeCError,
      "the format is a string literal, so that what it prints can be checked; "
      "write it in the call ('\"%%s\"' prints a string)"},
-    {"scanf-plain", false,
+    {"scanf-plain", SafeCError,
      "scanf writes whatever the address is; pass '&' of a local variable that "
      "is not a count, or the name of a local array, or read a line with "
      "'fgets' and convert it ('strtol')"},
-    {"terminator-step", false,
+    {"terminator-step", SafeCError,
      "this may overwrite the terminator of a string; assign a character "
      "instead"},
-    {"string-alias", false,
+    {"string-alias", SafeCError,
      "this buffer is checked for its terminator before the call, and %0 could "
      "change it after that; pass a string ('__null_terminated'), or a local "
      "array that no other argument can reach"},
-    {"string-result", false,
+    {"string-result", SafeCError,
      "the result is a string inside a buffer that can still be changed; search "
      "a string ('__null_terminated'), or use 'str_find' (text.h)"},
-    {"printf-single", false,
+    {"printf-single", SafeCError,
      "'%%s' reads until a zero byte, and nothing says this pointer has one; "
      "declare it '__null_terminated' (a 'const char *' already is)"},
-    {"format-pointer", false,
+    {"format-pointer", SafeCError,
      "only a function can check its arguments against a format, and this is "
      "not one; call the function by name"},
-    {"range-designator", false,
+    {"range-designator", SafeCError,
      "'[a ... b] = x' runs 'x' once and copies the result into every "
      "element, so an owner or a call there would be shared by all of them; "
      "use a constant, or set the elements in a loop"},
-    {"vla-pointers", false,
+    {"vla-pointers", SafeCError,
      "a variable-length array is not zeroed, and %0 holds pointers, which "
      "would be garbage; use a fixed size, or 'calloc'"},
-    {"atomic-pointer", false,
+    {"atomic-pointer", SafeCError,
      "this pointer's bounds are not checked by an atomic operation; pass "
      "'&variable' or '&s.field', or store it in a '__single' pointer first"},
-    {"returns-one-char", false,
+    {"returns-one-char", SafeCError,
      "this returns a pointer into a buffer as a pointer to one %0, so the "
      "caller can neither read it as a string nor index past it; return the "
      "index instead, or give the result a size ('__counted_by')"},
-    {"alloc-size-differs", false,
+    {"alloc-size-differs", SafeCError,
      "an earlier declaration of %0 gives 'alloc_size' different sizes, and "
      "its callers took their bounds from it; give every declaration the "
      "same 'alloc_size'"},
-    {"alloc-size-redecl", false,
+    {"alloc-size-redecl", SafeCError,
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
-    {"types-file-alone", false,
+    {"types-file-alone", SafeCError,
      "a types file adds contracts to a system or legacy header's "
      "declarations; no such header declares %0 before here"},
-    {"library-definition", false,
+    {"library-definition", SafeCErrorInUnsafeToo,
      "%0 is declared by a system or legacy header or a types file, so it is "
      "not compiled as Safe C; declare a Safe C function in a Safe C header"},
-    {"library-note-declared", true, "declared here"},
-    {"types-file", false,
+    {"library-note-declared", SafeCNote, "declared here"},
+    {"types-file", SafeCError,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
      "safe_c types' (types.md)"},
-    {"redeclared", false,
+    {"redeclared", SafeCError,
      "%0 is a library function; include its header, whose declaration says "
      "what it accesses"},
-    {"cast-incomplete", false,
+    {"cast-incomplete", SafeCError,
      "%0 is not complete here, so nothing says what the memory holds; move "
      "the cast after the struct's definition"},
-    {"init-override", false,
+    {"init-override", SafeCError,
      "this replaces part of a value given whole earlier in the same braces, "
      "and the rest may depend on it; assign it after the declaration"},
-    {"count-address", false,
+    {"count-address", SafeCError,
      "%0 is the count of another field, and a write through its address would "
      "not be checked; use a local variable and assign '%0' from it"},
-    {"flex-cast", false,
+    {"flex-cast", SafeCError,
      "nothing says the memory behind this pointer has the array that %0 ends "
      "with, or its length; allocate a %0 and fill it field by field"},
-    {"flex-nested", false,
+    {"flex-nested", SafeCError,
      "%0 ends in an array whose length is a field, and inside another struct "
      "that length is not checked; keep a pointer to it"},
-    {"nested-count", false,
+    {"nested-count", SafeCError,
      "%0 holds the count of another field, so replacing it whole would change "
      "that count unseen; assign its fields one by one"},
-    {"vla-param", false,
+    {"vla-param", SafeCError,
      "a parameter whose row length is another parameter is not checked; pass "
      "one row at a time, or a flat array with '__counted_by(rows * cols)'"},
-    {"vector-index", false,
+    {"vector-index", SafeCError,
      "the lane index of a vector is not checked; use a constant, or store the "
      "vector into an array first"},
-    {"restrict", false,
+    {"restrict", SafeCError,
      "'restrict' promises that nothing else reaches this memory, and nothing "
      "checks it; leave it out"},
-    {"atomic-member", false,
+    {"atomic-member", SafeCError,
      "a field of an '_Atomic' struct is accessed without synchronization; load "
      "or store the whole struct"},
-    {"strerror-shared", false,
+    {"strerror-shared", SafeCError,
      "'strerror' may write its text into one buffer every thread shares, so "
      "two threads calling it race; use 'perror', or print 'errno' as a "
      "number"},
-    {"atomic-bool", false,
+    {"atomic-bool", SafeCError,
      "an '_Atomic _Bool' is not supported yet; use an '_Atomic int' holding 0 "
      "or 1"},
-    {"unchecked-copy", false,
+    {"unchecked-copy", SafeCError,
      "%0 holds state its library or an '__unsafe' function manages (an "
      "'_Unchecked' or library-private pointer), so a copy would share it and "
      "both could free it; pass a pointer to the one you have"},
-    {"promise-redecl", false,
+    {"promise-redecl", SafeCError,
      "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
      "its earlier declaration does not make; calls checked before here did "
      "not rely on it; put it on the first declaration"},
-    {"malloc-attr", false,
+    {"malloc-attr", SafeCError,
      "'malloc' promises fresh memory and nothing checks it; use "
      "'alloc_size', whose body Safe C checks returns only fresh memory"},
-    {"lock-annot-redecl", false,
+    {"lock-annot-redecl", SafeCError,
      "%0 gains a lock annotation its earlier declaration does not have; a "
      "pointer to it taken before here would skip the lock; put the "
      "annotation on the first declaration"},
-    {"macro-protected", false,
+    {"macro-protected", SafeCError,
      "%select{redefining|undefining}0 %1 changes what %select{the system "
      "header|Safe C}2 defined, and nothing checks the new meaning; use a name "
      "of your own"},
-    {"packed-member-addr", false,
+    {"packed-member-addr", SafeCError,
      "the address of %0 in packed %1 may not be aligned for its type; copy "
      "the field into a local, or take it as a 'char *' or 'void *'"},
-    {"cast-align", false,
+    {"cast-align", SafeCError,
      "%0 needs stricter alignment than %1 has, and the address may not have "
      "it; 'memcpy' the bytes into a variable of type %0"},
-    {"not-in-safe-c", false,
+    {"not-in-safe-c", SafeCError,
      "Safe C has no rules for this ('%0'), so nothing would check it; write it "
      "with ordinary statements, expressions and casts"},
-    {"pragma-not-in-safe-c", false,
+    {"pragma-not-in-safe-c", SafeCError,
      "Safe C has no rules for '#pragma %0', which may change what names or "
      "memory mean; remove it"},
-    {"type-not-in-safe-c", false,
+    {"type-not-in-safe-c", SafeCError,
      "Safe C has no rules for this kind of type ('%0')"},
-    {"attr-not-in-safe-c", false,
+    {"attr-not-in-safe-c", SafeCError,
      "Safe C has no rules for the attribute '%0', which may change what the "
      "compiler believes; remove it"},
-    {"partial-pointer", false,
+    {"partial-pointer", SafeCError,
      "%0 holds pointers, so it is copied or cleared only whole: the size must "
      "be 'n * sizeof' of it"},
-    {"const-end", false,
+    {"const-end", SafeCError,
      "%0 would set a pointer that can write to text that must not change; pass "
      "NULL for the end, and use 'str_int' (text.h) to know where a number ends"},
-    {"library-field", false,
+    {"library-field", SafeCError,
      "the fields of %0 belong to the library; use its functions"},
-    {"library-redeclaration", false,
+    {"library-redeclaration", SafeCError,
      "%0 is a C library function of type %1; a Safe C declaration cannot "
      "give it another type"},
-    {"cast-to-atomic", false,
+    {"cast-to-atomic", SafeCError,
      "a cast converts to the non-atomic type; cast to %0 instead of %1"},
-    {"atomic-cast", false,
+    {"atomic-cast", SafeCError,
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
-    {"private-field", false,
+    {"private-field", SafeCError,
      "%0 is a field of %1, which is '_Private': its fields are used only "
      "inside '__unsafe', by the functions that keep its promises; call them "
      "instead"},
-    {"main-args-const", false,
+    {"main-args-const", SafeCError,
      "the strings in %0 are read only, since any thread may be handed one; "
      "declare them 'const char', as in 'const char *__null_terminated _Static "
      "const *__counted_by(argc) argv', or write 'char **argv'"},
-    {"library-global", false,
+    {"library-global", SafeCError,
      "%0 is a variable of the C library that any thread may change, so two "
      "threads could race on it; use it only inside '__unsafe' while one thread "
      "runs (as 'getopt' and 'optind' are used before threads start)"},
-    {"atomic-init", false,
+    {"atomic-init", SafeCError,
      "'atomic_init' is not an atomic operation, so another thread's atomic "
      "access races with it; assign it ('x = 0;' is atomic) or use 'atomic_store'"},
-    {"sync-copy", false,
+    {"sync-copy", SafeCError,
      "%0 holds an '_Atomic' or a lock, and copying, assigning or clearing it "
      "whole touches them without the atomic operations or the lock; use its "
      "fields one by one with atomic operations"},
-    {"guarded-released", false,
+    {"guarded-released", SafeCError,
      "%0 is guarded by a lock that %1 gives back, so %1 could use this pointer "
      "after unlocking; pass a copy of the value, or keep the lock in the caller"},
-    {"lock-init", false,
+    {"lock-init", SafeCError,
      "%0 is a lock, and a lock that is not initialized may lock nothing; "
      "initialize it, as in '= MUTEX_INIT'"},
-    {"guarded-result", false,
+    {"guarded-result", SafeCError,
      "%0 is guarded by a lock, and this call returns a pointer that may be into "
      "it, which could be used after the lock is given back; read what you need "
      "under the lock, or pass it to a function that returns a number"},
-    {"guarded-address", false,
+    {"guarded-address", SafeCError,
      "%0 is guarded by a lock, and a pointer to it kept here could be used "
      "without the lock; pass '&%0' directly to the function that needs it"},
-    {"owned-in-union", false,
+    {"owned-in-union", SafeCError,
      "%0 is an '_Owned' member of a union, so another member could read and "
      "free the same pointer (a tag does not make a union of pointers checked); "
      "use a struct with one field per member and leave the others null"},
-    {"wide-format", false,
+    {"wide-format", SafeCError,
      "%0 is not checked: nothing compares its arguments with its format (wide "
      "formats have no checking in the compiler); format with 'snprintf' and "
      "convert, or pass the text to 'fputws'"},
-    {"compound-literal-store", false,
+    {"compound-literal-store", SafeCError,
      "this compound literal's storage ends with the block it is written in, "
      "and the pointer assigned here may outlive it; declare it as a named "
      "variable in the block where the pointer is used (as in "
      "'int vals[] = {1, 2};'), or initialize a new pointer with it"},
     // Static bounds (SemaSafeCBounds.cpp): an access the compiler cannot
     // prove in bounds; no check is inserted for it.
-    {"bounds-subscript", false, "Safe C cannot prove '%0' for '%1'%2"},
-    {"bounds-subscript-unknown", false,
+    {"bounds-subscript", SafeCError, "Safe C cannot prove '%0' for '%1'%2"},
+    {"bounds-subscript-unknown", SafeCError,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|it does not know where '%1' points in its bounds "
      "here}2"},
-    {"bounds-deref", false,
+    {"bounds-deref", SafeCError,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|'%1' may point outside its bounds here}2"},
-    {"bounds-member", false,
+    {"bounds-member", SafeCError,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|'%1' may point outside its bounds here}2"},
-    {"bounds-single", false,
+    {"bounds-single", SafeCError,
      "Safe C cannot prove '%0' points to a whole element, as a pointer "
      "without bounds must: %select{it does not know the bounds of '%1' "
      "here|'%1' may point outside its bounds here}2"},
-    {"bounds-indexable", false,
+    {"bounds-indexable", SafeCError,
      "Safe C cannot prove '%0' does not move an '__indexable' pointer below "
      "its start"},
-    {"bounds-call", false,
+    {"bounds-call", SafeCError,
      "Safe C cannot prove the buffer passed to %select{|the C library "
      "function }0'%1' holds as much as the size or count passed with it"},
-    {"bounds-count-assign", false,
+    {"bounds-count-assign", SafeCError,
      "Safe C cannot prove the pointer assigned here holds as many elements as "
      "its count says"},
-    {"bounds-ctype", false,
+    {"bounds-ctype", SafeCError,
      "Safe C cannot prove the argument of '%0' is EOF or an unsigned char's "
      "value (-1 to 255)"},
-    {"bounds-flex", false,
+    {"bounds-flex", SafeCError,
      "Safe C cannot prove the count of the flexible array member fits the "
      "memory the pointer has"},
-    {"bounds-term-step", false,
+    {"bounds-term-step", SafeCError,
      "Safe C cannot prove '%0' does not step past the terminator"},
-    {"bounds-term-assign", false,
+    {"bounds-term-assign", SafeCError,
      "Safe C cannot prove '%0' does not overwrite the terminator"},
-    {"bounds-term-from", false,
+    {"bounds-term-from", SafeCError,
      "Safe C cannot prove a terminator lies within the pointer's bounds; "
      "finding one would be a search at run time"},
-    {"bounds-note-check", true, "check it before the access, for example: %0"},
-    {"bounds-note-param", true,
+    {"bounds-note-check", SafeCNote, "check it before the access, for example: %0"},
+    {"bounds-note-param", SafeCNote,
      "'%0' is a parameter: check it in this function, for example: %1 or "
      "have the caller pass '&%2[%0]' instead of '%2' and '%0'"},
-    {"bounds-note-unknown", true,
+    {"bounds-note-unknown", SafeCNote,
      "Safe C knows the bounds of arrays, of '__counted_by' and '__sized_by' "
      "pointers, and of local pointers set from them at a known offset"},
-    {"bounds-note-offset", true,
+    {"bounds-note-offset", SafeCNote,
      "index the object from its start ('v[i]') and check the index, as in "
      "'if (i >= n) return -1;'"},
-    {"bounds-note-call", true,
+    {"bounds-note-call", SafeCNote,
      "compare the size or count with the buffer's before the call (for an "
      "array, 'sizeof' gives it)"},
-    {"bounds-note-count-assign", true,
+    {"bounds-note-count-assign", SafeCNote,
      "assign a count the pointer is known to hold, such as the count it came "
      "with"},
-    {"bounds-note-ctype", true,
+    {"bounds-note-ctype", SafeCNote,
      "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
-    {"bounds-note-param-pre", true,
+    {"bounds-note-param-pre", SafeCNote,
      "'%0' is a parameter: check it in this function, for example: %1 or "
      "have the caller pass '&%2[%0]' instead of '%2' and '%0', or have its "
      "callers prove it: '_Pre(%3)' on the function"},
-    {"bounds-note-field", true,
+    {"bounds-note-field", SafeCNote,
      "check it before the access, for example: %0 or keep it true for every "
      "%1 with '_Invariant(%2)' after its closing brace"},
-    {"bounds-note-result", true,
+    {"bounds-note-result", SafeCNote,
      "check it before the access, for example: %0 or have %1 promise a bound "
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
     // Contracts (SemaSafeCBounds.cpp): _Pre, _Post and _Invariant.
-    {"contract-cond", false,
+    {"contract-cond", SafeCError,
      "'%0' cannot be in a %select{_Pre|_Post|_Invariant}1 condition, which "
      "compares %select{parameters|parameters and 'return'|fields of the "
      "struct}1, integer constants and 'sizeof', added and subtracted, joined "
      "by '&&'"},
-    {"contract-shape", false,
+    {"contract-shape", SafeCError,
      "each comparison in a %select{_Pre|_Post|_Invariant}0 may relate at most "
      "two values, each used once, and constants (as in 'off + 4 <= n')"},
-    {"contract-type", false,
+    {"contract-type", SafeCError,
      "'%0' is not an integer: contracts compare integers"},
-    {"contract-terminated", false,
+    {"contract-terminated", SafeCError,
      "_Terminated takes a parameter or 'return' that points to bytes"},
-    {"contract-writes", false,
+    {"contract-writes", SafeCError,
      "%select{_Writes|_WritesZero}0 takes pointer parameters"},
-    {"contract-writes-body", false,
+    {"contract-writes-body", SafeCError,
      "%0 may store through memory its _Writes does not list"},
-    {"contract-writes-zero", false,
+    {"contract-writes-zero", SafeCError,
      "%0 stores a value other than 0 through '%1', which _WritesZero lists"},
-    {"restrict-indirect", false,
+    {"restrict-indirect", SafeCError,
      "%0 has a 'restrict' parameter, which Safe C checks at each call; call "
      "it directly"},
-    {"restrict-overlap", false,
+    {"restrict-overlap", SafeCError,
      "Safe C cannot prove that '%0' and '%1' point into different objects, "
      "as 'restrict' on %2 requires"},
-    {"contract-field", false,
+    {"contract-field", SafeCError,
      "'%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps "
      "when written|it is volatile or atomic, so it can change between "
      "reads}1"},
-    {"contract-big", false, "'%0' is too large for a contract"},
-    {"contract-unused", false,
+    {"contract-big", SafeCError, "'%0' is too large for a contract"},
+    {"contract-unused", SafeCError,
      "this comparison names no %select{parameter|parameter or 'return'|field}0"
      ", so it says nothing about %select{a call|a call|the struct}0"},
-    {"contract-return-type", false,
+    {"contract-return-type", SafeCError,
      "'return' in a _Post names the result of %0, which is not an integer"},
-    {"contract-main", false,
+    {"contract-main", SafeCError,
      "main is called by the system, which proves no _Pre"},
-    {"call-no-prototype", false,
+    {"call-no-prototype", SafeCError,
      "a call through %0, a function type without a prototype, can pass the "
      "wrong number of arguments; give the pointer's type a parameter list"},
-    {"contract-late", false,
+    {"contract-late", SafeCError,
      "%0 gets a contract after it is used or defined; what was checked before "
      "here did not use it; put it on a declaration before the first use"},
-    {"contract-pre", false, "Safe C cannot prove '%0' for this call to %1"},
-    {"contract-pre-unnamed", false, "Safe C cannot prove '%0' for this call"},
-    {"contract-note-pre", true, "the precondition is written here"},
-    {"contract-note-pre-check", true,
+    {"contract-pre", SafeCError, "Safe C cannot prove '%0' for this call to %1"},
+    {"contract-pre-unnamed", SafeCError, "Safe C cannot prove '%0' for this call"},
+    {"contract-note-pre", SafeCNote, "the precondition is written here"},
+    {"contract-note-pre-check", SafeCNote,
      "check it before the call, for example: %0"},
-    {"contract-target", false,
+    {"contract-target", SafeCError,
      "_Pre and _Post apply to a function or a pointer to a function"},
-    {"contract-pre-convert", false,
+    {"contract-pre-convert", SafeCError,
      "this function has a _Pre, which a call through the converted pointer "
      "would not prove; call it directly, or declare the pointer with the same "
      "_Pre and _Post"},
-    {"contract-post", false, "Safe C cannot prove '%0' at this return from %1"},
-    {"contract-note-post", true, "the function promises it here"},
-    {"contract-note-post-check", true,
+    {"contract-post", SafeCError, "Safe C cannot prove '%0' at this return from %1"},
+    {"contract-note-post", SafeCNote, "the function promises it here"},
+    {"contract-note-post-check", SafeCNote,
      "return here only after a check that rules out '%0'"},
-    {"contract-post-param", false,
+    {"contract-post-param", SafeCError,
      "%0 is named in the _Post of %1, a promise about the value the caller "
      "passed, so the body may not %select{assign it|take its address}2"},
-    {"contract-post-end", false,
+    {"contract-post-end", SafeCError,
      "%0 can reach the end of its body without a return, where its _Post is "
      "not proven"},
-    {"invariant-write", false,
+    {"invariant-write", SafeCError,
      "Safe C cannot prove '%0' after this write to '%1', as the invariant of "
      "%2 requires"},
-    {"invariant-note", true, "the invariant is written here"},
-    {"invariant-note-check", true,
+    {"invariant-note", SafeCNote, "the invariant is written here"},
+    {"invariant-note-check", SafeCNote,
      "check the new value first, for example: %0"},
-    {"invariant-note-take", true,
+    {"invariant-note-take", SafeCNote,
      "taking '%0' sets '%1' to 0; set %2 first"},
-    {"invariant-init", false,
+    {"invariant-init", SafeCError,
      "Safe C cannot prove '%0' for this initializer of %1, as its invariant "
      "requires"},
-    {"invariant-init-unknown", false,
+    {"invariant-init-unknown", SafeCError,
      "Safe C cannot read this initializer of %0 to prove its invariant; "
      "initialize each field by name"},
-    {"invariant-zero", false,
+    {"invariant-zero", SafeCError,
      "%0 starts as zero bytes here, which break its invariant '%1'; give it "
      "values that satisfy it"},
-    {"invariant-uninit", false,
+    {"invariant-uninit", SafeCError,
      "'%0' holds %1, which has an invariant: give it an initializer that "
      "satisfies it"},
-    {"invariant-self-init", false,
+    {"invariant-self-init", SafeCError,
      "'%0' is read in its own initializer, before it holds a value its "
      "invariant is true of"},
-    {"invariant-address", false,
+    {"invariant-address", SafeCError,
      "the address of '%0' would let it change without the check its struct's "
      "invariant needs; copy it to a local"},
-    {"invariant-union", false,
+    {"invariant-union", SafeCError,
      "%0 holds %1, which has an invariant, so it cannot be in a union: a write "
      "to another member would change its fields without the check"},
-    {"invariant-note-bytes", true,
+    {"invariant-note-bytes", SafeCNote,
      "%0 has an invariant (_Invariant), so its bytes change only through "
      "checked writes to its fields"},
 };
@@ -711,11 +713,12 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
   assert(It != Table.end() && "unknown Safe C diagnostic key");
   const SafeCDiagInfo &D = *It->second;
   DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
-  if (D.IsNote)
+  if (D.Kind == SafeCNote)
     return Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
                          diag::Severity::Fatal, D.Text,
                          DiagnosticIDs::CLASS_NOTE)));
-  bool InUnsafe = inSafeCUnsafeParse() || isInSafeCUnsafeRegion(Loc);
+  bool InUnsafe = D.Kind == SafeCError &&
+                  (inSafeCUnsafeParse() || isInSafeCUnsafeRegion(Loc));
   if (InUnsafe)
     noteSafeCUnsafeRegionUsed(Loc);
   else

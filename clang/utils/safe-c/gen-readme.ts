@@ -197,8 +197,8 @@ function rules(): string {
   const attrs = names(between(attr, "// Known: checked by their own rules", "default:"), /AT_(\w+):/g);
   const type = readFileSync(join(root, "clang/lib/Sema/SemaType.cpp"), "utf8");
   const typeAttrs = names(between(type, "// Safe C: only type attributes it has rules for.", "default:"), /AT_(\w+):/g);
-  const diags = [...sema.matchAll(/\{"([a-z0-9-]+)",\s*(true|false),\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\}/g)]
-    .filter((m) => m[2] === "false")
+  const diags = [...sema.matchAll(/\{"([a-z0-9-]+)",\s*(SafeC\w+),\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\}/g)]
+    .filter((m) => m[2] !== "SafeCNote")
     .map((m) => [m[1], [...m[3].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]).join("")]);
   if (stmts.length < 40 || casts.length < 20 || attrs.length < 30 || diags.length < 50 || decls.length < 12 || types.length < 10)
     throw new Error(`rules: parsed too little (${stmts.length} ${casts.length} ${attrs.length} ${diags.length})`);
