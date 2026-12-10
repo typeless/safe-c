@@ -449,6 +449,7 @@ set(safe_c_libc_files
   safe-c-libc/stdlib.h
   safe-c-libc/string.h
   safe-c-libc/strings.h
+  safe-c-libc/time.h
   )
 
 set(zos_wrapper_files
