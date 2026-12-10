@@ -1,5 +1,6 @@
 // Safe C types for zlib: for each function, what it frees, keeps, and reads
 // or writes. The header itself is zlib's own, unchanged.
+#pragma once
 #include_next <zlib.h>
 #pragma clang safe_c types
 

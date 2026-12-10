@@ -1,6 +1,7 @@
 // Safe C types for SQLite: connections made by sqlite3_open and closed by
 // sqlite3_close_v2, statements made by sqlite3_prepare_v2 and freed by
 // sqlite3_finalize. Line numbers are the macOS SDK's sqlite3.h (3.51).
+#pragma once
 #include_next <sqlite3.h>
 #pragma clang safe_c types
 

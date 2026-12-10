@@ -4,6 +4,7 @@
 // PCRE2_CODE_UNIT_WIDTH is (the program defines it, 8, before including);
 // these are the _8 names its macros map to. Citations are PCRE2 10.49's man
 // pages (pcre2api.3 by line, the per-function pages by name).
+#pragma once
 #include_next <pcre2.h>
 #pragma clang safe_c types
 

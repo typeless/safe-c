@@ -36,6 +36,10 @@ for f in "$H"/tests/*.c; do
     [ $st = 0 ] || { echo "FAIL $(basename "$f"): exit $st"; cat "$exe.err" | head -3; bad=1; }
   fi
 done
+for h in $(find "$H" -name '*.h' | sort); do
+  grep -qE '^#pragma once|^#ifndef SAFEC_TYPES_' "$h" ||
+    { echo "FAIL ${h#$H/}: no '#pragma once' or SAFEC_TYPES_ guard, so a second include restates it"; bad=1; }
+done
 # A glob that matches nothing would check nothing.
 [ $n -ge 2 ] || { echo "only $n programs found"; bad=1; }
 echo "types: $n programs, $skipped skipped"

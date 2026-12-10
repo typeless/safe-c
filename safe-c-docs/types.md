@@ -8,6 +8,7 @@ file** supplies them without changing the library or your code, like a TypeScrip
 
 ```c
 // safe-c-types/zlib.h
+#pragma once                      // a second include restates nothing
 #include_next <zlib.h>            // the library's own header, unchanged
 #pragma clang safe_c types        // what follows is believed: one line to audit
 
@@ -24,6 +25,7 @@ A library like FFmpeg, whose objects are made and freed by its own functions:
 
 ```c
 // safe-c-types/libavutil/frame.h
+#pragma once
 #include_next <libavutil/frame.h>
 #pragma clang safe_c types
 

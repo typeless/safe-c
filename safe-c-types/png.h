@@ -9,6 +9,7 @@
      and png_set_read_fn keep the FILE* / io pointer inside the png struct, and
      errors longjmp through png_jmpbuf. A program that needs it goes in a
      '__unsafe' function. */
+#pragma once
 #include_next <png.h>
 #pragma clang safe_c types
 

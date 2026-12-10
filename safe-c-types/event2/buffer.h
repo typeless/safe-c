@@ -9,6 +9,7 @@
 // buffer as both does), and evbuffer_add_reference and the other calls that
 // keep the caller's memory. evbuffer_add_printf is left out: Safe C gives a
 // function with '...' no ownership rule unless it is '__unsafe'.
+#pragma once
 #include_next <event2/buffer.h>
 #pragma clang safe_c types
 

@@ -2,6 +2,8 @@
    negative size is the caller's bug, which the bound check on the buffer
    rejects. Streaming contexts (LZ4_createStream) are left out. */
 #include_next <lz4.h>
+#ifndef SAFEC_TYPES_LZ4_H
+#define SAFEC_TYPES_LZ4_H
 #pragma clang safe_c types
 
 /* :143 a string literal in the library. */
@@ -30,3 +32,5 @@ int LZ4_decompress_safe(const char *__sized_by(compressedSize) src,
 
 /* :226 a number: the worst-case output size, or 0 for a bad input size. */
 int LZ4_compressBound(int inputSize);
+
+#endif

@@ -4,6 +4,7 @@
 /* Each types file avcodec.h reaches is included first, from here: FFmpeg's
    header would reach "packet.h" in its own directory, skipping the types
    file. */
+#pragma once
 #include <libavcodec/packet.h>
 #include <libavutil/frame.h>
 #include_next <libavcodec/avcodec.h>

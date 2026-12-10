@@ -1,6 +1,7 @@
 /* FFmpeg's frames: made by av_frame_alloc, freed by av_frame_free(&f), which
    leaves f null. The data planes (data[i], linesize[i] bytes per row) are not
    annotated, so code that reads them goes in an '__unsafe' function. */
+#pragma once
 #include_next <libavutil/frame.h>
 #pragma clang safe_c types
 
