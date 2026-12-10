@@ -8,8 +8,10 @@
    bytes follow it, which holds only for a match at the start. memset_s is
    spelled with size_t and int, the types of Apple's rsize_t and errno_t,
    which a program sees only under __STDC_WANT_LIB_EXT1__. A function no
-   gate program calls (stpcpy, memccpy, mempcpy, strerror_r) is left out. On
-   a libc without a <string.h> this file declares nothing. */
+   gate program calls (stpcpy, memccpy, mempcpy, strerror_r) is left out.
+   picolibc's <string.h> also declares free, so it includes safe-c-free.h
+   where picolibc declares it. On a libc without a <string.h> this file
+   declares nothing. */
 #pragma once
 #if __has_include_next(<string.h>)
 #pragma clang diagnostic push
@@ -17,6 +19,11 @@
 #include_next <string.h>
 #pragma clang diagnostic pop
 #pragma clang safe_c types
+
+#if defined(__PICOLIBC__) &&                                                  \
+    (__MISC_VISIBLE || __POSIX_VISIBLE >= 200809 || __XSI_VISIBLE >= 4)
+#include "safe-c-free.h"
+#endif
 
 void *__sized_by(n) memcpy(void *__sized_by(n) d, const void *__sized_by(n) s,
                            size_t n);
