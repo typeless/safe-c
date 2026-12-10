@@ -591,3 +591,29 @@ size_t fill_whole_through_cast(char *__counted_by(num) str, int num) _Pre(num >=
     str[i++] = 'a';
   return i;
 }
+
+void clear_array_from(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 256)
+    return;
+  memset(&buf[m], 0, 256);
+  memset(buf + m, 0, 512 - m);
+}
+
+struct window {
+  unsigned char bytes[512];
+};
+
+void slide_window(struct window *w, unsigned m) {
+  if (m > 256)
+    return;
+  memmove(w->bytes, &w->bytes[m], 512 - m);
+}
+
+void clear_array_room(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 256)
+    return;
+  size_t room = 512 - m;
+  memset(&buf[m], 0, room);
+}

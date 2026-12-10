@@ -1392,7 +1392,7 @@ private:
   }
   void dropTemps() {
     for (VarId T : UsedTemps)
-      St->kill(T);
+      killVar(T);
     UsedTemps.clear();
   }
 
@@ -2769,8 +2769,16 @@ private:
     if (!HiOk || !LoOk)
       return rangeTemp(Key, Ty);
     Term TT = sub(L, R);
-    if (!TT.Known || TT.V == Zero)
+    if (!TT.Known || TT.V == Zero) {
       TT = Term::var(tempFor(Key, Ty));
+      int64_t C;
+      if (L.V == Zero && R.S == 1 && R.V != Zero && R.V != TT.V &&
+          !addOv(L.C, -R.C, C)) {
+        Term Sum = Term::var(derived(TT.V, R.V, 1));
+        assertLE(Sum, Term::cst(C), 0);
+        assertLE(Term::cst(C), Sum, 0);
+      }
+    }
     addRangeTerm(TT, Ty);
     if (RH)
       assertLE(addTerms(L, Term::cst(-*RH)), TT, 0);
@@ -4273,6 +4281,48 @@ private:
       assertLE(L, R, -1);
   }
 
+  /// 'n <= (size_t)(upper - p)', the room a check compares a size with, as
+  /// positions: n + p <= upper. A constant
+  /// upper bound less a variable offset is no one term ('512 - m'), so the
+  /// difference itself is unknown. n is not negative, so a difference at
+  /// least n is too, and a conversion no narrower than the difference's
+  /// type keeps its value.
+  bool proveRoom(const BinaryOperator *BO) {
+    if (BO->getOpcode() != BO_LE)
+      return false;
+    const Expr *Size = BO->getLHS();
+    const Expr *Room = BO->getRHS()->IgnoreParens();
+    if (!Size->getType()->isUnsignedIntegerOrEnumerationType())
+      return false;
+    while (const auto *CE = dyn_cast<ImplicitCastExpr>(Room)) {
+      if (CE->getCastKind() != CK_IntegralCast ||
+          Ctx.getIntWidth(CE->getType()) <
+              Ctx.getIntWidth(CE->getSubExpr()->getType()))
+        return false;
+      Room = CE->getSubExpr()->IgnoreParens();
+    }
+    const auto *Diff = dyn_cast<BinaryOperator>(Room);
+    if (!Diff || Diff->getOpcode() != BO_Sub ||
+        !Diff->getLHS()->getType()->isPointerType() ||
+        pointeeSize(Diff->getLHS()->getType()) != 1)
+      return false;
+    const void *RU = nullptr, *RP = nullptr;
+    Term Upper = position(Diff->getLHS(), RU);
+    Term At = position(Diff->getRHS(), RP);
+    Term N = evalInt(Size);
+    if (!RU || RU != RP || !Upper.Known || !At.Known || !N.Known)
+      return false;
+    if (!St->Live)
+      return true;
+    for (bool Expand : {false, true}) {
+      Lin F;
+      if (linAdd(F, N, 1, Expand) && linAdd(F, At, 1, Expand) &&
+          linAdd(F, Upper, -1, Expand) && proveLin(F))
+        return true;
+    }
+    return false;
+  }
+
   /// The bounds check E (a BoundsCheckExpr condition) holds.
   bool proveCond(const Expr *E) {
     E = E->IgnoreParens();
@@ -4287,6 +4337,8 @@ private:
         return proveCond(BO->getLHS()) || proveCond(BO->getRHS());
       if (!BO->isRelationalOp() && BO->getOpcode() != BO_EQ)
         return false;
+      if (proveRoom(BO))
+        return true;
       Term L, R;
       if (BO->getLHS()->getType()->isPointerType()) {
         const void *RL = nullptr, *RR = nullptr;

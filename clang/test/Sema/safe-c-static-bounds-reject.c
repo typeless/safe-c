@@ -753,3 +753,75 @@ int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
     return 0;
   return argv[i] + argv[i + 1]; // expected-error {{for 'argv[i + 1]'}} expected-note {{check it}}
 }
+
+void clear_array_past_end(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 257)
+    return;
+  memset(&buf[m], 0, 256); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'memset' holds as much as the size or count passed with it}} expected-note {{}}
+}
+
+void clear_array_unchecked(size_t m) {
+  unsigned char buf[512] = {0};
+  memset(buf + m, 0, 1); // expected-error {{the C library function 'memset'}} expected-note {{}}
+}
+
+struct window {
+  unsigned char bytes[512];
+};
+
+void slide_window_one_more(struct window *w, unsigned m) {
+  if (m > 256)
+    return;
+  memmove(w->bytes, &w->bytes[m], 513 - m); // expected-error 2 {{the C library function 'memmove'}} expected-note 2 {{}}
+}
+
+void clear_array_room_after_step(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 256)
+    return;
+  size_t room = 512 - m;
+  m++;
+  memset(&buf[m], 0, room); // expected-error {{the C library function 'memset'}} expected-note {{}}
+}
+
+void clear_array_room_after_store(size_t m, size_t k) {
+  unsigned char buf[512] = {0};
+  if (m > 256 || k > 256)
+    return;
+  size_t room = 512 - m;
+  m = k;
+  memset(&buf[m], 0, room); // expected-error {{the C library function 'memset'}} expected-note {{}}
+}
+
+void clear_array_room_grown(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 256)
+    return;
+  size_t room = 512 - m;
+  room++;
+  memset(&buf[m], 0, room); // expected-error {{the C library function 'memset'}} expected-note {{}}
+}
+
+void clear_array_room_copied(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 256)
+    return;
+  size_t room = 512 - m;
+  size_t left = room;
+  m += 2;
+  memset(&buf[m], 0, left); // expected-error {{the C library function 'memset'}} expected-note {{}}
+}
+
+void step_index(size_t *i);
+
+void clear_array_room_after_call(size_t m) {
+  unsigned char buf[512] = {0};
+  if (m > 256)
+    return;
+  size_t room = 512 - m;
+  step_index(&m);
+  if (m > 256)
+    return;
+  memset(&buf[m], 0, room); // expected-error {{the C library function 'memset'}} expected-note {{}}
+}

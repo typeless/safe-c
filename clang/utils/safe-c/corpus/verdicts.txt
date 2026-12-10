@@ -7457,7 +7457,7 @@ REJECT spatial/p/gen/g0454.c
 REJECT spatial/p/gen/g0455.c
 REJECT spatial/p/gen/g0456.c
 REJECT spatial/p/gen/g0457.c
-REJECT spatial/p/gen/g0458.c
+ACCEPT spatial/p/gen/g0458.c
 REJECT spatial/p/gen/g0459.c
 REJECT spatial/p/gen/g0460.c
 REJECT spatial/p/gen/g0461.c
@@ -7955,7 +7955,7 @@ REJECT spatial/p/gen/g0952.c
 REJECT spatial/p/gen/g0953.c
 REJECT spatial/p/gen/g0954.c
 REJECT spatial/p/gen/g0955.c
-REJECT spatial/p/gen/g0956.c
+ACCEPT spatial/p/gen/g0956.c
 REJECT spatial/p/gen/g0957.c
 REJECT spatial/p/gen/g0958.c
 REJECT spatial/p/gen/g0959.c
