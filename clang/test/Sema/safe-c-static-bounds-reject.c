@@ -641,6 +641,24 @@ void fill_do_while_and_step(void) {
   } while (j < 10 && (j = j + 5, 1));
 }
 
+void store_unless_not_or(int *__counted_by(n) a, int n, int i) {
+  if (i < 0)
+    return;
+  if (!(n > 100 || i < n))
+    return;
+  a[i] = 0; // expected-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
+            // expected-note {{'i' is a parameter: check it in this function}}
+}
+
+void store_if_comma_or(int *__counted_by(n) a, int n, int i) {
+  int z = 0;
+  if (i < 0)
+    return;
+  if ((z = 1, n > 100 || i < n))
+    a[i] = 0; // expected-error {{Safe C cannot prove 'i < n' for 'a[i]'}} \
+              // expected-note {{'i' is a parameter: check it in this function}}
+}
+
 void clear_post_past_end(int *__counted_by(n) a, int n) _Pre(n >= 10) {
   int j = -1;
   while (j++ < n)

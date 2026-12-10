@@ -35,7 +35,8 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   n > 0, `x & m` in `[0, m]` for unsigned/non-negative m, casts to
   `unsigned char` in `[0, 255]`.
 - A `&&` or `||` condition whose value a block computes from both operands
-  (the merge block of `do ... while (a || b)`) gives facts only on the
+  (the merge block of `do ... while (a || b)`, and of `a || b` under `!`,
+  a cast or a comma in any condition) gives facts only on the
   edge where every operand's value is known: `&&` true and `||` false give
   each operand, and an operand is assumed only when nothing evaluated
   after it has side effects. The other edge gives none, since the right
