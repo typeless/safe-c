@@ -317,7 +317,9 @@ match each libc's prototype, bounds annotations included.
   hold, get a temp bounded relative to each operand by the other's bounds,
   when the result provably does not wrap. The domain is still differences
   of two values, so `x + y <= c` itself is not kept; heatshrink's `sink`
-  was rewritten to check room per byte for that reason.
+  was rewritten to check room per byte for that reason. Since 2026-12-10
+  `c - y` keeps `t + y == c` for its temp t as a derived variable (see
+  below), so `512 - m` stays tied to m.
 - A call wrapped in its arguments' bounds check (`f(p, n)` with
   `__counted_by` parameters) is seen through, so its `_Post` reaches the
   result.
@@ -374,6 +376,17 @@ The value domain gained, for the same programs:
   proved not negative) keeps the term.
 - Two reads of the same local pointer in one state compare and subtract:
   they share its ghost offset and count.
+- A bounds check's room, `n <= (size_t)(upper - p)` with p at a variable
+  offset into an array (`memset(&buf[m], 0, n)`), is proved as `n + m <=
+  size`: the difference `size - m` is no one term, so before this every
+  such call was unproven. n is not negative, so a difference at least n is
+  too and the conversion keeps it; a narrowing conversion is not read
+  through (2026-12-10).
+- `c - y` (an integer) gives its temp t the derived sum `t + y == c`, and
+  temps dropped at the end of an element rebase derived sums on a variable
+  equal to them, as other kills do, so `room = 512 - m` keeps the relation
+  in room (2026-12-10). Still open: a pointer `buf + 512 - m`, whose offset
+  is the same shape in `evalPtr`.
 - `c ? a : b` (integer or pointer) is a variable (an offset and a size for
   a pointer) that each arm's CFG block sets to the arm's value; the block
   that branches on c forgets it first, so an arm that is not an element of
@@ -450,11 +463,14 @@ its run.sh builds it that way.
 minmea is the second (2026-12-10): the prover changes had brought it from 10
 to 3, three port edits (its PORT.md) took it to 0, and the ports gate checks
 it in static mode, with ownership on, and runs its run.sh on that build.
+heatshrink's encoder is the third (2026-12-10): port edits in the decoder's
+style and the room check above took it from 16 to 0 (its PORT.md), so all of
+heatshrink builds in static mode.
 
 | Port | Unproven before contracts | After contracts | 2026-12-10 | Other errors |
 |---|---|---|---|---|
 | cjson | 324 | 325 | 146 | 0 |
-| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 16 (encoder) | 0 |
+| heatshrink | 22 | 17 (decoder 0, static mode; encoder 17) | 0 (static mode) | 0 |
 | inih | 41 | 41 | 36 | 0 |
 | jsmn | (header only, not counted) | | | |
 | lwrb | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |

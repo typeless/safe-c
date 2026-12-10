@@ -21,9 +21,11 @@ ulimit -s 65520
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
-# heatshrink's decoder and minmea build in static bounds mode (no checks at
-# run time); each run.sh tests that build against the original.
-"$safec" -fsafe-c -mllvm -safe-c-ownership=false -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -I"$here/heatshrink" "$here/heatshrink/heatshrink_decoder.c" || { echo "heatshrink_decoder.c: static bounds errors"; fail=1; }
+# heatshrink and minmea build in static bounds mode (no checks at run time);
+# each run.sh tests that build against the original.
+for f in heatshrink_decoder heatshrink_encoder; do
+  "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -I"$here/heatshrink" "$here/heatshrink/$f.c" || { echo "$f.c: static bounds errors"; fail=1; }
+done
 r=$(SAFEC="$safec" bash "$here/heatshrink/run.sh" 100 2>&1) && echo "$r" || { echo "heatshrink: FAILED $r"; fail=1; }
 "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -I"$here/minmea" "$here/minmea/minmea.c" || { echo "minmea.c: static bounds errors"; fail=1; }
 r=$(SAFEC="$safec" bash "$here/minmea/run.sh" 2000 2>&1) && echo "$r" || { echo "minmea: FAILED $r"; fail=1; }
