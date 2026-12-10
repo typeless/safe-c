@@ -2610,7 +2610,7 @@ private:
     }
     if (T.C <= 0 && !Vars[T.V].Ty.isNull() && maxWithin(Vars[T.V].Ty, Ty))
       return true;
-    if (St->ub(T.V))
+    if (St->ub(T.V) || proveLE(T, Term::cst(Big), 0))
       return true;
     for (auto &[K, C] : St->D) {
       if (State::fst(K) != T.V || State::snd(K) == Zero)
@@ -5504,12 +5504,25 @@ void Analyzer::run() {
       }
       if (!BO->isRelationalOp())
         return;
-      const Expr *L = Bare(BO->getLHS()), *R = Bare(BO->getRHS());
-      if (!L->getType()->isIntegralOrEnumerationType() ||
-          !R->getType()->isIntegralOrEnumerationType() ||
-          L->HasSideEffects(Ctx) || R->HasSideEffects(Ctx))
+      auto HeadValue = [&](const Expr *E) -> std::optional<Term> {
+        E = Bare(E);
+        int64_t Step = 0;
+        if (const auto *UO = dyn_cast<UnaryOperator>(E);
+            UO && UO->isIncrementDecrementOp()) {
+          if (UO->isPrefix())
+            Step = UO->isIncrementOp() ? 1 : -1;
+          E = Bare(UO->getSubExpr());
+        }
+        if (!E->getType()->isIntegralOrEnumerationType() ||
+            E->HasSideEffects(Ctx))
+          return std::nullopt;
+        return addTerms(evalInt(E), Term::cst(Step));
+      };
+      std::optional<Term> HL = HeadValue(BO->getLHS()),
+                          HR = HeadValue(BO->getRHS());
+      if (!HL || !HR)
         return;
-      Term TL = evalInt(L), TR = evalInt(R);
+      Term TL = *HL, TR = *HR;
       bool Strict = BO->getOpcode() == BO_LT || BO->getOpcode() == BO_GT;
       if (BO->getOpcode() == BO_GT || BO->getOpcode() == BO_GE)
         std::swap(TL, TR);

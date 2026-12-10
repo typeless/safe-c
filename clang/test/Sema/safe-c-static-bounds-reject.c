@@ -610,6 +610,13 @@ size_t fill_without_room(char *__counted_by(num) str, int num) {
   return i;
 }
 
+void clear_post_past_end(int *__counted_by(n) a, int n) _Pre(n >= 10) {
+  int j = -1;
+  while (j++ < n)
+    a[j] = 0; // expected-error {{Safe C cannot prove '0 <= j && j < n' for 'a[j]'}} \
+              // expected-note {{check it before the access, for example: if (j < 0 || j >= n) return -1;}}
+}
+
 int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
   if (i < 0 || argc - i != 2)
     return 0;

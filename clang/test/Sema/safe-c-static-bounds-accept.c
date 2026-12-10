@@ -510,6 +510,22 @@ size_t fill_after_guard(char *__counted_by(num) str, int num) {
   str[i] = 0;
   return i;
 }
+void clear_post_in_condition(int *__counted_by(n) a, int n) _Pre(n >= 10) {
+  int j = -1;
+  while (j++ < n - 1)
+    a[j] = 0;
+}
+void clear_pre_in_condition(int *__counted_by(n) a, int n) _Pre(n >= 10) {
+  int j = -1;
+  while (++j < n)
+    a[j] = 0;
+}
+void clear_to_flag(_Bool b) {
+  long a[4] = {0};
+  long j = -1;
+  while (j++ < (long)b)
+    a[j] = 1;
+}
 size_t fill_whole_through_cast(char *__counted_by(num) str, int num) _Pre(num >= 1) {
   size_t i = 0;
   while ((int)i < num)

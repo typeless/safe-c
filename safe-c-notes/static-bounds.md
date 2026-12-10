@@ -48,8 +48,11 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   same two values (read through integral casts), or to one more than it;
   with none, it is dropped. `while (i < num - 1)` keeps `i <= num - 1` at
   the head whatever bound held at entry; `while (i != num - 1)` gives no
-  bound. A comparison elsewhere in the function can add a candidate; the
-  fixed point checks every candidate, so this changes only what is proved.
+  bound. An operand `j++` or `j--` states the bound for j as it was before
+  the condition, and `++j` or `--j` for j plus or minus one, so
+  `while (j++ < n)` keeps `j <= n` at the head. A comparison elsewhere in
+  the function can add a candidate; the fixed point checks every
+  candidate, so this changes only what is proved.
 - A bound is proved from a stored fact, from the two variables' own bounds,
   or through one other variable (`i - num <= -1` and `num <= INT_MAX` give
   `i <= INT_MAX - 1`); there is no longer path search.
@@ -57,7 +60,8 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   assigned from a known object plus a provable offset; unknown means unproven.
 - Arithmetic: signed overflow wraps (`-fwrapv`) and nothing traps it, so a
   sum or difference, signed or unsigned, is exact in facts only where the
-  facts show it does not wrap; otherwise it holds only its type's range. A
+  facts show it does not wrap; otherwise it holds only its type's range.
+  In a 64-bit type, a sum the facts bound by 2^61 does not wrap. A
   `__counted_by(n)` parameter's count is at least 0 at entry: every Safe C
   caller proves it, and a plain C caller is trusted, as for `_Pre`.
 

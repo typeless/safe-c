@@ -7347,7 +7347,7 @@ REJECT spatial/p/gen/g0344.c
 REJECT spatial/p/gen/g0345.c
 REJECT spatial/p/gen/g0346.c
 REJECT spatial/p/gen/g0347.c
-REJECT spatial/p/gen/g0348.c
+ACCEPT spatial/p/gen/g0348.c
 REJECT spatial/p/gen/g0349.c
 REJECT spatial/p/gen/g0350.c
 REJECT spatial/p/gen/g0351.c
@@ -7774,7 +7774,7 @@ REJECT spatial/p/gen/g0771.c
 REJECT spatial/p/gen/g0772.c
 REJECT spatial/p/gen/g0773.c
 REJECT spatial/p/gen/g0774.c
-REJECT spatial/p/gen/g0775.c
+ACCEPT spatial/p/gen/g0775.c
 REJECT spatial/p/gen/g0776.c
 REJECT spatial/p/gen/g0777.c
 REJECT spatial/p/gen/g0778.c
