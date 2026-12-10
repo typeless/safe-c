@@ -8,8 +8,8 @@
 // fsetpos takes its position without const. Apple's __sputc is restated as
 // inline as Apple's header defines it, so no program defines it externally.
 // asprintf stores a new owner into a pointer that may be null before the call.
-// fmemopen's buffer may be null, except on Apple, whose declaration says it
-// may not.
+// fmemopen's, ctermid's and snprintf's buffers may be null, except
+// fmemopen's on Apple, whose declaration says it may not.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fgetln %t/line.c | FileCheck %s --check-prefix=LINE
@@ -175,6 +175,8 @@ int g(void) {
 // expected-no-diagnostics
 #include <stdio.h>
 FILE *_Nullable open_own(void) { return fmemopen(0, 16, "w+"); }
+char *__null_terminated term(void) { return ctermid(0); }
+int measure(void) { return snprintf(0, 0, "%d", 1); }
 
 //--- mem-apple.c
 #include <stdio.h>
