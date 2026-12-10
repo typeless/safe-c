@@ -7,6 +7,7 @@
 // L_ctermid. A libc may define a function as a macro (getc), and picolibc's
 // fsetpos takes its position without const. Apple's __sputc is restated as
 // inline as Apple's header defines it, so no program defines it externally.
+// asprintf stores a new owner into a pointer that may be null before the call.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fgetln %t/line.c | FileCheck %s --check-prefix=LINE
@@ -15,6 +16,7 @@
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=ctermid %t/term.c | FileCheck %s --check-prefix=APPLE-TERM
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=ctermid %t/term-decl.c | FileCheck %s --check-prefix=APPLE-UTERM
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/term-unistd.c
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -verify %t/out.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/empty -fsyntax-only -Xclang -verify %t/absent.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -fsyntax-only -Xclang -verify %t/pos.c
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -pedantic -Werror -fsyntax-only -Xclang -verify %t/pedantic.c
@@ -65,10 +67,10 @@
 // FULL: FunctionDecl {{.*}} prev {{.*}} fprintf 'int (FILE *__single, const char *__single __terminated_by(0), ...)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} dprintf 'int (int, const char *__single __terminated_by(0), ...)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} snprintf 'int (char *__single __counted_by(n), size_t, const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} asprintf 'int (char *__single __terminated_by(0)*__single, const char *__single __terminated_by(0), ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} asprintf 'int (char *__single __terminated_by(0) _Nullable *__single, const char *__single __terminated_by(0), ...)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} vprintf 'int (const char *__single __terminated_by(0), __builtin_va_list)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} vsnprintf 'int (char *__single __counted_by(n), size_t, const char *__single __terminated_by(0), __builtin_va_list)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} vasprintf 'int (char *__single __terminated_by(0)*__single, const char *__single __terminated_by(0), __builtin_va_list)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} vasprintf 'int (char *__single __terminated_by(0) _Nullable *__single, const char *__single __terminated_by(0), __builtin_va_list)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} scanf 'int (const char *__single __terminated_by(0), ...)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} fscanf 'int (FILE *__single, const char *__single __terminated_by(0), ...)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} sscanf 'int (const char *__single __terminated_by(0), const char *__single __terminated_by(0), ...)'
@@ -148,6 +150,17 @@ int f(FILE *s, const char *__null_terminated p) {
   snprintf(b, 8, "%d", 1); // expected-error {{always fails}}
   return (g != 0) + (int)fread(b, 1, 8, s) + // expected-error {{always fails}}
          fputs(p, s);
+}
+
+//--- out.c
+// expected-no-diagnostics
+#include <stdio.h>
+void keep(char *_Owned __null_terminated _Nullable s);
+int g(void) {
+  char *_Owned __null_terminated _Nullable out = 0;
+  int n = asprintf(&out, "%d", 1);
+  keep(out);
+  return n;
 }
 
 //--- line.c
