@@ -6,16 +6,17 @@
    L_cuserid, which they define wherever their <stdio.h> declares cuserid
    (glibc also in a few modes where it does not, and there the restatement
    declares nothing). picolibc's fsetpos takes its position without const,
-   so it is restated per libc. asprintf and vasprintf store a string into a
-   pointer that may be null before the call. Apple's header defines __sputc,
-   which its putc macros call, with __header_always_inline; restated without
-   it, the definition would be external in every file that includes
-   <stdio.h>, so it is restated with Apple's macro, where Apple defines that.
-   A function Safe C rejects by name (setbuf, setvbuf, setlinebuf, sprintf,
-   vsprintf, tmpnam, gets, freopen, getline, getdelim) is left out, since its
-   own error comes first, and so is a function no gate program calls (fdopen,
-   fileno, vfprintf and the rest). On a libc without a <stdio.h> this file
-   declares nothing. */
+   so it is restated per libc, and so is fmemopen, whose buffer may be null
+   (POSIX) everywhere but in Apple's declaration. asprintf and vasprintf
+   store a string into a pointer that may be null before the call. Apple's
+   header defines __sputc, which its putc macros call, with
+   __header_always_inline; restated without it, the definition would be
+   external in every file that includes <stdio.h>, so it is restated with
+   Apple's macro, where Apple defines that. A function Safe C rejects by name
+   (setbuf, setvbuf, setlinebuf, sprintf, vsprintf, tmpnam, gets, freopen,
+   getline, getdelim) is left out, since its own error comes first, and so is
+   a function no gate program calls (fdopen, fileno, vfprintf and the rest).
+   On a libc without a <stdio.h> this file declares nothing. */
 #pragma once
 #if __has_include_next(<stdio.h>)
 #pragma clang diagnostic push
@@ -30,8 +31,13 @@ FILE *(fopen)(const char *__null_terminated path,
               const char *__null_terminated mode);
 FILE *(popen)(const char *__null_terminated command,
               const char *__null_terminated mode);
+#if __has_include_next(<_stdio.h>)
 FILE *(fmemopen)(void *__sized_by(size) buf, size_t size,
                  const char *__null_terminated mode);
+#else
+FILE *(fmemopen)(void *__sized_by_or_null(size) buf, size_t size,
+                 const char *__null_terminated mode);
+#endif
 FILE *(tmpfile)(void);
 int (fclose)(FILE *f);
 int (pclose)(FILE *f);

@@ -8,6 +8,8 @@
 // fsetpos takes its position without const. Apple's __sputc is restated as
 // inline as Apple's header defines it, so no program defines it externally.
 // asprintf stores a new owner into a pointer that may be null before the call.
+// fmemopen's buffer may be null, except on Apple, whose declaration says it
+// may not.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fgetln %t/line.c | FileCheck %s --check-prefix=LINE
@@ -17,6 +19,8 @@
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=ctermid %t/term-decl.c | FileCheck %s --check-prefix=APPLE-UTERM
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/term-unistd.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -verify %t/out.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -verify %t/mem.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -verify %t/mem-apple.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/empty -fsyntax-only -Xclang -verify %t/absent.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -fsyntax-only -Xclang -verify %t/pos.c
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -pedantic -Werror -fsyntax-only -Xclang -verify %t/pedantic.c
@@ -29,7 +33,7 @@
 // SPUTC-DECL: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} __sputc 'int (int, FILE *__single)' inline
 // FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fopen 'FILE *__single(const char *__single __terminated_by(0), const char *__single __terminated_by(0))'
 // FULL: FunctionDecl {{.*}} prev {{.*}} popen 'FILE *__single(const char *__single __terminated_by(0), const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fmemopen 'FILE *__single(void *__single __sized_by(size), size_t, const char *__single __terminated_by(0))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fmemopen 'FILE *__single(void *__single __sized_by_or_null(size), size_t, const char *__single __terminated_by(0))'
 // FULL: FunctionDecl {{.*}} prev {{.*}} tmpfile 'FILE *__single(void)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} fclose 'int (FILE *__single)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} pclose 'int (FILE *__single)'
@@ -129,6 +133,7 @@ typedef __SIZE_TYPE__ size_t;
 typedef struct F FILE;
 typedef long fpos_t;
 int fclose(FILE *);
+#include <_stdio.h>
 #define L_ctermid 1024
 #undef _LIBC_COUNT__L_CTERMID
 #define _LIBC_COUNT__L_CTERMID __counted_by_or_null(L_ctermid)
@@ -137,6 +142,9 @@ int fclose(FILE *);
 int __swbuf(int, FILE *);
 #define __header_always_inline inline __attribute__((__always_inline__))
 __header_always_inline int __sputc(int _c, FILE *_p) { return __swbuf(_c, _p); }
+
+//--- apple/_stdio.h
+FILE *fmemopen(void *, size_t, const char *);
 
 //--- apple/unistd.h
 #include <_ctermid.h>
@@ -162,6 +170,15 @@ int g(void) {
   keep(out);
   return n;
 }
+
+//--- mem.c
+// expected-no-diagnostics
+#include <stdio.h>
+FILE *_Nullable open_own(void) { return fmemopen(0, 16, "w+"); }
+
+//--- mem-apple.c
+#include <stdio.h>
+FILE *_Nullable open_own(void) { return fmemopen(0, 16, "w+"); } // expected-error {{passing null to parameter 'buf'}}
 
 //--- line.c
 #include <stdio.h>
