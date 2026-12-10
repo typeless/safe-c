@@ -231,6 +231,12 @@ struct State {
           It->second = std::min(It->second, R);
       }
   }
+  void close() {
+    auto Old = std::move(D);
+    D.clear();
+    for (auto &[K, V] : Old)
+      addLE(fst(K), snd(K), V);
+  }
   void kill(VarId X) {
     llvm::SmallVector<uint64_t, 8> Del;
     for (auto &[K, V] : D)
@@ -5683,6 +5689,7 @@ void Analyzer::run() {
 
   // Iterate to a fixed point, widening at loop heads.
   llvm::DenseMap<const CFGBlock *, unsigned> Visits;
+  llvm::DenseSet<const CFGBlock *> Widened;
   std::set<unsigned> Work{0};
   bool GaveUp = false;
   while (!Work.empty()) {
@@ -5694,6 +5701,8 @@ void Analyzer::run() {
       break;
     }
     State Cur = In[B];
+    if (Widened.count(B))
+      Cur.close();
     St = &Cur;
     if (Cur.Live)
       runBlock(B, /*Check=*/false);
@@ -5711,8 +5720,10 @@ void Analyzer::run() {
       State &Old = In[Succ];
       State New = Old;
       joinInto(New, Out);
-      if (Index[Succ] <= BI)
+      if (Index[Succ] <= BI) {
         widen(New, Old, Cands);
+        Widened.insert(Succ);
+      }
       if (!(New == Old)) {
         Old = std::move(New);
         Work.insert(Index[Succ]);
@@ -5726,6 +5737,8 @@ void Analyzer::run() {
     bool ReportedEnd = false;
     for (const CFGBlock *B : *G) {
       State Cur = In.lookup(B);
+      if (Widened.count(B))
+        Cur.close();
       St = &Cur;
       runBlock(B, /*Check=*/true);
       // A _Post holds at every return; leaving by the end of the body is

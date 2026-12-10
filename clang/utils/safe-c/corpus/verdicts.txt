@@ -7287,7 +7287,7 @@ REJECT spatial/p/gen/g0284.c
 REJECT spatial/p/gen/g0285.c
 REJECT spatial/p/gen/g0286.c
 REJECT spatial/p/gen/g0287.c
-REJECT spatial/p/gen/g0288.c
+ACCEPT spatial/p/gen/g0288.c
 REJECT spatial/p/gen/g0289.c
 REJECT spatial/p/gen/g0290.c
 REJECT spatial/p/gen/g0291.c
@@ -7889,7 +7889,7 @@ REJECT spatial/p/gen/g0886.c
 REJECT spatial/p/gen/g0887.c
 REJECT spatial/p/gen/g0888.c
 REJECT spatial/p/gen/g0889.c
-REJECT spatial/p/gen/g0890.c
+ACCEPT spatial/p/gen/g0890.c
 REJECT spatial/p/gen/g0891.c
 REJECT spatial/p/gen/g0892.c
 REJECT spatial/p/gen/g0893.c
@@ -8123,7 +8123,7 @@ REJECT spatial/p/gen/g1120.c
 REJECT spatial/p/gen/g1121.c
 REJECT spatial/p/gen/g1122.c
 REJECT spatial/p/gen/g1123.c
-REJECT spatial/p/gen/g1124.c
+ACCEPT spatial/p/gen/g1124.c
 REJECT spatial/p/gen/g1125.c
 REJECT spatial/p/gen/g1126.c
 REJECT spatial/p/gen/g1127.c

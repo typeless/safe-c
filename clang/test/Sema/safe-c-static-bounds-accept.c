@@ -537,6 +537,23 @@ void fill_while_and(void) {
     j++;
   }
 }
+void fill_to_local_bound(long *__counted_by(8) a) {
+  int i = 0, j = 7;
+  while (i < j) {
+    a[i] = 0;
+    i++;
+  }
+}
+void reverse_eight(long *__counted_by(8) a) {
+  int i = 0, j = 7;
+  while (i < j) {
+    long t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+    i++;
+    j--;
+  }
+}
 void fill_to_guarded_count(int b) {
   long a[4] = {0};
   int j = -1;

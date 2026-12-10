@@ -60,6 +60,10 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
   `while (j++ < n)` keeps `j <= n` at the head. A comparison elsewhere in
   the function can add a candidate; the fixed point checks every
   candidate, so this changes only what is proved.
+  Dropping a bound at the head leaves the facts that implied it, and they
+  are combined again before the block runs: with `int i = 0, j = 7;` and
+  `while (i < j) i++;`, `i <= 0` is dropped, but `i - j <= -1` and
+  `j <= 7` still give `i <= 6` in the body.
 - A bound is proved from a stored fact, from the two variables' own bounds,
   or through one other variable (`i - num <= -1` and `num <= INT_MAX` give
   `i <= INT_MAX - 1`); there is no longer path search.
