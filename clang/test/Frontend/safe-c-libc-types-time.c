@@ -1,9 +1,11 @@
 // The compiler's types file for <time.h> describes the C library's time
 // functions: strftime's buffer is as long as its size, a format or a parsed
-// string is terminated, and time's result pointer and nanosleep's remainder may
-// be null, and so may struct tm's zone name, which is terminated. A function is
-// restated where the libc declares it: under Apple's, glibc's, picolibc's or
-// musl's own condition, so a strict mode gains no declaration.
+// string is terminated, time's result pointer and nanosleep's remainder may be
+// null and every other pointer argument may not, gmtime_r's, localtime_r's and
+// strptime's results may be null, and so may struct tm's zone name, which is
+// terminated. A function is restated where the libc declares it: under Apple's,
+// glibc's, picolibc's or musl's own condition, so a strict mode gains no
+// declaration.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_GNU_SOURCE -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_GNU_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=ZONE,FULL
@@ -21,7 +23,10 @@
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__SVID_VISIBLE=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-SVID --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__GNU_VISIBLE=1 -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-SVID --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=strptime
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__TM_ZONE=__tm_zone -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=PICO-ZONE --implicit-check-not=GMTOFF --implicit-check-not=gmtoff
-// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -verify %t/zone.c
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -D_GNU_SOURCE -fsyntax-only -Wno-nonnull -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/null.c
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/glibc -D__USE_POSIX -D__USE_XOPEN -D__USE_MISC -D__USE_POSIX199309 -fsyntax-only -Wno-nonnull -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/null.c
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -D__XSI_VISIBLE=1 -D_POSIX_TIMERS -D__TM_ZONE=tm_zone -fsyntax-only -Wno-nonnull -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/null.c
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Wno-nonnull -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/null.c
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefixes=APPLE-ZONE,FULL
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_ANSI_SOURCE -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=APPLE-ANSI --implicit-check-not=tzset --implicit-check-not=nanosleep --implicit-check-not=clock_gettime --implicit-check-not=timegm
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -D_POSIX_C_SOURCE=200809L -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=APPLE-POSIX --implicit-check-not=timegm
@@ -33,17 +38,17 @@
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/empty -fsyntax-only -Xclang -verify %t/absent.c
 
 // ZONE: FieldDecl {{.*}}tm_zone 'const char *__single __terminated_by(0) _Nullable {{\[\[}}clang::annotate_type(...)]]'
-// APPLE-ZONE: FieldDecl {{.*}}tm_zone 'char *__single __terminated_by(0) {{\[\[}}clang::annotate_type(...)]]'
+// APPLE-ZONE: FieldDecl {{.*}}tm_zone 'char *__single __terminated_by(0) _Nullable {{\[\[}}clang::annotate_type(...)]]'
 // FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}time.h{{.*}} time 'time_t (time_t *__single _Nullable)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} mktime 'time_t (struct tm *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strftime 'size_t (char *__single __counted_by(maxsize), size_t, const char *__single __terminated_by(0), const struct tm *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} gmtime_r 'struct tm *__single(const time_t *__single, struct tm *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} localtime_r 'struct tm *__single(const time_t *__single, struct tm *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strptime 'char *__single __terminated_by(0)(const char *__single __terminated_by(0), const char *__single __terminated_by(0), struct tm *__single)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} mktime 'time_t (struct tm *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strftime 'size_t (char *__single __counted_by(maxsize) _Nonnull, size_t, const char *__single __terminated_by(0) _Nonnull, const struct tm *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} gmtime_r 'struct tm *__single _Nullable (const time_t *__single _Nonnull, struct tm *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} localtime_r 'struct tm *__single _Nullable (const time_t *__single _Nonnull, struct tm *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strptime 'char *__single __terminated_by(0) _Nullable (const char *__single __terminated_by(0) _Nonnull, const char *__single __terminated_by(0) _Nonnull, struct tm *__single _Nonnull)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} tzset 'void (void)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} timegm 'time_t (struct tm *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} nanosleep 'int (const struct timespec *__single, struct timespec *__single _Nullable)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} clock_gettime 'int (clockid_t, struct timespec *__single)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} timegm 'time_t (struct tm *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} nanosleep 'int (const struct timespec *__single _Nonnull, struct timespec *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} clock_gettime 'int (clockid_t, struct timespec *__single _Nonnull)'
 
 // BASE: FieldDecl {{.*}} __tm_zone 'const char *__single __terminated_by(0) _Nullable {{\[\[}}clang::annotate_type(...)]]'
 // BASE: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}time.h{{.*}} time '
@@ -298,14 +303,22 @@ void f(void) {
   char unchecked = out.tm_zone[0]; // expected-error {{dereference of nullable pointer}}
   (void)unchecked;
 }
-char *__null_terminated parse(const char *__null_terminated s, struct tm *tm) {
+char *__null_terminated _Nullable parse(const char *__null_terminated s,
+                                          struct tm *tm) {
   return strptime(s, "%Y", tm);
 }
 
-//--- zone.c
-// expected-no-diagnostics
+//--- null.c
 #include <time.h>
-char zone(struct tm *t) { return t->tm_zone[0]; }
+void f(const time_t *t, struct tm *tm, const char *__null_terminated s) {
+  struct timespec ts = {0, 1};
+  nanosleep(0, &ts); // expected-error {{nonnull parameter 'rqtp'}}
+  clock_gettime(0, 0); // expected-error {{nonnull parameter 'tp'}}
+  (void)gmtime_r(t, tm)->tm_year; // expected-error {{nullable}}
+  (void)localtime_r(t, tm)->tm_year; // expected-error {{nullable}}
+  (void)strptime(s, "%Y", tm)[0]; // expected-error {{nullable}}
+  (void)tm->tm_zone[0]; // expected-error {{nullable}}
+}
 
 //--- all.c
 #include <time.h>
