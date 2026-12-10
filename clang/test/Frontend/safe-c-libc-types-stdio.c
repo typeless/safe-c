@@ -8,8 +8,12 @@
 // fsetpos takes its position without const. Apple's __sputc is restated as
 // inline as Apple's header defines it, so no program defines it externally.
 // asprintf stores a new owner into a pointer that may be null before the call.
-// fmemopen's, ctermid's and snprintf's buffers may be null, except
-// fmemopen's on Apple, whose declaration says it may not.
+// fmemopen's, ctermid's and snprintf's buffers may be null, except fmemopen's
+// on Apple, whose declaration says it may not. A stream, a format or a path may
+// not be null, nor may the other pointers C and POSIX require; fflush's stream
+// and perror's prefix may, and fgets's, popen's, fmemopen's and cuserid's
+// results may be null, as may fgetln's except on Apple, whose bound on it a
+// nullable result would conflict with.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/plain -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fgetln %t/line.c | FileCheck %s --check-prefix=LINE
@@ -30,68 +34,75 @@
 // SPUTC-NOT: define {{.*}}@__sputc(
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=__sputc %t/sputc.c | FileCheck %s --check-prefix=SPUTC-DECL
-// SPUTC-DECL: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} __sputc 'int (int, FILE *__single)' inline
-// FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fopen 'FILE *__single(const char *__single __terminated_by(0), const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} popen 'FILE *__single(const char *__single __terminated_by(0), const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fmemopen 'FILE *__single(void *__single __sized_by_or_null(size), size_t, const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} tmpfile 'FILE *__single(void)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fclose 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} pclose 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fflush 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fpurge 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} clearerr 'void (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} clearerr_unlocked 'void (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} feof 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} feof_unlocked 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} ferror 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} ferror_unlocked 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fseek 'int (FILE *__single, long, int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} ftell 'long (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} rewind 'void (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fgetpos 'int (FILE *__single, fpos_t *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fsetpos 'int (FILE *__single, const fpos_t *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fgetc 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} getc 'int (FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} getc_unlocked 'int (FILE *__single)'
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -Wno-nonnull -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/nonnull.c
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fmemopen %t/all.c | FileCheck %s --check-prefix=APPLE-MEM
+// RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/pico -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fsetpos %t/pos.c | FileCheck %s --check-prefix=PICO-POS
+// RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=fgetln %t/line.c | FileCheck %s --check-prefix=APPLE-LINE
+// SPUTC-DECL: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} __sputc 'int (int, FILE *__single _Nonnull)' inline
+// APPLE-MEM: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fmemopen 'FILE *__single _Nullable (void *__single __sized_by(size), size_t, const char *__single __terminated_by(0) _Nonnull)'
+// PICO-POS: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fsetpos 'int (FILE *__single _Nonnull, fpos_t *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fopen 'FILE *__single _Nullable (const char *__single __terminated_by(0) _Nonnull, const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} popen 'FILE *__single _Nullable (const char *__single __terminated_by(0) _Nonnull, const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fmemopen 'FILE *__single _Nullable (void *__single __sized_by_or_null(size) _Nullable, size_t, const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} tmpfile 'FILE *__single _Nullable (void)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fclose 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} pclose 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fflush 'int (FILE *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fpurge 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} clearerr 'void (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} clearerr_unlocked 'void (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} feof 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} feof_unlocked 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} ferror 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} ferror_unlocked 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fseek 'int (FILE *__single _Nonnull, long, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} ftell 'long (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} rewind 'void (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fgetpos 'int (FILE *__single _Nonnull, fpos_t *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fsetpos 'int (FILE *__single _Nonnull, const fpos_t *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fgetc 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} getc 'int (FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} getc_unlocked 'int (FILE *__single _Nonnull)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} getchar 'int (void)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} getchar_unlocked 'int (void)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} ungetc 'int (int, FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fgets 'char *__single __terminated_by(0)(char *__single __counted_by(n), int, FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fgetln 'char *__single __counted_by(*len)(FILE *__single, size_t *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fread 'size_t (void *__single __sized_by(size * nitems), size_t, size_t, FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fputc 'int (int, FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} putc 'int (int, FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} putc_unlocked 'int (int, FILE *__single)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} ungetc 'int (int, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fgets 'char *__single __terminated_by(0) _Nullable (char *__single __counted_by(n) _Nonnull, int, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fgetln 'char *__single __counted_by_or_null(*len) _Nullable (FILE *__single _Nonnull, size_t *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fread 'size_t (void *__single __sized_by(size * nitems) _Nonnull, size_t, size_t, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fputc 'int (int, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} putc 'int (int, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} putc_unlocked 'int (int, FILE *__single _Nonnull)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} putchar 'int (int)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} putchar_unlocked 'int (int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fputs 'int (const char *__single __terminated_by(0), FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} puts 'int (const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fwrite 'size_t (const void *__single __sized_by(size * nitems), size_t, size_t, FILE *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} printf 'int (const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fprintf 'int (FILE *__single, const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} dprintf 'int (int, const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} snprintf 'int (char *__single __counted_by(n), size_t, const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} asprintf 'int (char *__single __terminated_by(0) _Nullable *__single, const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} vprintf 'int (const char *__single __terminated_by(0), __builtin_va_list)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} vsnprintf 'int (char *__single __counted_by(n), size_t, const char *__single __terminated_by(0), __builtin_va_list)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} vasprintf 'int (char *__single __terminated_by(0) _Nullable *__single, const char *__single __terminated_by(0), __builtin_va_list)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} scanf 'int (const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fscanf 'int (FILE *__single, const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} sscanf 'int (const char *__single __terminated_by(0), const char *__single __terminated_by(0), ...)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} perror 'void (const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} remove 'int (const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} rename 'int (const char *__single __terminated_by(0), const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} ctermid 'char *__single __terminated_by(0)(char *__single __counted_by_or_null(9))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} cuserid 'char *__single __terminated_by(0)(char *__single __counted_by_or_null(9))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} __srget 'int (FILE *__single)'
-// LINE: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fgetln 'char *__single __counted_by(*len)(FILE *__single, size_t *__single)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fputs 'int (const char *__single __terminated_by(0) _Nonnull, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} puts 'int (const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fwrite 'size_t (const void *__single __sized_by(size * nitems) _Nonnull, size_t, size_t, FILE *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} printf 'int (const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fprintf 'int (FILE *__single _Nonnull, const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} dprintf 'int (int, const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} snprintf 'int (char *__single __counted_by(n), size_t, const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} asprintf 'int (char *__single __terminated_by(0) _Nullable *__single _Nonnull, const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} vprintf 'int (const char *__single __terminated_by(0) _Nonnull, __builtin_va_list)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} vsnprintf 'int (char *__single __counted_by(n), size_t, const char *__single __terminated_by(0) _Nonnull, __builtin_va_list)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} vasprintf 'int (char *__single __terminated_by(0) _Nullable *__single _Nonnull, const char *__single __terminated_by(0) _Nonnull, __builtin_va_list)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} scanf 'int (const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fscanf 'int (FILE *__single _Nonnull, const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} sscanf 'int (const char *__single __terminated_by(0) _Nonnull, const char *__single __terminated_by(0) _Nonnull, ...)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} perror 'void (const char *__single __terminated_by(0) _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} remove 'int (const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} rename 'int (const char *__single __terminated_by(0) _Nonnull, const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} ctermid 'char *__single __terminated_by(0)(char *__single __counted_by_or_null(9) _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} cuserid 'char *__single __terminated_by(0) _Nullable (char *__single __counted_by_or_null(9) _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} __srget 'int (FILE *__single _Nonnull)'
+// LINE: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fgetln 'char *__single __counted_by_or_null(*len) _Nullable (FILE *__single _Nonnull, size_t *__single _Nonnull)'
 // LINE: AnnotateAttr {{.*}} "safec_types"
+// APPLE-LINE: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} fgetln 'char *__single __counted_by(*len)(FILE *__single _Nonnull, size_t *__single _Nonnull)'
 // PLAIN-TERM: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdio.h{{.*}} ctermid
 // PLAIN-TERM: AnnotateAttr {{.*}} "safec_types"
 // STRICT-TERM: FunctionDecl {{.*}}strict{{/|\\}}unistd.h{{.*}} ctermid
-// APPLE-TERM: FunctionDecl {{.*}}safe-c-libc{{/|\\}}_ctermid.h{{.*}} ctermid 'char *__single __terminated_by(0)(char *__single __counted_by_or_null(1024))'
+// APPLE-TERM: FunctionDecl {{.*}}safe-c-libc{{/|\\}}_ctermid.h{{.*}} ctermid 'char *__single __terminated_by(0)(char *__single __counted_by_or_null(1024) _Nullable)'
 // APPLE-TERM: AnnotateAttr {{.*}} "safec_types"
-// APPLE-UTERM: FunctionDecl {{.*}}safe-c-libc{{/|\\}}_ctermid.h{{.*}} ctermid 'char *__single __terminated_by(0)(char *__unsafe_indexable)'
+// APPLE-UTERM: FunctionDecl {{.*}}safe-c-libc{{/|\\}}_ctermid.h{{.*}} ctermid 'char *__single __terminated_by(0)(char *__unsafe_indexable _Nullable)'
 // APPLE-UTERM: AnnotateAttr {{.*}} "safec_types"
 
 //--- plain/stdio.h
@@ -144,7 +155,8 @@ int __swbuf(int, FILE *);
 __header_always_inline int __sputc(int _c, FILE *_p) { return __swbuf(_c, _p); }
 
 //--- apple/_stdio.h
-FILE *fmemopen(void *, size_t, const char *);
+FILE *fmemopen(void *__sized_by(__size) __buf, size_t __size, const char *__mode);
+char *__counted_by(*__len) fgetln(FILE *, size_t *__len);
 
 //--- apple/unistd.h
 #include <_ctermid.h>
@@ -277,6 +289,29 @@ char *ctermid(char *);
 #define L_cuserid 9
 char *cuserid(char *);
 int __srget(FILE *);
+
+//--- nonnull.c
+#include <stdio.h>
+void need(const void *_Nonnull p);
+void needs(const char *__null_terminated _Nonnull p);
+void f(FILE *fp, char *__counted_by(8) b) {
+  fflush(0);
+  perror(0);
+  (void)snprintf(0, 0, "%d", 1);
+  (void)fpurge(0); // expected-error {{nonnull parameter 'f'}}
+  clearerr_unlocked(0); // expected-error {{nonnull parameter 'f'}}
+  (void)feof_unlocked(0); // expected-error {{nonnull parameter 'f'}}
+  (void)ferror_unlocked(0); // expected-error {{nonnull parameter 'f'}}
+  (void)getc_unlocked(0); // expected-error {{nonnull parameter 'f'}}
+  (void)putc_unlocked('a', 0); // expected-error {{nonnull parameter 'f'}}
+  (void)fgetpos(fp, 0); // expected-error {{nonnull parameter 'pos'}}
+  (void)fsetpos(fp, 0); // expected-error {{nonnull parameter 'pos'}}
+  (void)asprintf(0, "x"); // expected-error {{nonnull parameter 's'}}
+  (void)__srget(0); // expected-error {{nonnull parameter 'f'}}
+  need(popen("ls", "r")); // expected-error {{nullable}}
+  need(fmemopen(0, 8, "r")); // expected-error {{nullable}}
+  needs(cuserid(0)); // expected-error {{nullable}}
+}
 
 //--- all.c
 #include <stdio.h>

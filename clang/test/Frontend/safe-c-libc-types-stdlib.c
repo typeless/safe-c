@@ -1,15 +1,19 @@
 // The compiler's types file for <stdlib.h> describes the C library's stdlib
 // functions: a buffer is as long as its count, a string or a returned
-// conversion is terminated, and seed48's state is three elements. realloc
-// and free accept a null pointer. free is restated once in safe-c-free.h,
-// which <stdlib.h> includes and picolibc's <string.h> includes where
-// picolibc declares free, so free is described whichever header comes first.
-// Apple's realpath buffer takes Apple's own bound, which depends on whether
-// PATH_MAX was defined first; Apple's BSD functions are restated under
-// Apple's condition, its pre-UNIX03 forms where Apple declares them, and
-// picolibc's qsort_r in the order its mode selects. A function the libc
-// declares in <unistd.h> (Apple's mkdtemp, glibc's daemon) is not restated
-// by <stdlib.h>.
+// conversion is terminated, and seed48's state is three elements. realloc and
+// free accept a null pointer. free is restated once in safe-c-free.h, which
+// <stdlib.h> includes and picolibc's <string.h> includes where picolibc
+// declares free, so free is described whichever header comes first. Apple's
+// realpath buffer takes Apple's own bound, which depends on whether PATH_MAX
+// was defined first; Apple's BSD functions are restated under Apple's
+// condition, its pre-UNIX03 forms where Apple declares them, and picolibc's
+// qsort_r in the order its mode selects. A function the libc declares in
+// <unistd.h> (Apple's mkdtemp, glibc's daemon) is not restated by <stdlib.h>. A
+// pointer C and POSIX require is not null; system's command, the strto
+// functions' end, wcstombs's and mbstowcs's destination, realpath's buffer,
+// qsort_r's context, sradixsort's table and the pointer realloc, reallocf,
+// cfree and free release may be null, and realpath's and mkdtemp's results may
+// be.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/t.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -fsyntax-only -Xclang -ast-dump %t/all.c | FileCheck %s --check-prefix=FULL
@@ -27,85 +31,86 @@
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -fsyntax-only -Xclang -ast-dump -Xclang -ast-dump-filter=mkdtemp %t/mkdtemp.c | FileCheck %s --check-prefix=APPLE-MKDTEMP --implicit-check-not='safe-c-libc{{/|\\}}'
 // RUN: %clang -fsafe-c --target=arm64-apple-macos -nostdlibinc -isystem %t/apple -pedantic -Werror -fsyntax-only -Xclang -verify %t/pedantic.c
 // RUN: %clang -fsafe-c --target=aarch64-linux-gnu -nostdlibinc -isystem %t/empty -fsyntax-only -Xclang -verify %t/absent.c
+// RUN: %clang -fsafe-c -mllvm -safe-c-ownership=false --target=aarch64-linux-gnu -nostdlibinc -isystem %t/full -Wno-nonnull -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %t/nonnull.c
 
 // FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}safe-c-free.h{{.*}} free 'void (void *__unsafe_indexable _Nullable)'
-// FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} malloc 'void *__single __sized_by_or_null(size)(size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} calloc 'void *__single __sized_by_or_null(count * size)(size_t, size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} realloc 'void *__single __sized_by_or_null(size)(void *__unsafe_indexable _Nullable, size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} aligned_alloc 'void *__single __sized_by_or_null(size)(size_t, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} malloc 'void *__single __sized_by_or_null(size) _Nullable (size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} calloc 'void *__single __sized_by_or_null(count * size) _Nullable (size_t, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} realloc 'void *__single __sized_by_or_null(size) _Nullable (void *__unsafe_indexable _Nullable, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} aligned_alloc 'void *__single __sized_by_or_null(size) _Nullable (size_t, size_t)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} abort 'void (void) __attribute__((noreturn))'
 // FULL: FunctionDecl {{.*}} prev {{.*}} exit 'void (int) __attribute__((noreturn))'
 // FULL: FunctionDecl {{.*}} prev {{.*}} _Exit 'void (int) __attribute__((noreturn))'
 // FULL: FunctionDecl {{.*}} prev {{.*}} atexit 'int (void (*__single _Nonnull)(void))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} getenv 'char *__single __terminated_by(0)(const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} system 'int (const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} mkstemp 'int (char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} getsubopt 'int (char *__single __terminated_by(0)*__single, char *__single __terminated_by(0)const *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} getenv 'char *__single __terminated_by(0) _Nullable (const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} system 'int (const char *__single __terminated_by(0) _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} mkstemp 'int (char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} getsubopt 'int (char *__single __terminated_by(0)*__single _Nonnull, char *__single __terminated_by(0)const *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nonnull)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} posix_openpt 'int (int)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} abs 'int (int)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} labs 'long (long)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} llabs 'long long (long long)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} div 'div_t (int, int)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} ldiv 'ldiv_t (long, long)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} atof 'double (const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtod 'double (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtof 'float (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtold 'long double (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtol 'long (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single, int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtoul 'unsigned long (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single, int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtoll 'long long (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single, int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtoull 'unsigned long long (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single, int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} strtoq 'long long (const char *__single __terminated_by(0), char *__single __terminated_by(0) _Nullable *__single, int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} a64l 'long (const char *__single __terminated_by(0))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} atof 'double (const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtod 'double (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtof 'float (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtold 'long double (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtol 'long (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtoul 'unsigned long (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtoll 'long long (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtoull 'unsigned long long (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} strtoq 'long long (const char *__single __terminated_by(0) _Nonnull, char *__single __terminated_by(0) _Nullable *__single _Nullable, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} a64l 'long (const char *__single __terminated_by(0) _Nonnull)'
 // FULL: FunctionDecl {{.*}} prev {{.*}} l64a 'char *__single(long)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} ecvt 'char *__single __terminated_by(0)(double, int, int *__single, int *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} fcvt 'char *__single __terminated_by(0)(double, int, int *__single, int *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} qsort 'void (void *__single __sized_by(n * size), size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} bsearch 'void *__single(const void *__single, const void *__single __sized_by(n * size), size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} mbstowcs 'size_t (wchar_t *__single __counted_by_or_null(n), const char *__single __terminated_by(0), size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} wcstombs 'size_t (char *__single __sized_by_or_null(n), const wchar_t *__single __terminated_by(0), size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} arc4random_buf 'void (void *__single __sized_by(n), size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} getloadavg 'int (double *__single __counted_by(n), int)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} rand_r 'int (unsigned int *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} lcong48 'void (unsigned short *__single __counted_by(7))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} seed48 'unsigned short *__single __counted_by(3)(unsigned short *__single __counted_by(3))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} ecvt 'char *__single __terminated_by(0)(double, int, int *__single _Nonnull, int *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} fcvt 'char *__single __terminated_by(0)(double, int, int *__single _Nonnull, int *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} qsort 'void (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} bsearch 'void *__single _Nullable (const void *__single _Nonnull, const void *__single __sized_by(n * size) _Nonnull, size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} mbstowcs 'size_t (wchar_t *__single __counted_by_or_null(n) _Nullable, const char *__single __terminated_by(0) _Nonnull, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} wcstombs 'size_t (char *__single __sized_by_or_null(n) _Nullable, const wchar_t *__single __terminated_by(0) _Nonnull, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} arc4random_buf 'void (void *__single __sized_by(n) _Nonnull, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} getloadavg 'int (double *__single __counted_by(n) _Nonnull, int)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} rand_r 'int (unsigned int *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} lcong48 'void (unsigned short *__single _Nonnull __counted_by(7))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} seed48 'unsigned short *__single __counted_by(3)(unsigned short *__single _Nonnull __counted_by(3))'
 // FULL: FunctionDecl {{.*}} prev {{.*}} cfree 'void (void *__unsafe_indexable _Nullable)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} realpath 'char *__single __terminated_by(0)(const char *__single __terminated_by(0), char *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} reallocf 'void *__single __sized_by_or_null(size)(void *__unsafe_indexable _Nullable, size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} gcvt 'char *__single(double, int, char *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} setstate 'char *__single(char *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} initstate 'char *__single(unsigned int, char *__single __counted_by(size), size_t)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} setkey 'void (const char *__single __terminated_by(0))'
-// FULL: FunctionDecl {{.*}} prev {{.*}} qsort_r 'void (void *__single __sized_by(n * size), size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single, void *__single), void *__single)'
-// FULL: FunctionDecl {{.*}} prev {{.*}} mkdtemp 'char *__single __terminated_by(0)(char *__single __terminated_by(0))'
+// FULL: FunctionDecl {{.*}} prev {{.*}} realpath 'char *__single __terminated_by(0) _Nullable (const char *__single __terminated_by(0) _Nonnull, char *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} reallocf 'void *__single __sized_by_or_null(size) _Nullable (void *__unsafe_indexable _Nullable, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} gcvt 'char *__single(double, int, char *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} setstate 'char *__single _Nullable (char *__single _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} initstate 'char *__single _Nullable (unsigned int, char *__single __counted_by(size) _Nonnull, size_t)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} setkey 'void (const char *__single __terminated_by(0) _Nonnull)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} qsort_r 'void (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single, void *__single), void *__single _Nullable)'
+// FULL: FunctionDecl {{.*}} prev {{.*}} mkdtemp 'char *__single __terminated_by(0) _Nullable (char *__single __terminated_by(0) _Nonnull)'
 // APPLE: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}safe-c-free.h{{.*}} free 'void (void *__unsafe_indexable _Nullable)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} malloc 'void *__single __sized_by_or_null(size)(size_t)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} realpath 'char *__single __terminated_by(0)(const char *__single __terminated_by(0), char *__single __counted_by_or_null(1024))'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} gcvt 'char *__single __terminated_by(0)(double, int, char *__unsafe_indexable)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} setstate 'char *__unsafe_indexable(const char *__unsafe_indexable)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} initstate 'char *__unsafe_indexable(unsigned int, char *__single __counted_by(size), size_t)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} setkey 'void (const char *__single __terminated_by(0))'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} reallocf 'void *__single __sized_by_or_null(size)(void *__unsafe_indexable _Nullable, size_t)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} qsort_r 'void (void *__single __sized_by(n * size), size_t, size_t, void *__single, int (*__single _Nonnull)(void *__single, const void *__single, const void *__single))'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} heapsort 'int (void *__single __sized_by(n * size), size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} mergesort 'int (void *__single __sized_by(n * size), size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} sradixsort 'int (const unsigned char *__unsafe_indexable*__single __counted_by(n), int, const unsigned char *__single __counted_by_or_null(256), unsigned int)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} malloc 'void *__single __sized_by_or_null(size) _Nullable (size_t)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} realpath 'char *__single __terminated_by(0) _Nullable (const char *__single __terminated_by(0) _Nonnull, char *__single __counted_by_or_null(1024) _Nullable)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} gcvt 'char *__single __terminated_by(0)(double, int, char *__unsafe_indexable _Nonnull)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} setstate 'char *__unsafe_indexable _Nullable (const char *__unsafe_indexable _Nonnull)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} initstate 'char *__unsafe_indexable _Nullable (unsigned int, char *__single __counted_by(size) _Nonnull, size_t)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} setkey 'void (const char *__single __terminated_by(0) _Nonnull)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} reallocf 'void *__single __sized_by_or_null(size) _Nullable (void *__unsafe_indexable _Nullable, size_t)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} qsort_r 'void (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, void *__single _Nullable, int (*__single _Nonnull)(void *__single, const void *__single, const void *__single))'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} heapsort 'int (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} mergesort 'int (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single))'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} sradixsort 'int (const unsigned char *__unsafe_indexable*__single __counted_by(n) _Nonnull, int, const unsigned char *__single __counted_by_or_null(256) _Nullable, unsigned int)'
 // APPLE: FunctionDecl {{.*}} prev {{.*}} daemon 'int (int, int)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} devname 'char *__single __terminated_by(0)(dev_t, mode_t)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} devname_r 'char *__single __terminated_by(0)(dev_t, mode_t, char *__single __counted_by(len), int)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} getbsize 'char *__single __terminated_by(0)(int *__single, long *__single)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} getprogname 'const char *__single __terminated_by(0)(void)'
-// APPLE: FunctionDecl {{.*}} prev {{.*}} setprogname 'void (const char *__single __terminated_by(0))'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} devname 'char *__single __terminated_by(0) _Nullable (dev_t, mode_t)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} devname_r 'char *__single __terminated_by(0) _Nullable (dev_t, mode_t, char *__single __counted_by(len) _Nonnull, int)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} getbsize 'char *__single __terminated_by(0)(int *__single _Nonnull, long *__single _Nonnull)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} getprogname 'const char *__single __terminated_by(0) _Nullable (void)'
+// APPLE: FunctionDecl {{.*}} prev {{.*}} setprogname 'void (const char *__single __terminated_by(0) _Nonnull)'
 // APPLE: FunctionDecl {{.*}} prev {{.*}} srandomdev 'void (void)'
 // APPLE-OLD: FunctionDecl {{.*}} prev {{.*}}safe-c-libc{{/|\\}}safe-c-free.h{{.*}} free 'void (void *__unsafe_indexable _Nullable)'
-// APPLE-OLD: FunctionDecl {{.*}} prev {{.*}} initstate 'char *__unsafe_indexable(unsigned long, char *__single __counted_by(size), long)'
-// APPLE-OLD: FunctionDecl {{.*}} prev {{.*}} setkey 'int (const char *__single __terminated_by(0))'
+// APPLE-OLD: FunctionDecl {{.*}} prev {{.*}} initstate 'char *__unsafe_indexable _Nullable (unsigned long, char *__single __counted_by(size) _Nonnull, long)'
+// APPLE-OLD: FunctionDecl {{.*}} prev {{.*}} setkey 'int (const char *__single __terminated_by(0) _Nonnull)'
 // DAEMON: FunctionDecl {{.*}}full{{/|\\}}unistd.h{{.*}} daemon
-// PICO-BSD: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} qsort_r 'void (void *__single __sized_by(n * size), size_t, size_t, void *__single, int (*__single _Nonnull)(void *__single, const void *__single, const void *__single))'
-// PICO-GNU: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} qsort_r 'void (void *__single __sized_by(n * size), size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single, void *__single), void *__single)'
+// PICO-BSD: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} qsort_r 'void (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, void *__single _Nullable, int (*__single _Nonnull)(void *__single, const void *__single, const void *__single))'
+// PICO-GNU: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} qsort_r 'void (void *__single __sized_by(n * size) _Nonnull, size_t, size_t, int (*__single _Nonnull)(const void *__single, const void *__single, void *__single), void *__single _Nullable)'
 // PICO-FREE: FunctionDecl {{.*}}safe-c-libc{{/|\\}}safe-c-free.h{{.*}} free 'void (void *__unsafe_indexable _Nullable)'
 // PICO-FREE-NOT: safe-c-libc{{/|\\}}
-// APPLE-STRICT: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} realpath 'char *__single __terminated_by(0)(const char *__single __terminated_by(0), char *__unsafe_indexable)'
+// APPLE-STRICT: FunctionDecl {{.*}}safe-c-libc{{/|\\}}stdlib.h{{.*}} realpath 'char *__single __terminated_by(0) _Nullable (const char *__single __terminated_by(0) _Nonnull, char *__unsafe_indexable _Nullable)'
 // APPLE-MKDTEMP: FunctionDecl {{.*}}apple{{/|\\}}unistd.h{{.*}} mkdtemp
 
 //--- full/stdlib.h
@@ -289,6 +294,35 @@ void *_Owned _Nullable grow(void *_Owned _Nullable p) {
   free(q);
   free(0);
   return realloc(p, 16);
+}
+
+//--- nonnull.c
+#include <stdlib.h>
+void needs(const char *__null_terminated _Nonnull p);
+int cmp(const void *a, const void *b);
+void f(const char *__null_terminated s, char *__null_terminated t,
+       char *__counted_by(8) st) {
+  int sign = 0;
+  (void)system(0);
+  (void)strtol(s, 0, 10);
+  (void)mbstowcs(0, s, 0);
+  (void)wcstombs(0, L"a", 0);
+  (void)realpath(s, 0);
+  (void)a64l(0); // expected-error {{nonnull parameter 's'}}
+  (void)strtoq(0, 0, 10); // expected-error {{nonnull parameter 's'}}
+  (void)ecvt(1.0, 3, 0, &sign); // expected-error {{nonnull parameter 'point'}}
+  (void)fcvt(1.0, 3, &sign, 0); // expected-error {{nonnull parameter 'sign'}}
+  qsort(0, 0, 1, cmp); // expected-error {{nonnull parameter 'base'}}
+  (void)bsearch(0, st, 8, 1, cmp); // expected-error {{nonnull parameter 'key'}}
+  (void)rand_r(0); // expected-error {{nonnull parameter 'seed'}}
+  setkey(0); // expected-error {{nonnull parameter 'key'}}
+  (void)setstate(0); // expected-error {{nonnull parameter 'state'}}
+  (void)gcvt(1.0, 3, 0); // expected-error {{nonnull parameter 'buf'}}
+  (void)mkdtemp(0); // expected-error {{nonnull parameter 't'}}
+  (void)realpath(0, 0); // expected-error {{nonnull parameter 'path'}}
+  (void)getsubopt(0, 0, 0); // expected-error 3 {{nonnull parameter}}
+  needs(realpath(s, 0)); // expected-error {{nullable}}
+  needs(mkdtemp(t)); // expected-error {{nullable}}
 }
 
 //--- all.c
