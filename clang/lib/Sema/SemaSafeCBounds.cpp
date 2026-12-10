@@ -3646,6 +3646,7 @@ private:
     return P;
   }
 
+  static constexpr char NullPointerRoot = 0;
   /// One end of a pointer comparison in a bounds check: a position in bytes
   /// from the lower bound of the value Root.
   Term position(const Expr *E, const void *&Root) {
@@ -3657,6 +3658,11 @@ private:
            CE->getCastKind() != CK_BitCast && CE->getCastKind() != CK_NoOp))
         break;
       E = CE->getSubExpr();
+    }
+    if (E->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull) !=
+        Expr::NPCK_NotNull) {
+      Root = &NullPointerRoot;
+      return Term::cst(0);
     }
     if (const auto *GB = dyn_cast<GetBoundExpr>(E)) {
       PtrVal P = evalPtr(GB->getSubExpr());

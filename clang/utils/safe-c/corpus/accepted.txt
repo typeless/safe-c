@@ -45,3 +45,5 @@ ACCEPT spatial/p/w16/q001_b.c # claude 2026-12-03: steps a null-terminated point
 ACCEPT spatial/p/w16/q002_b.c # claude 2026-12-03: steps a null-terminated pointer only right after testing that its element is not the terminator (while (*p) p++), which static bounds now proves. Correct program.
 ACCEPT spatial/p/w16/q004_b.c # claude 2026-12-03: steps a null-terminated pointer only right after testing that its element is not the terminator (while (*p) p++), which static bounds now proves. Correct program.
 ACCEPT spatial/p/w16/q005_b.c # claude 2026-12-03: steps a null-terminated pointer only right after testing that its element is not the terminator (while (*p) p++), which static bounds now proves. Correct program.
+ACCEPT spatial/p/w8/h063.c # claude 2026-12-10: was rejected only because the static prover gave a null pointer constant no bounds, so 'getcwd(NULL, 0)' on Apple's __counted_by_or_null(size) buffer failed the bounds check the runtime folds to true; getcwd allocates the buffer, runs clean at -O0 and -O2
+ACCEPT spatial/p/w8/h064.c # claude 2026-12-10: same as h063 with 'getcwd(NULL, 50)'; runs clean at -O0 and -O2
