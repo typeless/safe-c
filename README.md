@@ -332,7 +332,7 @@ milliseconds per file in run-time mode; static mode's prover adds seconds to a f
 | stb_image | 1.5x (0.78 to 1.16 s) | 3.8x (39 to 149 ms) |
 | zlib inflate | 1.8x (167 to 295 ms) | 1.5x (25 to 37 ms) |
 | zlib deflate | 1.9x (154 to 291 ms) | 1.5x (27 to 42 ms) |
-| lz4 (static mode, 2026-12-11) | 5.5x (0.65 to 3.56 s) | 47x (60 ms to 2.80 s) |
+| lz4 (static mode, 2026-12-11) | 9.5x (0.63 to 5.95 s) | 127x (41 ms to 5.22 s) |
 | json11 (C++) | 1.08x (0.77 to 0.83 s) | 1.03x (0.44 to 0.46 s) |
 | argparse (C++) | 1.10x (1.85 to 2.04 s) | 1.06x (0.66 to 0.70 s) |
 

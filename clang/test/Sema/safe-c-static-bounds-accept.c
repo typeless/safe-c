@@ -1063,3 +1063,86 @@ int const_table_value(const unsigned char *__counted_by(n) p, unsigned long n, u
   unsigned long s = step_table[offset];
   return p[s + 8] + p[back_table[offset] + 4] + p[short_table[offset] + 3];
 }
+
+int flag_guards_count(const unsigned char *__counted_by(n) p, unsigned long n) {
+  int found = 0;
+  if (n >= 4)
+    found = 1;
+  if (found)
+    return p[3];
+  return 0;
+}
+
+int flag_guards_pointer(const unsigned char *__counted_by(n) a, unsigned long n,
+                        const unsigned char *__counted_by(m) b, unsigned long m, int pick) {
+  const unsigned char *p = a;
+  int found = 0;
+  if (pick && m >= 4) {
+    p = b;
+    found = 1;
+  }
+  if (found)
+    return p[3];
+  return 0;
+}
+
+int flag_set_at_loop_exit(const unsigned char *__counted_by(n) p, unsigned long n) {
+  unsigned long i = 0;
+  int found = 0;
+  while (i < n) {
+    if (p[i] == 0 && n - i >= 4) {
+      found = 1;
+      break;
+    }
+    i++;
+  }
+  if (found)
+    return p[i + 3];
+  return 0;
+}
+
+int flag_in_loop_body(const unsigned char *__counted_by(n) p, unsigned long n) {
+  const unsigned char *cand = p;
+  unsigned long i = 0;
+  int sum = 0;
+  while (i < n) {
+    int found = 0;
+    if (n - i >= 4) {
+      cand = p + i;
+      found = 1;
+    }
+    if (found)
+      goto use;
+    i++;
+    continue;
+  use:
+    sum += cand[3];
+    i++;
+  }
+  return sum;
+}
+
+int flag_set_by_comparison(const unsigned char *__counted_by(n) p, unsigned long n,
+                           const unsigned char *__counted_by(m) d, unsigned long m) {
+  const unsigned char *q = p;
+  int found = 0;
+  if (m >= 4) {
+    q = d;
+    found = (d[0] == 1);
+  }
+  if (found)
+    return q[3];
+  return 0;
+}
+
+int flag_tested_twice(const unsigned char *__counted_by(n) p, unsigned long n, int mode) {
+  if (n < 1)
+    return 0;
+  const int ext = (mode == 2);
+  if (ext && n < 8)
+    return 0;
+  int s = p[0];
+  if (ext)
+    s += p[7];
+  return s;
+}

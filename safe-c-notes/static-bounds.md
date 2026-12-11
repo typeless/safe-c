@@ -464,6 +464,25 @@ The value domain gained, for the same programs:
   either one bounds: `offset <= reach || offset <= op - lowPrefix` (with
   lowPrefix a copy of the base) keeps `offset <= op`, where one branch held
   it only through `op - lowPrefix` and the other only through `reach`.
+- A block keeps one state for each value of its flags (2026-12-11). A flag
+  is a local integer whose address is not taken and whose every write is a
+  constant or a truth value (a comparison, `!`, `&&`, `||`). A state that
+  pins a flag to a written value stays apart at a join from the states that
+  do not, so `int found = 0; if (n >= 4) found = 1; if (found) return p[3];`
+  proves: the `found == 0` state dies on the true edge, and the `found == 1`
+  state keeps `n >= 4`. `found = (a == b)` gives the flag no value and keeps
+  its path apart from the `found == 0` ones, which is lz4's second chance in
+  its `found` form. A site is proven only when every state of its block
+  proves it. Only flags live at the block are keys, and a block a back
+  edge reaches holds one state: widening depends on the order states
+  arrive in, and a flag value that first reached lz4's match-search loop
+  from an outer iteration carried one iteration's bounds, which a later
+  arrival weakened away (26 sites lost). Lost: a flag set before a loop
+  and tested in or after it, whose states join at the loop head. Cost:
+  lz4.c checks in 5.2 s instead of 2.8 s, all from `maybe_extMem`, a
+  `const` truth value its loop's tests pin to 0 or 1 (2 to 3 states per
+  block there); stb_image.c is unchanged at 0.35 s. The census, the
+  corpus and the give-up count (0) are unchanged.
 - A `__counted_by(n)` parameter's count is at most 2^61 / sizeof(element),
   as a constant array's size already was: no object holds more bytes, so a
   `size_t` count no longer leaves `(size_t)(oend - op) - 65` out of the

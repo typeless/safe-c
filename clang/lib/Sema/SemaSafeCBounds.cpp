@@ -28,6 +28,7 @@
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
+#include "clang/Analysis/Analyses/LiveVariables.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
@@ -37,6 +38,7 @@
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -46,6 +48,7 @@
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1286,6 +1289,7 @@ class Analyzer {
   ASTContext &Ctx;
   const Decl *D;
   CFG *G;
+  AnalysisDeclContext *AC;
   Collector Col;
 
   struct VarInfo {
@@ -1337,8 +1341,8 @@ class Analyzer {
   llvm::DenseMap<std::pair<const Expr *, const FieldDecl *>, VarId> FieldTemps;
 
 public:
-  Analyzer(Sema &S, const Decl *D, CFG *G)
-      : S(S), Ctx(S.getASTContext()), D(D), G(G) {
+  Analyzer(Sema &S, const Decl *D, CFG *G, AnalysisDeclContext *AC)
+      : S(S), Ctx(S.getASTContext()), D(D), G(G), AC(AC) {
     Col.HasPre = [this](ContractOwner Owner) {
       return !contracts(Owner).Pre.empty() ||
              !contracts(Owner).PreTerminated.empty();
@@ -5933,6 +5937,118 @@ private:
     return {};
   }
 
+  /// A local integer whose every write is a constant or a truth value, with
+  /// the values written. A State that pins a flag live at a block to one of
+  /// its values is kept apart there from the States that do not.
+  struct Flag {
+    const VarDecl *VD;
+    VarId X;
+    llvm::SmallVector<int64_t, 2> Values;
+  };
+  /// In VarId order.
+  llvm::SmallVector<Flag, 2> Flags;
+  /// Blocks a back edge reaches. Widening there depends on the order States
+  /// arrive in, so each holds one State whatever its flags.
+  llvm::DenseSet<const CFGBlock *> LoopHeads;
+  /// For each block, whether each flag may be live at its start: live at the
+  /// end of every predecessor. A block with no entry keys every flag.
+  llvm::DenseMap<const CFGBlock *, llvm::SmallVector<bool, 4>> FlagLiveIn;
+  void findFlagLiveness() {
+    if (Flags.empty() || !AC)
+      return;
+    LiveVariables *LV = AC->getAnalysis<LiveVariables>();
+    if (!LV)
+      return;
+    for (const CFGBlock *B : *G) {
+      llvm::SmallVector<bool, 4> LiveIn(Flags.size(), true);
+      for (const CFGBlock::AdjacentBlock &P : B->preds())
+        if (const CFGBlock *PB = P.getReachableBlock())
+          for (unsigned I = 0; I < Flags.size(); ++I)
+            LiveIn[I] = LiveIn[I] && LV->isLive(PB, Flags[I].VD);
+      FlagLiveIn[B] = std::move(LiveIn);
+    }
+  }
+  void findFlags(const Stmt *Body) {
+    llvm::MapVector<const VarDecl *, llvm::SmallVector<int64_t, 2>> Written;
+    llvm::DenseSet<const VarDecl *> OtherWrite;
+    auto Note = [&](const VarDecl *VD, const Expr *V) {
+      if (auto K = constant(V))
+        Written[VD].push_back(*K);
+      else if (truthValued(V))
+        Written[VD].append({0, 1});
+      else
+        OtherWrite.insert(VD);
+    };
+    std::function<void(const Stmt *)> Walk = [&](const Stmt *S0) {
+      if (!S0)
+        return;
+      if (const auto *DS = dyn_cast<DeclStmt>(S0))
+        for (const Decl *Dc : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(Dc); VD && VD->getInit())
+            Note(VD, VD->getInit());
+      if (const auto *BO = dyn_cast<BinaryOperator>(S0);
+          BO && BO->isAssignmentOp())
+        if (const VarDecl *VD = localDecl(BO->getLHS())) {
+          if (BO->getOpcode() == BO_Assign)
+            Note(VD, BO->getRHS());
+          else
+            OtherWrite.insert(VD);
+        }
+      if (const auto *UO = dyn_cast<UnaryOperator>(S0);
+          UO && UO->isIncrementDecrementOp())
+        if (const VarDecl *VD = localDecl(UO->getSubExpr()))
+          OtherWrite.insert(VD);
+      for (const Stmt *C : S0->children())
+        Walk(C);
+    };
+    Walk(Body);
+    for (auto &[VD, Values] : Written) {
+      if (OtherWrite.count(VD) || isa<ParmVarDecl>(VD))
+        continue;
+      if (auto X = intVar(VD)) {
+        llvm::sort(Values);
+        Values.erase(std::unique(Values.begin(), Values.end()), Values.end());
+        Flags.push_back({VD, *X, std::move(Values)});
+      }
+    }
+    llvm::sort(Flags, [](const Flag &A, const Flag &B) { return A.X < B.X; });
+  }
+  using FlagKey = llvm::SmallVector<int64_t, 4>;
+  static constexpr int64_t FlagUnknown = std::numeric_limits<int64_t>::min();
+  FlagKey keyOf(const State &S, const CFGBlock *B) const {
+    FlagKey K;
+    if (LoopHeads.count(B)) {
+      K.assign(Flags.size(), FlagUnknown);
+      return K;
+    }
+    auto Live = FlagLiveIn.find(B);
+    for (unsigned I = 0; I < Flags.size(); ++I) {
+      auto L = S.lb(Flags[I].X), U = S.ub(Flags[I].X);
+      bool Keyed = Live == FlagLiveIn.end() || Live->second[I];
+      K.push_back(Keyed && L && U && *L == *U &&
+                          llvm::binary_search(Flags[I].Values, *L)
+                      ? *L
+                      : FlagUnknown);
+    }
+    return K;
+  }
+  /// Orders the live States of block B by key and joins those that share one.
+  void normalize(llvm::SmallVectorImpl<State> &List, const CFGBlock *B) const {
+    llvm::SmallVector<std::pair<FlagKey, State>, 2> Keyed;
+    for (State &S : List)
+      if (S.Live)
+        Keyed.push_back({keyOf(S, B), std::move(S)});
+    llvm::stable_sort(
+        Keyed, [](const auto &A, const auto &B) { return A.first < B.first; });
+    List.clear();
+    for (unsigned I = 0; I < Keyed.size(); ++I) {
+      if (I > 0 && Keyed[I].first == Keyed[I - 1].first)
+        joinInto(List.back(), Keyed[I].second);
+      else
+        List.push_back(std::move(Keyed[I].second));
+    }
+  }
+
   void report(const Obligation &O, const Failure &F);
   void record();
   void checkPostParams();
@@ -5947,6 +6063,8 @@ void Analyzer::run() {
   checkWrites();
   findRestrictCalls();
   deriveIndexedOffsets(D->getBody());
+  findFlags(D->getBody());
+  findFlagLiveness();
   const auto *FD = dyn_cast<FunctionDecl>(D);
   bool HasPost = FD && (!contracts(FD).Post.empty() ||
                         !contracts(FD).PostTerminated.empty() ||
@@ -5997,15 +6115,20 @@ void Analyzer::run() {
     RPO.assign(Post.rbegin(), Post.rend());
     for (unsigned I = 0; I < RPO.size(); ++I)
       Index[RPO[I]] = I;
+    for (const CFGBlock *B : RPO)
+      for (const CFGBlock::AdjacentBlock &P : B->preds())
+        if (const CFGBlock *PB = P.getReachableBlock();
+            PB && Index.count(PB) && Index[PB] >= Index[B])
+          LoopHeads.insert(B);
   }
 
-  llvm::DenseMap<const CFGBlock *, State> In;
+  llvm::DenseMap<const CFGBlock *, llvm::SmallVector<State, 1>> In;
   State Entry;
   Entry.Live = true;
   Entry.Deps = &Deps;
   St = &Entry;
   entryFacts();
-  In[&G->getEntry()] = Entry;
+  In[&G->getEntry()].push_back(Entry);
 
   Thresholds Cands;
   {
@@ -6147,7 +6270,7 @@ void Analyzer::run() {
   // Iterate to a fixed point, widening at loop heads.
   llvm::DenseMap<const CFGBlock *, unsigned> Visits;
   llvm::DenseSet<const CFGBlock *> Widened;
-  llvm::DenseMap<const CFGBlock *, unsigned> Refinements;
+  std::map<std::pair<const CFGBlock *, FlagKey>, unsigned> Refinements;
   const unsigned MaxRefinements = 8;
   std::set<unsigned> Work{0};
   bool GaveUp = false;
@@ -6159,40 +6282,53 @@ void Analyzer::run() {
       GaveUp = true;
       break;
     }
-    State Cur = In[B];
-    if (Widened.count(B))
-      Cur.close();
-    St = &Cur;
-    if (Cur.Live)
-      runBlock(B, /*Check=*/false);
-    unsigned SI = 0;
-    for (const CFGBlock::AdjacentBlock &Adj : B->succs()) {
-      const CFGBlock *Succ = Adj.getReachableBlock();
-      unsigned Idx = SI++;
-      if (!Succ || !Index.count(Succ))
-        continue;
-      State Out = Cur;
-      St = &Out;
-      if (Out.Live)
-        edge(B, Idx, Succ);
-      dropTemps();
-      State &Old = In[Succ];
-      State Seen = Old;
-      bool Defined = defineDerived(Old, Out);
-      State New = Old;
-      joinInto(New, Out);
-      if (Index[Succ] <= BI) {
-        widen(New, Old, Cands);
-        Widened.insert(Succ);
-      }
-      State Weaker = Seen;
-      joinInto(Weaker, New);
-      bool Grew = !(Weaker == Seen);
-      bool Refined = !Grew && (Defined || !(New == Old)) &&
-                     ++Refinements[Succ] <= MaxRefinements;
-      if (Grew || Refined) {
-        Old = std::move(New);
-        Work.insert(Index[Succ]);
+    llvm::SmallVector<State, 1> Curs = In[B];
+    for (State &Cur : Curs) {
+      if (Widened.count(B))
+        Cur.close();
+      St = &Cur;
+      if (Cur.Live)
+        runBlock(B, /*Check=*/false);
+      unsigned SI = 0;
+      for (const CFGBlock::AdjacentBlock &Adj : B->succs()) {
+        const CFGBlock *Succ = Adj.getReachableBlock();
+        unsigned Idx = SI++;
+        if (!Succ || !Index.count(Succ))
+          continue;
+        State Out = Cur;
+        St = &Out;
+        if (Out.Live)
+          edge(B, Idx, Succ);
+        dropTemps();
+        if (!Out.Live)
+          continue;
+        FlagKey K = keyOf(Out, Succ);
+        llvm::SmallVector<State, 1> &List = In[Succ];
+        auto Same = llvm::find_if(
+            List, [&](const State &S) { return keyOf(S, Succ) == K; });
+        State Old = Same != List.end() ? *Same : State();
+        State Seen = Old;
+        bool Defined = defineDerived(Old, Out);
+        State New = Old;
+        joinInto(New, Out);
+        if (Index[Succ] <= BI) {
+          widen(New, Old, Cands);
+          Widened.insert(Succ);
+        }
+        State Weaker = Seen;
+        joinInto(Weaker, New);
+        bool Grew = !(Weaker == Seen);
+        bool Refined = !Grew && (Defined || !(New == Old)) &&
+                       ++Refinements[{Succ, K}] <= MaxRefinements;
+        if (Grew || Refined)
+          Old = std::move(New);
+        if (Same != List.end())
+          *Same = std::move(Old);
+        else
+          List.push_back(std::move(Old));
+        normalize(List, Succ);
+        if (Grew || Refined)
+          Work.insert(Index[Succ]);
       }
     }
   }
@@ -6202,21 +6338,25 @@ void Analyzer::run() {
   if (!GaveUp) {
     bool ReportedEnd = false;
     for (const CFGBlock *B : *G) {
-      State Cur = In.lookup(B);
-      if (Widened.count(B))
-        Cur.close();
-      St = &Cur;
-      runBlock(B, /*Check=*/true);
-      // A _Post holds at every return; leaving by the end of the body is
-      // one with no value to prove it of.
-      if (HasPost && !ReportedEnd && Cur.Live && !B->hasNoReturnElement() &&
-          llvm::is_contained(B->succs(), &G->getExit()) &&
-          llvm::none_of(*B, [](const CFGElement &El) {
-            auto CS = El.getAs<CFGStmt>();
-            return CS && isa<ReturnStmt>(CS->getStmt());
-          })) {
-        S.SafeCDiag(FD->getBody()->getEndLoc(), "contract-post-end") << FD;
-        ReportedEnd = true;
+      llvm::SmallVector<State, 1> Curs = In.lookup(B);
+      if (Curs.empty())
+        Curs.emplace_back();
+      for (State &Cur : Curs) {
+        if (Widened.count(B))
+          Cur.close();
+        St = &Cur;
+        runBlock(B, /*Check=*/true);
+        // A _Post holds at every return; leaving by the end of the body is
+        // one with no value to prove it of.
+        if (HasPost && !ReportedEnd && Cur.Live && !B->hasNoReturnElement() &&
+            llvm::is_contained(B->succs(), &G->getExit()) &&
+            llvm::none_of(*B, [](const CFGElement &El) {
+              auto CS = El.getAs<CFGStmt>();
+              return CS && isa<ReturnStmt>(CS->getStmt());
+            })) {
+          S.SafeCDiag(FD->getBody()->getEndLoc(), "contract-post-end") << FD;
+          ReportedEnd = true;
+        }
       }
     }
   }
@@ -6767,7 +6907,7 @@ void clang::checkSafeCStaticBounds(Sema &S, const Decl *D,
   if (!D->getBody())
     return;
   // Without a CFG nothing is proven: every obligation is reported.
-  Analyzer(S, D, AC.getCFG()).run();
+  Analyzer(S, D, AC.getCFG(), &AC).run();
 }
 
 //===--- Contracts outside function bodies
@@ -6945,5 +7085,5 @@ void clang::checkSafeCInvariantGlobal(Sema &S, const VarDecl *VD,
   } else if (EndOfTU) {
     return;
   }
-  Analyzer(S, VD, nullptr).checkGlobal(VD);
+  Analyzer(S, VD, nullptr, nullptr).checkGlobal(VD);
 }

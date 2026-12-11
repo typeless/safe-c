@@ -1386,3 +1386,107 @@ int table_reads(const unsigned char *__counted_by(n) p, unsigned long n, unsigne
        + p[wide_table[i] + 4] // expected-error {{Safe C cannot prove}} expected-note {{}}
        + p[huge_table[i & 1] + 4]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+int flag_set_without_the_fact(const unsigned char *__counted_by(n) p, unsigned long n, int c) {
+  int found = 0;
+  if (n >= 4)
+    found = 1;
+  if (c)
+    found = 1;
+  if (found)
+    return p[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int flag_tested_the_other_way(const unsigned char *__counted_by(n) p, unsigned long n) {
+  int found = 0;
+  if (n >= 4)
+    found = 1;
+  if (!found)
+    return p[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int flag_guarded_pointer_moves(const unsigned char *__counted_by(n) p, unsigned long n) {
+  const unsigned char *q = p;
+  int found = 0;
+  if (n >= 4)
+    found = 1;
+  q = q + 1;
+  if (found)
+    return q[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+void set_flag(int *f);
+
+int flag_written_by_call(const unsigned char *__counted_by(n) p, unsigned long n) {
+  int found = 0;
+  if (n >= 4)
+    found = 1;
+  set_flag(&found);
+  if (found)
+    return p[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int flag_outlives_the_pointer(const unsigned char *__counted_by(n) p, unsigned long n) {
+  const unsigned char *q = p;
+  int found = 0;
+  int sum = 0;
+  for (unsigned long i = 0; i < n; i++) {
+    if (!found && n - i >= 4) {
+      q = p + i;
+      found = 1;
+    }
+    if (found) {
+      sum += q[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+      q = q + 1;
+    }
+  }
+  return sum;
+}
+
+int flag_by_comparison_on_a_path_without_the_fact(
+    const unsigned char *__counted_by(n) p, unsigned long n,
+    const unsigned char *__counted_by(m) d, unsigned long m, int c) {
+  const unsigned char *q = p;
+  int found = 0;
+  if (m >= 4) {
+    q = d;
+    found = (d[0] == 1);
+  } else {
+    found = (c == 3);
+  }
+  if (found)
+    return q[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int flag_tested_is_not_the_one_set(const unsigned char *__counted_by(n) p,
+                                   unsigned long n, int c) {
+  int a = 0, b = 0;
+  if (n >= 4)
+    a = 1;
+  if (c)
+    b = 1;
+  if (b)
+    return p[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  if (a)
+    return p[3];
+  return 0;
+}
+
+int flag_also_set_in_the_loop(const unsigned char *__counted_by(n) p,
+                              unsigned long n, int c) {
+  int f = 0, s = 0;
+  if (n >= 4)
+    f = 1;
+  for (unsigned long i = 0; i < 2; i++) {
+    if (c)
+      f = 1;
+    if (f)
+      s += p[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  }
+  return s;
+}
