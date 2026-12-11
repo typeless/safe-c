@@ -50,7 +50,11 @@ Other changes:
 - `LZ4_resume_t` stores offsets instead of pointers (gap 1).
 - `LZ4_decompress_safe_usingDict`, `_partial_usingDict` and `LZ4_decompress_incomplete`
   decode a dictionary that ends at `dst` as an external dictionary instead of a
-  prefix: the same output, without a pointer spanning two buffers (gap 3).
+  prefix, without a pointer spanning two buffers (gap 3). Valid blocks decode to
+  the same output. A malformed block given to `_partial_usingDict` can return -1
+  where upstream returns a length: a match that reaches the partial output limit
+  inside the dictionary continues into the next sequence, where upstream's prefix
+  mode stops.
 - Asserts that guarded memory safety became checks: a misaligned state makes
   `_extState` return 0, a NULL `src` with a size returns 0, `saveDict` with a NULL
   buffer saves nothing.
