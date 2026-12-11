@@ -5948,21 +5948,28 @@ void Analyzer::run() {
           return std::nullopt;
         return Term::var(ghost(GhostOff, VD));
       };
-      std::function<void(const Expr *)> Differences = [&](const Expr *X) {
+      auto DifferenceOffsets =
+          [&](const Expr *X) -> std::optional<std::pair<Term, Term>> {
         const auto *S = dyn_cast<BinaryOperator>(X->IgnoreParenCasts());
-        if (!S)
-          return;
-        if (S->getOpcode() != BO_Sub ||
-            !S->getLHS()->getType()->isPointerType()) {
+        if (!S || S->getOpcode() != BO_Sub ||
+            !S->getLHS()->getType()->isPointerType() ||
+            pointeeSize(S->getLHS()->getType()) !=
+                pointeeSize(S->getRHS()->getType()))
+          return std::nullopt;
+        auto A = PtrOffset(S->getLHS()), B = PtrOffset(S->getRHS());
+        if (!A || !B)
+          return std::nullopt;
+        return std::pair(*A, *B);
+      };
+      std::function<void(const Expr *)> Differences = [&](const Expr *X) {
+        if (auto AB = DifferenceOffsets(X)) {
+          Record(AB->second, AB->first, -1);
+          return Record(AB->second, AB->first, 0);
+        }
+        if (const auto *S = dyn_cast<BinaryOperator>(X->IgnoreParenCasts())) {
           Differences(S->getLHS());
           Differences(S->getRHS());
-          return;
         }
-        auto A = PtrOffset(S->getLHS()), B = PtrOffset(S->getRHS());
-        if (A && B &&
-            pointeeSize(S->getLHS()->getType()) ==
-                pointeeSize(S->getRHS()->getType()))
-          Record(*B, *A, 0);
       };
       std::optional<Term> HL, HR;
       if (!BO->getLHS()->getType()->isPointerType()) {
@@ -5974,6 +5981,16 @@ void Analyzer::run() {
             pointeeSize(BO->getRHS()->getType())) {
           HL = PtrOffset(BO->getLHS());
           HR = PtrOffset(BO->getRHS());
+        }
+      } else if (auto AB = DifferenceOffsets(BO->getLHS())) {
+        if (auto K = constant(BO->getRHS())) {
+          HL = AB->first;
+          HR = addTerms(AB->second, Term::cst(*K));
+        }
+      } else if (auto AB = DifferenceOffsets(BO->getRHS())) {
+        if (auto K = constant(BO->getLHS())) {
+          HL = addTerms(AB->second, Term::cst(*K));
+          HR = AB->first;
         }
       } else {
         HL = HeadValue(BO->getLHS());

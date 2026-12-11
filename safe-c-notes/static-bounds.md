@@ -409,6 +409,10 @@ The value domain gained, for the same programs:
   (`(size_t)(oend - op) < ml`) gives the loop head the threshold `b <= a`,
   as a comparison `b < a` already did: without it, a loop that steps op
   by a checked length widened `op <= oend` away.
+- A pointer difference compared with a constant (`iend - ip < 17`) gives the
+  loop head the threshold `ip + 17 <= iend`, and a difference `a - b` also
+  gives the strict form `b < a`: without them, a token loop that breaks when
+  fewer than 17 bytes remain widened ip's position away.
 - A 64-bit value less a constant (`(size_t)(oend - op) - 64`) stays a linear
   term once it is proven at least 0: the upper side is checked on the value
   before the subtraction, since a bound above 2^61 is out of the facts' range.

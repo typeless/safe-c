@@ -1179,3 +1179,34 @@ void room_less_short_margin(unsigned char *__counted_by(m) dst, int m, unsigned 
     return;
   copy_with_slack_short(op, ll + 64, ll); // expected-error {{Safe C cannot prove the buffer}} expected-note {{}}
 }
+
+int read_tokens_past_margin(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int sum = 0;
+  if (iend - ip < 17)
+    return -1;
+  while (1) {
+    sum += *ip++;
+    if (iend - ip < 17)
+      break;
+    sum += ip[17]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    ip += 1;
+  }
+  return sum;
+}
+
+int skip_runs_past_margin(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int sum = 0;
+  if (iend - ip < 17)
+    return -1;
+  while (1) {
+    unsigned token = *ip++; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    if (iend - ip < 17)
+      break;
+    ip += token & 31;
+  }
+  return sum;
+}
