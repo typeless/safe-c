@@ -4083,6 +4083,15 @@ def SafeCInvariant : Attr {
   let Documentation = [Undocumented];
 }
 
+// _Where(cond) on an empty statement: a fact the prover proves there and keeps.
+def SafeCWhere : StmtAttr {
+  let Spellings = [GNU<"safec_where">];
+  let Subjects = SubjectList<[NullStmt], ErrorDiag, "empty statements">;
+  let Args = [ExprArgument<"Cond">];
+  let ParseArgumentsAsUnevaluated = 1;
+  let Documentation = [Undocumented];
+}
+
 def NoSpecializations : InheritableAttr {
   let Spellings = [Clang<"no_specializations", /*AllowInC*/0>];
   let Args = [StringArgument<"Message", 1>];

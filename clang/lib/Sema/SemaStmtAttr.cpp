@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SemaSafeCBounds.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/Basic/TargetInfo.h"
@@ -346,6 +347,13 @@ static Attr *handleAlwaysInlineAttr(Sema &S, Stmt *St, const ParsedAttr &A,
     return nullptr;
 
   return ::new (S.Context) AlwaysInlineAttr(S.Context, A);
+}
+
+static Attr *handleSafeCWhereAttr(Sema &S, Stmt *St, const ParsedAttr &A) {
+  Expr *Cond = A.getArgAsExpr(0);
+  if (!Cond || !checkSafeCWhereAttr(S, Cond))
+    return nullptr;
+  return ::new (S.Context) SafeCWhereAttr(S.Context, A, Cond);
 }
 
 static Attr *handleCXXAssumeAttr(Sema &S, Stmt *St, const ParsedAttr &A,
@@ -784,6 +792,8 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
     return handleAlwaysInlineAttr(S, St, A, Range);
   case ParsedAttr::AT_CXXAssume:
     return handleCXXAssumeAttr(S, St, A, Range);
+  case ParsedAttr::AT_SafeCWhere:
+    return handleSafeCWhereAttr(S, St, A);
   case ParsedAttr::AT_FallThrough:
     return handleFallThroughAttr(S, St, A, Range);
   case ParsedAttr::AT_LoopHint:

@@ -603,6 +603,14 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "check it before the access, for example: %0 or have %1 promise a bound "
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
     // Contracts (SemaSafeCBounds.cpp): _Pre, _Post and _Invariant.
+    {"where-form", SafeCError,
+     "a _Where condition compares integer locals and parameters, integer "
+     "constants and 'sizeof', added and subtracted, with '<', '<=', '>', '>=' "
+     "or '==', joined by '&&', after an optional '!x ||' with x a local"},
+    {"where", SafeCError, "Safe C cannot prove '%0' here"},
+    {"where-address", SafeCError,
+     "'%0' is named in _Where, but its address is taken, so a write through a "
+     "pointer could change it without the prover seeing it"},
     {"contract-cond", SafeCError,
      "'%0' cannot be in a %select{_Pre|_Post|_Invariant}1 condition, which "
      "compares %select{parameters|parameters and 'return'|fields of the "

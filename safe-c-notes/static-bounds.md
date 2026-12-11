@@ -303,6 +303,54 @@ only it) holds after the call.
 Not covered: fields reached through an array element (`a[i].pos`) get the
 invariant only for the write being checked, not as facts at reads.
 
+### Stated facts: `_Where`
+
+Added 2026-12-11 (design record: fact-terms.md). `_Where(cond);` is a
+statement: the prover proves cond there and keeps it, which carries a fact
+past the joins and loop heads that lose it.
+
+```c
+int found = 0;
+if (n >= 4)
+  found = 1;
+_Where(!found || n >= 4);
+for (size_t i = 0; i < m; i++)
+  if (found && c[i])
+    s += p[3];
+```
+
+- cond compares integer locals and parameters, integer constants and
+  `sizeof`, added and subtracted, with `<`, `<=`, `>`, `>=` or `==`, joined
+  by `&&`, after an optional `!x ||` with x a local. Anything else is an
+  error at the statement, and so is naming a variable whose address is
+  taken. Unlike a contract's, the condition is read as C reads it, with
+  wrap-around: it sits in the code, and is what an `if` there would test.
+  So `_Where(!found || m + 1 <= n)` after `if (m + 1 <= n) found = 1;`
+  fails for a `size_t m` with no upper bound, where `m + 1` may wrap; write
+  the test and the fact as `m < n`.
+- It is proven in every state that reaches it; otherwise the statement is
+  an error. `!x || cond` is proven with x assumed not 0.
+- Without `!x ||`, its comparisons are loop-head thresholds, as branch
+  conditions' are (Prover, Loops); past the statement the state knows
+  only what the proof used, so nothing is held. The fixed point checks
+  each threshold. `_Where(j >= 4 && j <= 7)` keeps `j <= 7`
+  at a loop head where `if (j == 7) j = 4; else j++;` gave no threshold.
+- With `!x ||`, the state holds the fact: a set intersected at joins and
+  loop heads, as the terminator facts are. Where a branch shows x is not 0
+  (`if (x)`, `x != 0`, `x && ...`), cond is assumed. A write to any
+  variable cond or x names drops the fact; so does a declaration of one
+  run again. A `_Where` reads the variables it names, for liveness
+  too, so a flag it names stays a key of the flag split up to it.
+- A write `x = E` (or `int x = E`) of a truth value (a comparison, `!`,
+  `&&`, `||`) holds the same fact, x != 0 so E, when E reads only integer
+  locals and parameters other than x, with no side effects: `int f = (i +
+  1 < n); if (f) p[i + 1]` proves with no statement. The fact ends at a
+  write to i, n or f.
+- Proof terms are not represented: whether a condition holds in a state is
+  decidable, so a term saying how adds nothing. A fact cannot be named,
+  passed or stored; `_Pre`, `_Post` and `_Invariant` carry facts across
+  calls and in structs.
+
 ### Library facts
 
 C library results Safe C knows, as if declared with `_Post`, for a function
@@ -484,7 +532,8 @@ The value domain gained, for the same programs:
   n independent flags make 2^n states, and 12 took 10.8 s and 16 more
   than 10 minutes (the accept test `many_independent_flags`, 16 flags,
   now checks in 0.02 s). Lost: a flag set before a loop and tested in or
-  after it, whose states join at the loop head. Cost:
+  after it, whose states join at the loop head; `_Where(!found || n >= 4)`
+  before the loop keeps it (Stated facts, below). Cost:
   lz4.c checks in 5.2 s instead of 2.8 s, all from `maybe_extMem`, a
   `const` truth value its loop's tests pin to 0 or 1 (2 to 3 states per
   block there); stb_image.c is unchanged at 0.35 s. The census, the
