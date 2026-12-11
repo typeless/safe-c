@@ -666,3 +666,152 @@ int first_byte_negated(char *__bidi_indexable p) {
     return 0;
   return p[0];
 }
+
+static const int steps[8] = {0, 1, 2, 1, 0, 4, 4, 4};
+
+int step_unlikely(unsigned k) {
+  if (__builtin_expect(k < 8, 0))
+    return steps[k];
+  return 0;
+}
+
+int step_unlikely_macro(unsigned k) {
+  if (__builtin_expect((k < 8) != 0, 0))
+    return steps[k];
+  return 0;
+}
+
+int step_likely_negated(unsigned k) {
+  if (__builtin_expect(!(k >= 8), 1))
+    return steps[k];
+  return 0;
+}
+
+void put_two(unsigned char *__counted_by(n) d, int n) {
+  if (n < 2)
+    return;
+  unsigned char *op = d;
+  *op++ = 1;
+  *op++ = 2;
+}
+
+void put_token(unsigned char *__counted_by(n) d, int n) {
+  if (n < 1)
+    return;
+  unsigned char *op = d;
+  unsigned char *token = op++;
+  *token = 1;
+}
+
+int back_one(const int *__counted_by(n) a, int n) {
+  if (n < 2)
+    return 0;
+  const int *p = a + 1;
+  const int *q = p--;
+  return *q + *p;
+}
+
+int walk_to_end(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int s = 0;
+  while (ip < iend)
+    s += *ip++;
+  return s;
+}
+
+int walk_to_limit(const unsigned char *__counted_by(n) src, int n) {
+  if (n < 16)
+    return 0;
+  const unsigned char *ip = src;
+  const unsigned char *const lim = src + n - 4;
+  int s = 0;
+  while (ip < lim) {
+    s += ip[3];
+    ip++;
+  }
+  return s;
+}
+
+int walk_by_distance(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int s = 0;
+  while (ip < iend) {
+    if (iend - ip >= 2)
+      s += ip[1];
+    ip++;
+  }
+  return s;
+}
+
+void clear_array_by_pointer(void) {
+  int a[16];
+  int *p = a;
+  int *const e = a + 16;
+  while (p < e)
+    *p++ = 0;
+}
+
+int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
+  if (i < 0 || argc - i != 2)
+    return 0;
+  return argv[i] + argv[i + 1];
+}
+
+int walk_to_negative_distance(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int s = 0;
+  while (ip < iend) {
+    if (ip - iend <= -2)
+      s += ip[1];
+    ip++;
+  }
+  return s;
+}
+
+int two_before_end_mirrored(int argc, const int *__counted_by(argc) argv,
+                            int i) {
+  if (i < 0 || i - argc != -2)
+    return 0;
+  return argv[i] + argv[i + 1];
+}
+
+int last_byte_of_second_int(void) {
+  int a[4] = {0};
+  int *p = a + 1;
+  unsigned char *c = (unsigned char *)p;
+  return c[3];
+}
+
+void clear_array_expected(void) {
+  int a[16];
+  int *p = a;
+  int *const e = a + 16;
+  while (__builtin_expect(p < e, 1))
+    *p++ = 0;
+}
+
+void clear_array_compared_to_zero(void) {
+  int a[16];
+  int *p = a;
+  int *const e = a + 16;
+  while ((p < e) != 0)
+    *p++ = 0;
+}
+
+void step_by_flag(_Bool i) {
+  char a[7] = {0};
+  char *p = a;
+  p = p + i;
+  p[5] = 1;
+}
+
+void step_by_index(int i, int n, char *__counted_by(n) b) {
+  if (i < 0 || i >= n)
+    return;
+  char *p = b;
+  p += i;
+  *p = 1;
+}

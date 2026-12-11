@@ -748,10 +748,10 @@ void clear_post_past_end(int *__counted_by(n) a, int n) _Pre(n >= 10) {
               // expected-note {{check it before the access, for example: if (j >= n) return -1;}}
 }
 
-int two_before_end(int argc, const int *__counted_by(argc) argv, int i) {
+int two_before_end_past(int argc, const int *__counted_by(argc) argv, int i) {
   if (i < 0 || argc - i != 2)
     return 0;
-  return argv[i] + argv[i + 1]; // expected-error {{for 'argv[i + 1]'}} expected-note {{check it}}
+  return argv[i] + argv[i + 2]; // expected-error {{for 'argv[i + 2]'}} expected-note {{check it}}
 }
 
 void clear_array_past_end(size_t m) {
@@ -919,4 +919,176 @@ char step_past_start(const char *__bidi_indexable s) _Pre(_Terminated(s)) {
     return 0;
   s++;
   return s[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+static const int steps[8] = {0, 1, 2, 1, 0, 4, 4, 4};
+
+int step_unlikely_wrong_way(unsigned k) {
+  if (__builtin_expect(k < 8, 0))
+    return 0;
+  return steps[k]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int step_compared_to_zero(unsigned k) {
+  if (__builtin_expect((k < 8) == 0, 0))
+    return steps[k]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+void put_three(unsigned char *__counted_by(n) d, int n) {
+  if (n < 2)
+    return;
+  unsigned char *op = d;
+  *op++ = 1;
+  *op++ = 2;
+  *op++ = 3; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+void put_token_after(unsigned char *__counted_by(n) d, int n) {
+  if (n < 1)
+    return;
+  unsigned char *op = d;
+  unsigned char *token = op++;
+  *token = 1;
+  *op = 2; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int back_past_start(const int *__counted_by(n) a, int n) {
+  if (n < 2)
+    return 0;
+  const int *p = a;
+  const int *q = p--;
+  return *q + *p; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int walk_other_buffer(const unsigned char *__counted_by(n) a,
+                      const unsigned char *__counted_by(n) b, int n) {
+  const unsigned char *ip = a;
+  const unsigned char *const iend = b + n;
+  int s = 0;
+  while (ip < iend)
+    s += *ip++; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return s;
+}
+
+int walk_end_reassigned(const unsigned char *__counted_by(n) a,
+                        const unsigned char *__counted_by(n) b, int n) {
+  const unsigned char *ip = a;
+  const unsigned char *iend = a + n;
+  iend = b + n;
+  int s = 0;
+  while (ip < iend)
+    s += *ip++; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return s;
+}
+
+int walk_joined_ends(const unsigned char *__counted_by(n) a,
+                     const unsigned char *__counted_by(n) b, int n, int c) {
+  const unsigned char *ip = a;
+  const unsigned char *iend;
+  if (c)
+    iend = a + n;
+  else
+    iend = b + n;
+  int s = 0;
+  while (ip < iend)
+    s += *ip++; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return s;
+}
+
+int walk_to_end_inclusive(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  if (ip <= iend)
+    return *ip; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int walk_to_unguarded_limit(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const lim = src + n - 4;
+  int s = 0;
+  while (ip < lim) {
+    s += ip[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    ip++;
+  }
+  return s;
+}
+
+int stored_index_wraps(const int *__counted_by(16) a, const int *__counted_by(16) b,
+                       unsigned long i) {
+  const int *q = a + i;
+  const int *const e = a + 16;
+  if (q >= a && q < e)
+    return b[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int walk_by_distance_one_past(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int s = 0;
+  while (ip < iend) {
+    if (iend - ip >= 1)
+      s += ip[1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    ip++;
+  }
+  return s;
+}
+
+void clear_array_one_past(void) {
+  int a[16];
+  int *p = a;
+  int *const e = a + 16;
+  while (p <= e)
+    *p++ = 0; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int walk_written_param(const unsigned char *__counted_by(n) src, int n,
+                       const unsigned char *__counted_by(m) other, int m) {
+  const unsigned char *const iend = src + n;
+  src = other;
+  n = m;
+  const unsigned char *ip = src;
+  int s = 0;
+  while (ip < iend)
+    s += *ip++; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return s;
+}
+
+int two_before_end_mirrored_past(int argc, const int *__counted_by(argc) argv,
+                                 int i) {
+  if (i < 0 || i - argc != -2)
+    return 0;
+  return argv[i + 2]; // expected-error {{for 'argv[i + 2]'}} expected-note {{check it}}
+}
+
+int last_byte_past_second_int(void) {
+  int a[4] = {0};
+  int *p = a + 3;
+  unsigned char *c = (unsigned char *)p;
+  return c[4]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+void clear_array_expected_past_end(void) {
+  int a[16];
+  int *p = a;
+  int *const e = a + 17;
+  while (__builtin_expect(p < e, 1))
+    *p++ = 0; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+void step_by_flag_past(_Bool i) {
+  char a[7] = {0};
+  char *p = a;
+  p = p + i;
+  p[6] = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+void step_by_index_past(int i, int n, char *__counted_by(n) b) {
+  if (i < 0 || i > n)
+    return;
+  char *p = b;
+  p += i;
+  *p = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }

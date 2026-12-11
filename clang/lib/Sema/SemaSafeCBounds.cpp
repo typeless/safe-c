@@ -990,6 +990,9 @@ struct PtrVal {
   /// in the current state); two pointers compare only if both come from the
   /// same one.
   const void *Root = nullptr;
+  /// The ghost holding the address Off and Cnt count from, shared by every
+  /// pointer set from the same lower bound.
+  std::optional<VarId> Base;
 };
 
 /// _Take(lv) where lv is a __counted_by field: lv, and the count fields
@@ -1296,7 +1299,7 @@ class Analyzer {
   };
   std::vector<VarInfo> Vars{VarInfo()};
   llvm::DenseMap<const VarDecl *, VarId> IntVars, GhostOff, GhostCnt,
-      GhostNul;
+      GhostNul, GhostBase;
   llvm::StringMap<VarId> Paths;
   llvm::DenseMap<const Expr *, VarId> Temps;
   llvm::SmallVector<VarId, 8> UsedTemps;
@@ -1680,11 +1683,39 @@ private:
     if (Rest && !addOv(-L.C, *Rest, R))
       St->addLE(X, Y, floorDiv(R, Lo));
   }
+  /// The facts a derived variable has by its definition ('d == x + y'): its
+  /// differences from each part, which the closure carries to a variable
+  /// equal to it after the parts are killed.
+  void assertDefinition(VarId D) {
+    auto It = DerivedOf.find(D);
+    if (It == DerivedOf.end())
+      return;
+    auto [X, Y, CY] = It->second;
+    assertDefinition(X);
+    assertDefinition(Y);
+    auto LoY = St->lb(Y), HiY = St->ub(Y);
+    if (CY == 1) {
+      if (HiY)
+        St->addLE(D, X, *HiY);
+      if (LoY)
+        St->addLE(X, D, -*LoY);
+      if (auto HiX = St->ub(X))
+        St->addLE(D, Y, *HiX);
+      if (auto LoX = St->lb(X))
+        St->addLE(Y, D, -*LoX);
+    } else {
+      if (LoY)
+        St->addLE(D, X, -*LoY);
+      if (HiY)
+        St->addLE(X, D, *HiY);
+    }
+  }
   /// The value T, held in Scratch: what an assignment stores, kept while its
   /// target (and every derived variable that reads it) is killed.
   Term snapshot(Term T, unsigned I) {
     if (!T.Known || T.V == Zero)
       return T;
+    assertDefinition(T.V);
     if (Scratch[I] == Zero)
       Scratch[I] = newVar(QualType());
     St->kill(Scratch[I]);
@@ -2808,13 +2839,24 @@ private:
         St->Live = false;
       return;
     }
+    auto Difference = [&](VarId V) -> const DerivedInfo * {
+      auto It = DerivedOf.find(V);
+      return It != DerivedOf.end() && It->second.CY == -1 &&
+                     It->second.X != It->second.Y
+                 ? &It->second
+                 : nullptr;
+    };
     if (B.V == Zero) {
       St->addLE(A.V, Zero, floorDiv(R, A.S));
+      if (const DerivedInfo *I = Difference(A.V))
+        St->addLE(I->X, I->Y, floorDiv(R, A.S));
       return;
     }
     if (A.V == Zero) {
       // B.S*y >= -R
       St->addLE(Zero, B.V, floorDiv(R, B.S));
+      if (const DerivedInfo *I = Difference(B.V))
+        St->addLE(I->Y, I->X, floorDiv(R, B.S));
       return;
     }
     if (A.S == B.S && A.V != B.V) {
@@ -3317,6 +3359,7 @@ private:
           P.Cnt = Term{true, It->second, Es, 0};
           P.CountText = text(VAT->getSizeExpr());
           P.CountElem = Es;
+          P.Base = ghost(GhostBase, VD);
           return P;
         }
     const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(A->getType());
@@ -3333,6 +3376,9 @@ private:
     P.CountElem = Es;
     if (const VarDecl *VD = byteArray(A))
       P.Nul = Term::var(ghost(GhostNul, VD));
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(A))
+      if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl()))
+        P.Base = ghost(GhostBase, VD);
     return P;
   }
   std::optional<int64_t> zeroInInit(const VarDecl *VD) {
@@ -3444,20 +3490,14 @@ private:
     if (It == St->Unit.end())
       return P;
     int64_t U = It->second;
-    auto Read = [&](VarId G) {
-      auto Lo = St->lb(G), Hi = St->ub(G);
-      int64_t C;
-      if (Lo && Hi && *Lo == *Hi && !mulOv(*Lo, U, C))
-        return Term::cst(C);
-      return Term{true, G, U, 0};
-    };
     P.Known = true;
-    P.Off = Read(ghost(GhostOff, VD));
-    P.Cnt = Read(ghost(GhostCnt, VD));
+    P.Off = Term{true, ghost(GhostOff, VD), U, 0};
+    P.Cnt = Term{true, ghost(GhostCnt, VD), U, 0};
     P.Nul = Term{true, ghost(GhostNul, VD), U, 0};
     P.CountElem = U;
     // Two reads of the variable in one state have the same lower bound.
     P.Root = VD;
+    P.Base = ghost(GhostBase, VD);
     return P;
   }
 
@@ -3679,6 +3719,10 @@ private:
       }
     if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E)) {
       P = promotion(PPE);
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(stripOpaque(PPE->getPointer())))
+        if (const auto *PV = dyn_cast<ParmVarDecl>(DRE->getDecl());
+            PV && P.Known && !Col.ParamWrites.count(PV))
+          P.Base = ghost(GhostBase, PV);
       if (const VarDecl *VD = bytesOf(PPE->getPointer());
           VD && !isPtrVar(VD) && !Ctx.getAsConstantArrayType(VD->getType()) &&
           isa<DeclRefExpr>(stripOpaque(PPE->getPointer())) &&
@@ -3737,6 +3781,18 @@ private:
           if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
               VD && isPtrVar(VD))
             return readPtrVar(VD);
+      if (UO->isPostfix() && ExactIncs.count(UO))
+        if (const auto *DRE =
+                dyn_cast<DeclRefExpr>(UO->getSubExpr()->IgnoreParens()))
+          if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+              VD && isPtrVar(VD)) {
+            P = readPtrVar(VD);
+            int64_t Step = UO->isIncrementOp() ? pointeeSize(VD->getType())
+                                               : -pointeeSize(VD->getType());
+            P.Off = sub(P.Off, Term::cst(Step));
+            P.Known = P.Known && P.Off.Known;
+            return P;
+          }
       return P;
     }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
@@ -3768,7 +3824,7 @@ private:
   static constexpr char NullPointerRoot = 0;
   /// One end of a pointer comparison in a bounds check: a position in bytes
   /// from the lower bound of the value Root.
-  Term position(const Expr *E, const void *&Root) {
+  Term position(const Expr *E, const void *&Root, PtrVal *Of = nullptr) {
     while (true) {
       E = E->IgnoreParens();
       const auto *CE = dyn_cast<CastExpr>(E);
@@ -3786,6 +3842,8 @@ private:
     if (const auto *GB = dyn_cast<GetBoundExpr>(E)) {
       PtrVal P = evalPtr(GB->getSubExpr());
       Root = P.Root;
+      if (Of)
+        *Of = P;
       if (!P.Known)
         return {};
       return GB->getBoundKind() == GetBoundExpr::BK_Upper ? P.Cnt
@@ -3793,14 +3851,39 @@ private:
     }
     PtrVal P = evalPtr(E);
     Root = P.Root;
+    if (Of)
+      *Of = P;
     return P.Known ? P.Off : Term();
   }
 
+  /// The positions of two pointers, from one lower bound: both read the same
+  /// value, or both are set from the same lower bound and lie between it and
+  /// their upper bounds, where a position is the address less the lower
+  /// bound (no arithmetic wrapped around the address space to reach it).
+  bool positions(const Expr *L, const Expr *R, Term &PL, Term &PR,
+                 const void *&Root) {
+    const void *RR = nullptr;
+    PtrVal VL, VR;
+    PL = position(L, Root, &VL);
+    PR = position(R, RR, &VR);
+    if (Root && Root == RR)
+      return true;
+    auto Within = [&](Term At, const PtrVal &V) {
+      return At.Known && V.Known && proveLE(Term::cst(0), At, 0) &&
+             proveLE(At, V.Cnt, 0);
+    };
+    return VL.Base && VR.Base &&
+           proveLE(Term::var(*VL.Base), Term::var(*VR.Base), 0) &&
+           proveLE(Term::var(*VR.Base), Term::var(*VL.Base), 0) &&
+           Within(PL, VL) && Within(PR, VR);
+  }
+
   Term ptrDiff(const BinaryOperator *BO) {
-    const void *RA = nullptr, *RB = nullptr;
-    Term A = position(BO->getLHS(), RA), B = position(BO->getRHS(), RB);
+    const void *Root = nullptr;
+    Term A, B;
+    bool Same = positions(BO->getLHS(), BO->getRHS(), A, B, Root);
     int64_t Es = pointeeSize(BO->getLHS()->getType());
-    if (!RA || RA != RB || !Es || !A.Known || !B.Known)
+    if (!Same || !Es || !A.Known || !B.Known)
       return rangeTemp(BO, BO->getType());
     Term Diff = sub(A, B);
     // A constant difference has no scale to divide.
@@ -3830,8 +3913,26 @@ private:
     if (const auto *UO = dyn_cast<UnaryOperator>(E);
         UO && UO->getOpcode() == UO_LNot)
       return assume(UO->getSubExpr(), !Truth);
+    if (const auto *CE = dyn_cast<CallExpr>(E);
+        CE && CE->getNumArgs() >= 1 &&
+        (CE->getBuiltinCallee() == Builtin::BI__builtin_expect ||
+         CE->getBuiltinCallee() ==
+             Builtin::BI__builtin_expect_with_probability))
+      return assume(CE->getArg(0), Truth);
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       BinaryOperatorKind Op = BO->getOpcode();
+      if (Op == BO_EQ || Op == BO_NE)
+        for (auto [B, Z] : {std::pair(BO->getLHS(), BO->getRHS()),
+                            {BO->getRHS(), BO->getLHS()}}) {
+          const Expr *Inner = B->IgnoreParenImpCasts();
+          const auto *IB = dyn_cast<BinaryOperator>(Inner);
+          const auto *IU = dyn_cast<UnaryOperator>(Inner);
+          auto C = constant(Z);
+          if (C && *C == 0 &&
+              ((IB && (IB->isComparisonOp() || IB->isLogicalOp())) ||
+               (IU && IU->getOpcode() == UO_LNot)))
+            return assume(Inner, (Op == BO_NE) == Truth);
+        }
       if (Op == BO_LAnd || Op == BO_LOr) {
         if ((Op == BO_LAnd) == Truth) {
           assume(BO->getLHS(), Truth);
@@ -3855,10 +3956,9 @@ private:
         bool Positions = BO->getLHS()->getType()->isPointerType() &&
                          BO->getRHS()->getType()->isPointerType();
         if (Positions) {
-          const void *RL = nullptr, *RR = nullptr;
-          L = position(BO->getLHS(), RL);
-          R = position(BO->getRHS(), RR);
-          if (!RL || RL != RR || RL == &NullPointerRoot)
+          const void *Root = nullptr;
+          if (!positions(BO->getLHS(), BO->getRHS(), L, R, Root) ||
+              Root == &NullPointerRoot)
             return;
         } else if (!BO->getLHS()->getType()->isIntegralOrEnumerationType() ||
                    !BO->getRHS()->getType()->isIntegralOrEnumerationType()) {
@@ -4338,11 +4438,11 @@ private:
         !Diff->getLHS()->getType()->isPointerType() ||
         pointeeSize(Diff->getLHS()->getType()) != 1)
       return false;
-    const void *RU = nullptr, *RP = nullptr;
-    Term Upper = position(Diff->getLHS(), RU);
-    Term At = position(Diff->getRHS(), RP);
+    const void *Root = nullptr;
+    Term Upper, At;
+    bool Same = positions(Diff->getLHS(), Diff->getRHS(), Upper, At, Root);
     Term N = evalInt(Size);
-    if (!RU || RU != RP || !Upper.Known || !At.Known || !N.Known)
+    if (!Same || !Upper.Known || !At.Known || !N.Known)
       return false;
     if (!St->Live)
       return true;
@@ -4373,10 +4473,8 @@ private:
         return true;
       Term L, R;
       if (BO->getLHS()->getType()->isPointerType()) {
-        const void *RL = nullptr, *RR = nullptr;
-        L = position(BO->getLHS(), RL);
-        R = position(BO->getRHS(), RR);
-        if (!RL || RL != RR)
+        const void *Root = nullptr;
+        if (!positions(BO->getLHS(), BO->getRHS(), L, R, Root))
           return false;
       } else {
         L = evalInt(BO->getLHS());
@@ -5030,7 +5128,7 @@ private:
 
   void assignPtr(const VarDecl *VD, PtrVal P) {
     VarId GO = ghost(GhostOff, VD), GC = ghost(GhostCnt, VD),
-          GN = ghost(GhostNul, VD);
+          GN = ghost(GhostNul, VD), GB = ghost(GhostBase, VD);
     auto Old = St->Unit.find(VD);
     // p = p + k: shift the offset, keep the count.
     if (P.Known && Old != St->Unit.end() && P.Off.V == GO &&
@@ -5039,17 +5137,32 @@ private:
       St->shift(GO, P.Off.C / Old->second);
       return;
     }
-    int64_t U = 0;
-    for (int64_t Cand : {pointeeSize(VD->getType()), int64_t(1)}) {
-      if (Cand <= 0 || !P.Known || P.Null)
-        continue;
-      auto Fits = [&](Term T) {
-        return T.C % Cand == 0 && (T.V == Zero || T.S == Cand);
-      };
-      if (Fits(P.Off) && Fits(P.Cnt)) {
-        U = Cand;
-        break;
+    auto Unit = [&] {
+      for (int64_t Cand : {pointeeSize(VD->getType()), int64_t(1)}) {
+        if (Cand <= 0 || !P.Known || P.Null)
+          continue;
+        auto Fits = [&](Term T) {
+          return T.C % Cand == 0 && (T.V == Zero || T.S == Cand);
+        };
+        if (Fits(P.Off) && Fits(P.Cnt))
+          return Cand;
       }
+      return int64_t(0);
+    };
+    int64_t U = Unit();
+    if (!U) {
+      auto Pinned = [&](Term &T) {
+        if (!T.Known || T.V == Zero)
+          return;
+        auto Lo = St->lb(T.V), Hi = St->ub(T.V);
+        int64_t C;
+        if (Lo && Hi && *Lo == *Hi && !mulOv(*Lo, T.S, C) &&
+            !addOv(C, T.C, C))
+          T = Term::cst(C);
+      };
+      Pinned(P.Off);
+      Pinned(P.Cnt);
+      U = Unit();
     }
     auto Ok = [&](Term T) {
       return T.C % U == 0 && (T.V == Zero || T.S == U);
@@ -5074,8 +5187,12 @@ private:
     St->kill(GO);
     St->kill(GC);
     St->kill(GN);
+    if (!U || P.Base != GB)
+      St->kill(GB);
     St->Unit.erase(VD);
     if (U) {
+      if (P.Base && *P.Base != GB)
+        assertEq(GB, Term::var(*P.Base));
       assertEq(GO, Off);
       assertEq(GC, Cnt);
       if (Nul.Known)
@@ -5257,10 +5374,15 @@ private:
         return;
       }
       if (VD && isPtrVar(VD)) {
-        PtrVal P = readPtrVar(VD);
-        P.Off = addTerms(P.Off, Term::cst(K * pointeeSize(VD->getType())));
-        P.Known = P.Known && P.Off.Known && pointeeSize(VD->getType());
-        assignPtr(VD, P);
+        int64_t Bytes = K * pointeeSize(VD->getType());
+        if (auto U = St->Unit.find(VD);
+            U != St->Unit.end() && Bytes && Bytes % U->second == 0) {
+          St->shift(ghost(GhostOff, VD), Bytes / U->second);
+          if (UO->isPostfix())
+            ExactIncs.insert(UO);
+          return;
+        }
+        assignPtr(VD, PtrVal());
         return;
       }
       const VarDecl *Root = nullptr;
@@ -5733,9 +5855,19 @@ void Analyzer::run() {
     };
     std::function<void(const Expr *)> Collect = [&](const Expr *E) {
       E = E->IgnoreParenImpCasts();
+      if (const auto *CE = dyn_cast<CallExpr>(E);
+          CE && CE->getNumArgs() >= 1 &&
+          (CE->getBuiltinCallee() == Builtin::BI__builtin_expect ||
+           CE->getBuiltinCallee() ==
+               Builtin::BI__builtin_expect_with_probability))
+        return Collect(CE->getArg(0));
       const auto *BO = dyn_cast<BinaryOperator>(E);
       if (!BO)
         return;
+      if (BO->getOpcode() == BO_EQ || BO->getOpcode() == BO_NE)
+        for (const Expr *Z : {BO->getLHS(), BO->getRHS()})
+          if (auto C = constant(Z); C && *C == 0)
+            Collect(Z == BO->getLHS() ? BO->getRHS() : BO->getLHS());
       if (BO->isLogicalOp()) {
         Collect(BO->getLHS());
         Collect(BO->getRHS());
@@ -5757,8 +5889,23 @@ void Analyzer::run() {
           return std::nullopt;
         return addTerms(evalInt(E), Term::cst(Step));
       };
-      std::optional<Term> HL = HeadValue(BO->getLHS()),
-                          HR = HeadValue(BO->getRHS());
+      auto PtrOffset = [&](const Expr *E) -> std::optional<Term> {
+        const VarDecl *VD = localDecl(E->IgnoreParenImpCasts());
+        if (!VD || !isPtrVar(VD))
+          return std::nullopt;
+        return Term::var(ghost(GhostOff, VD));
+      };
+      std::optional<Term> HL, HR;
+      if (BO->getLHS()->getType()->isPointerType()) {
+        if (pointeeSize(BO->getLHS()->getType()) ==
+            pointeeSize(BO->getRHS()->getType())) {
+          HL = PtrOffset(BO->getLHS());
+          HR = PtrOffset(BO->getRHS());
+        }
+      } else {
+        HL = HeadValue(BO->getLHS());
+        HR = HeadValue(BO->getRHS());
+      }
       if (!HL || !HR)
         return;
       Term TL = *HL, TR = *HR;

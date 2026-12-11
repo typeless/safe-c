@@ -376,6 +376,32 @@ The value domain gained, for the same programs:
   proved not negative) keeps the term.
 - Two reads of the same local pointer in one state compare and subtract:
   they share its ghost offset and count.
+- Two pointers set from one lower bound compare and subtract too
+  (2026-12-11): a pointer local, an array, and a `__counted_by` parameter
+  the body never writes have a ghost base, the address their offset and
+  count count from; `q = p + k` makes the two bases equal, and an
+  assignment from anything else kills it. A comparison or difference
+  gives facts only when both offsets are already proven within [0, count]:
+  there the offset is the address less the base, since no arithmetic
+  wrapped to reach it. So `while (ip < iend) s += *ip++;`, `ip + 1 < iend`
+  and `iend - ip >= 2` prove, and `ip < iend - 16` or `p + k > upper`
+  proves nothing (the wrapped form is the reject test
+  `stored_index_wraps`).
+- `p++` and `p--` on a pointer local shift its ghost offset, and the
+  expression's value is the old pointer, so `*op++ = x` keeps its bounds.
+- A branch reads `__builtin_expect(c, v)` as `c` and `(c) != 0` or
+  `(c) == 0` as `c` or `!c`, in facts and in loop-widening thresholds.
+  Thresholds include comparisons between pointer locals of one element
+  size.
+- A pointer read keeps its ghost offset as a variable even where the state
+  pins it to one value: the constant in a loop's first round and the
+  variable in later ones made the join drop facts derived from it. Only an
+  assignment in another unit (`(unsigned char *)ints`) pins it to a
+  constant. `p = p + i` keeps what `p + i` is by definition (its
+  differences from each part) before the old offset is killed.
+- A bound on a difference `x - y` is also asserted between x and y, so it
+  survives a join with a state that had no such variable; `two_before_end`
+  (`i - argc == -2`, then `argv[i + 1]`) proves.
 - A bounds check's room, `n <= (size_t)(upper - p)` with p at a variable
   offset into an array (`memset(&buf[m], 0, n)`), is proved as `n + m <=
   size`: the difference `size - m` is no one term, so before this every
@@ -485,7 +511,11 @@ forge changes above and three port edits; the 5 are `LZ4_copyMatchExact`'s
 copies. Its count leaves out the two cores marked `LZ4_AUDITED` (`__unsafe
 _No_bounds_checks`, see its PORT.md), which already run without bounds
 checks on an audit and hold 103 more unproven sites, so lz4 at 0 would not
-be proven as heatshrink and minmea are.
+be proven as heatshrink and minmea are. With `LZ4_AUDITED` defined empty in
+a scratch copy, the cores measure 100; the pointer-comparison changes take
+them to 98. Most of the rest compare or add after arithmetic that may leave
+the buffer (`ip > iend - 17`, `(uptrval)op + ll < (uptrval)op`): port edits
+to differences that cannot wrap, not prover work.
 
 | Port | Unproven before contracts | After contracts | 2026-12-10 | 2026-12-11 | Other errors |
 |---|---|---|---|---|---|

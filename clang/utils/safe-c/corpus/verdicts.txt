@@ -8858,7 +8858,7 @@ REJECT spatial/p/w14/n034_a.c
 REJECT spatial/p/w14/n034_b.c
 REJECT spatial/p/w14/n035_a.c
 ACCEPT spatial/p/w14/n035_b.c
-REJECT spatial/p/w14/n036_a.c
+ACCEPT spatial/p/w14/n036_a.c
 ACCEPT spatial/p/w14/n036_b.c
 REJECT spatial/p/w14/n037_a.c
 ACCEPT spatial/p/w14/n037_b.c
