@@ -2889,6 +2889,13 @@ private:
     }
     if (A.S == B.S && A.V != B.V) {
       St->addLE(A.V, B.V, floorDiv(R, A.S));
+      for (VarId V : {A.V, B.V})
+        if (const DerivedInfo *I = Difference(V)) {
+          if (auto Lo = St->lb(V))
+            St->addLE(I->Y, I->X, -*Lo);
+          if (auto Hi = St->ub(V))
+            St->addLE(I->X, I->Y, *Hi);
+        }
       return;
     }
     Lin L;

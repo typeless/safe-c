@@ -1309,3 +1309,16 @@ int refine_until_fixed_point(const unsigned char *__counted_by(n) src, unsigned 
     h = refine_rd8(++ip);
   }
 }
+
+int room_less_a_length_one_short(unsigned char *__counted_by(cap) dest, unsigned long cap, unsigned len, unsigned long at) {
+  unsigned char *op;
+  unsigned char *const end = dest + cap;
+  if (at > cap)
+    return 0;
+  op = dest + at;
+  if ((unsigned long)(end - op) < (unsigned long)len + 8)
+    return 0;
+  op[7] = 1;
+  op[(unsigned long)len + 8] = 2; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 1;
+}

@@ -993,3 +993,16 @@ int copy_runs_until_bitor(const unsigned char *__counted_by(n) src, int n, unsig
   }
   return 0;
 }
+
+int room_less_a_length(unsigned char *__counted_by(cap) dest, unsigned long cap, unsigned len, unsigned long at) {
+  unsigned char *op;
+  unsigned char *const end = dest + cap;
+  if (at > cap)
+    return 0;
+  op = dest + at;
+  if ((unsigned long)(end - op) < (unsigned long)len + 9)
+    return 0;
+  *op = 1;
+  op[(unsigned long)len + 8] = 2;
+  return 1;
+}
