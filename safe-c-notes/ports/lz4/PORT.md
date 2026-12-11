@@ -81,8 +81,9 @@ Other changes:
 
 Before the speed work below, no `__unsafe` silenced a check in the compressor or
 decompressor loops. That fully checked build runs at 0.77x (compress) and 0.58x
-(decompress). The port marked the two cores audited (`LZ4_AUDITED`, see Speed); both
-have since been proven instead (see Static bounds).
+(decompress). The port marked the two cores audited (`LZ4_AUDITED`, see Speed); they
+and every helper have since been proven instead, and `LZ4_AUDITED` is gone (see
+Static bounds).
 
 ## Tests (`test.c`)
 
@@ -135,7 +136,8 @@ is a constant).
 
 **TODO (compiler):** remove checks a loop guard already implies (ConstraintElimination:
 relate a pointer difference to a pointer compare; know a forward-only pointer stays above
-its start), then drop `LZ4_AUDITED` and measure again.
+its start), then drop `LZ4_AUDITED` and measure again. (Done another way: the
+static-bounds proof removed every check and `LZ4_AUDITED` with them, see Static bounds.)
 
 ## Compiler gaps, by how much fixing them would help
 
@@ -194,7 +196,7 @@ its start), then drop `LZ4_AUDITED` and measure again.
 With ownership on, lz4.c has about 50 findings, nearly all byte casts of raw state, pointers into earlier output kept across calls (now marked
 `_Unchecked`), and one hot cursor passed as `BYTE **`. It allocates in two places, so there is little ownership to check.
 
-## Static bounds (2026-12-11): both cores are proven
+## Static bounds (2026-12-11): all of lz4.c is proven
 
 Under Safe C, `../test-ports.sh` builds lz4.c with static bounds (the default,
 `-fsafe-c-bounds=static`): an access the checker cannot prove fails the build, and a
@@ -208,8 +210,8 @@ without bounds checks and without the audit. The same holds for the hash helpers
 `LZ4_match8`, the memory primitives (`LZ4_read*`, `LZ4_write*`), the wild copies,
 `LZ4_putPosition` and `LZ4_prepareTable`, and the decoder's overlap copies
 (`LZ4_memcpy_using_offset_base`, `LZ4_memcpy_using_offset`, `LZ4_copyExtDictMatch`,
-27 sites when they were audited). 10 sites stay unproven, all in `LZ4_count` (the
-compressor's match counter), the one function still `LZ4_AUDITED`.
+27 sites when they were audited), and the compressor's match counter `LZ4_count` (10).
+No function is audited: `LZ4_AUDITED` is removed, and lz4.c has no unproven site.
 `LZ4_copyMatchExact` (rarely run, at a block's end) keeps
 run-time checks in an `__unsafe` block: nothing in it compares its pointers' bounds
 with the length.
@@ -234,6 +236,9 @@ Edits that serve the prover; each keeps upstream's behavior:
 | `LZ4_memcpy_using_offset_base`, `LZ4_memcpy_using_offset` | take the room from `dstPtr` to `oend` and the match length (`_Pre(16 <= room) _Pre(ml + 8 <= room)`) instead of `dstEnd`, and step an index; upstream's two steps of the source, `+ inc32table[offset]` then `- dec64table[offset]`, are one step from `step64table`, their difference, since the prover bounds each table read alone |
 | safe loop, match copy | the shortcut to `LZ4_copyMatchExact` also tests `oend - op < 16`, which adds no case: `ml >= MINMATCH`, or the partial clamp made `ml = oend - op`, and `LZ4_PAST` is then true |
 | `LZ4_copyExtDictMatch` | `op` counted by the match length |
+| `LZ4_count` | takes the room from `pIn` to the limit instead of `pInLimit`, both pointers counted by it, and steps an index |
+| compressor, match length | `matchEnd`, the end of the buffer `match` is in, is set with every candidate; the count's room is the smaller of `matchlimit - ip` and `matchEnd - match` (after the 4 bytes known equal), which in the prefix is always the first: the prover cannot see that `match` is before `ip` in one buffer. In the dictionary the same rooms replace upstream's `limit`, and `ip == limit` is `matchCode == room` |
+| compressor, second chance | a candidate whose first 4 bytes match jumps to `_second_match`, after the loop's step, instead of setting `found` and testing it after the branches join: the prover does not relate a flag to the pointer it guards, so after the join `match` had no known room |
 | `LZ4_decompress_safe_continue` | `prefixSize` read once into a local; the overflow test comes after the sum (`total < prefixSize`) |
 
 Decoding with the overlap copies proven runs as fast as with them audited (the
@@ -243,6 +248,12 @@ against 18.2M to 18.3M; instructions 105.5M against 107.0M). Unaudited, the copi
 keep null tests the audit had removed: 3 per instance of the decoder inlined into an
 entry point, on reads through `srcPtr` (`srcPtr[0]` and `*srcPtr` by their debug
 lines).
+
+Proving `LZ4_count` costs the compressor under 1% (the static builds of this commit's
+lz4.c and its parent's, compress, medians of 5, two interleaved runs: 105.0M and 105.2M
+cycles against 104.5M and 104.4M; instructions 231.1M against 227.4M). The object has
+40 more null tests, 36 of them on the last byte's compare `pMatch[i] == pIn[i]` in the
+inlined counts; which of the added tests and stores cost the cycles is not measured.
 
 Prover changes that came out of this port (see `../../static-bounds.md`): loop
 thresholds from `a - b < k`, a counted parameter's count bounded by the largest

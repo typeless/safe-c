@@ -377,28 +377,6 @@ static unsigned LZ4_isLittleEndian(void)
  * of `void*`: a byte view of `void*` is rejected (bytes written through it could forge
  * a pointer), and a plain (single) pointer allows no arithmetic. The helpers are
  * always inlined, so the wide pointers cost no calling convention. */
-/* LZ4_AUDITED (Safe C): the compressor's match counter (LZ4_count) is compiled
- * without run-time bounds checks, to run near plain C (PORT.md, Speed).
- * Every other function (the two cores, read_variable_length, the overlap copies
- * LZ4_memcpy_using_offset* and LZ4_copyExtDictMatch, the hash and match helpers, the
- * memory primitives, the wild copies, LZ4_putPosition and LZ4_prepareTable) is not
- * audited: in a static-bounds build (-fsafe-c-bounds=static, the default) every
- * access in them is proven, so they have no run-time bounds checks either. For the
- * audited function this is an audited promise, not a proof:
- *  - lz4 checks every access itself, against ilimit/iend/matchlimit for input,
- *    oend/olimit for output, and hash-table indices by construction (a hash is
- *    shifted down to the table's bit width). LZ4_decompress_safe is meant to be
- *    safe for any input and is fuzzed continuously upstream (OSS-Fuzz).
- *  - Safe C still checks everything at the API boundary: the buffers passed in
- *    carry their sizes (__counted_by), and every call into these functions is
- *    checked against them.
- * TODO(safe-c): remove once the static-bounds checker proves it as it
- * proves the two cores; see PORT.md, "Static bounds". */
-#if defined(__SAFE_C__)
-#define LZ4_AUDITED __unsafe _No_bounds_checks
-#else
-#define LZ4_AUDITED
-#endif
 
 static U16 LZ4_read16(const BYTE* __counted_by(2) memPtr)
 {
@@ -734,30 +712,29 @@ static unsigned LZ4_NbCommonBytes (reg_t val)
 
 
 #define STEPSIZE sizeof(reg_t)
-LZ4_AUDITED LZ4_FORCE_INLINE
-unsigned LZ4_count(const BYTE* __bidi_indexable pIn, const BYTE* __bidi_indexable pMatch, const BYTE* __bidi_indexable pInLimit)
+LZ4_FORCE_INLINE
+unsigned LZ4_count(const BYTE* __counted_by(room) pIn, const BYTE* __counted_by(room) pMatch, size_t room)   /* Safe C port: the room from pIn to the limit (upstream passes pInLimit) */
 {
-    const BYTE* const pStart = pIn;
+    size_t i = 0;
 
-    if (likely(pIn < pInLimit-(STEPSIZE-1))) {
+    if (likely(room >= STEPSIZE)) {
         reg_t const diff = LZ4_read_ARCH(pMatch) ^ LZ4_read_ARCH(pIn);
         if (!diff) {
-            pIn+=STEPSIZE; pMatch+=STEPSIZE;
+            i = STEPSIZE;
         } else {
             return LZ4_NbCommonBytes(diff);
     }   }
 
-    while (likely(pIn < pInLimit-(STEPSIZE-1))) {
-        reg_t const diff = LZ4_read_ARCH(pMatch) ^ LZ4_read_ARCH(pIn);
-        if (!diff) { pIn+=STEPSIZE; pMatch+=STEPSIZE; continue; }
-        pIn += LZ4_NbCommonBytes(diff);
-        return (unsigned)(pIn - pStart);
+    while (likely(room - i >= STEPSIZE)) {
+        reg_t const diff = LZ4_read_ARCH(pMatch + i) ^ LZ4_read_ARCH(pIn + i);
+        if (!diff) { i += STEPSIZE; continue; }
+        return (unsigned)(i + LZ4_NbCommonBytes(diff));
     }
 
-    if ((STEPSIZE==8) && (pIn<(pInLimit-3)) && (LZ4_read32(pMatch) == LZ4_read32(pIn))) { pIn+=4; pMatch+=4; }
-    if ((pIn<(pInLimit-1)) && (LZ4_read16(pMatch) == LZ4_read16(pIn))) { pIn+=2; pMatch+=2; }
-    if ((pIn<pInLimit) && (*pMatch == *pIn)) pIn++;
-    return (unsigned)(pIn - pStart);
+    if ((STEPSIZE==8) && (room - i >= 4) && (LZ4_read32(pMatch + i) == LZ4_read32(pIn + i))) { i += 4; }
+    if ((room - i >= 2) && (LZ4_read16(pMatch + i) == LZ4_read16(pIn + i))) { i += 2; }
+    if ((room - i >= 1) && (pMatch[i] == pIn[i])) i++;
+    return (unsigned)i;
 }
 
 
@@ -1024,6 +1001,7 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
     const BYTE* base = source - startIndex;
     const BYTE* lowLimit;
     const BYTE* bufLowLimit;   /* Safe C port: lowLimit for a candidate in buf */
+    const BYTE* matchEnd = buf + total;   /* Safe C port: the end of the buffer match is in, for LZ4_count */
     const BYTE* match = buf;   /* Safe C port: out of the loop, which _resume enters ; the second chance sets it only on a candidate in bounds */
     size_t matchBackRoom = 0;   /* Safe C port: match - lowLimit if match > lowLimit, else 0 (catch up), taken where both are in one buffer */
 
@@ -1032,7 +1010,6 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
 
     int const maybe_extMem = (dictDirective == usingExtDict) || (dictDirective == usingDictCtx);
     U32 const prefixIdxLimit = startIndex - dictSize;   /* used when dictDirective == dictSmall */
-    const BYTE* const dictEnd = dictionary + dictSize;
     const BYTE* anchor = ip;
     const BYTE* const iend = buf + total;
     const BYTE* mflimitPlusOne;   /* set after the size check : would precede a small input */
@@ -1146,12 +1123,14 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                     U32 const back = startIndex - matchIndex;
                     if ((back < MINMATCH) || (back > dictSize)) continue;
                     match = dictionary + (dictSize - back);
+                    matchEnd = dictionary + dictSize;
                     lowLimit = dictionary;
                     matchBackRoom = (size_t)(match - dictionary);
                 } else {
                     U32 const matchOff = matchIndex - bufIndex;
                     if ((size_t)matchOff >= (size_t)(ip - buf)) continue;
                     match = buf + matchOff;
+                    matchEnd = buf + total;
                     lowLimit = bufLowLimit;
                     matchBackRoom = 0;
                     if (match > bufLowLimit) matchBackRoom = (size_t)(match - bufLowLimit);
@@ -1245,21 +1224,25 @@ _next_match:
 
             if ( (dictDirective==usingExtDict || dictDirective==usingDictCtx)
               && (lowLimit==dictionary) /* match within extDict */ ) {
-                const BYTE* limit = ip + (dictEnd-match);
-                assert(dictEnd > match);
-                if (limit > matchlimit) limit = matchlimit;
-                matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, limit);
+                size_t room = (size_t)(matchlimit - (ip+MINMATCH));   /* Safe C port: rooms in place of limit = min(ip + (dictEnd-match), matchlimit) */
+                size_t const matchRoom = (size_t)(matchEnd - (match+MINMATCH));
+                assert(matchEnd > match);
+                if (room > matchRoom) room = matchRoom;
+                matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, room);
                 if ((size_t)(matchlimit - (ip + MINMATCH)) < (size_t)matchCode) return 0;   /* Safe C port: LZ4_count stops at limit, before matchlimit */
                 ip += (size_t)matchCode + MINMATCH;
-                if (ip==limit) {
-                    unsigned const more = LZ4_count(limit, source, matchlimit);
+                if (matchCode == room) {   /* Safe C port: ip == limit */
+                    unsigned const more = LZ4_count(ip, source, (size_t)(matchlimit - ip));
                     if ((size_t)(matchlimit - ip) < (size_t)more) return 0;   /* Safe C port: LZ4_count stops at matchlimit */
                     matchCode += more;
                     ip += more;
                 }
                 DEBUGLOG(6, "             with matchLength=%u starting in extDict", matchCode+MINMATCH);
             } else {
-                matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, matchlimit);
+                {   size_t room = (size_t)(matchlimit - (ip+MINMATCH));
+                    size_t const matchRoom = (size_t)(matchEnd - (match+MINMATCH));
+                    if (room > matchRoom) room = matchRoom;   /* Safe C port: never, match is before ip in one buffer */
+                    matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, room); }
                 if ((size_t)(matchlimit - (ip + MINMATCH)) < (size_t)matchCode) return 0;   /* Safe C port: LZ4_count stops at matchlimit */
                 ip += (size_t)matchCode + MINMATCH;
                 DEBUGLOG(6, "             with matchLength=%u", matchCode+MINMATCH);
@@ -1372,7 +1355,7 @@ _resume:
             }
             assert(matchIndex < curIndex);
             LZ4_putIndexOnHash(curIndex, h, cctx->hashTable, tableType);
-            {   int found = 0;
+            {
                 if ( ((dictIssue==dictSmall) ? (matchIndex >= prefixIdxLimit) : 1)
                   && (((tableType==byU16) && (LZ4_DISTANCE_MAX == LZ4_DISTANCE_ABSOLUTE_MAX)) ? 1 : (matchIndex+LZ4_DISTANCE_MAX >= curIndex)) ) {
                     /* Safe C port: the candidate formed from the buffer it is in, as in the search above */
@@ -1380,32 +1363,40 @@ _resume:
                         U32 const back = startIndex - matchIndex;
                         if ((back >= MINMATCH) && (back <= dictSize)) {
                             match = dictionary + (dictSize - back);
+                            matchEnd = dictionary + dictSize;
                             lowLimit = dictionary;   /* required for match length counter */
-                            found = (LZ4_read32(match) == LZ4_read32(ip));
+                            if (LZ4_read32(match) == LZ4_read32(ip)) {
+                                if (maybe_extMem) offset = curIndex - matchIndex;
+                                goto _second_match;
+                            }
                         }
                     } else {
                         U32 const matchOff = matchIndex - bufIndex;
                         if ((size_t)matchOff < (size_t)(ip - buf)) {
                             match = buf + matchOff;
+                            matchEnd = buf + total;
                             lowLimit = bufLowLimit;   /* required for match length counter */
-                            found = (LZ4_read32(match) == LZ4_read32(ip));
+                            if (LZ4_read32(match) == LZ4_read32(ip)) {
+                                if (maybe_extMem) offset = curIndex - matchIndex;
+                                goto _second_match;
+                            }
                         }
                     }
                 }
-            if (found) {
-                if ((size_t)(olimit - op) < 1 + LASTLITERALS) return 0;   /* Safe C port: left by the match before, or by a resumed suspend */
-                token=op++;
-                *token=0;
-                if (maybe_extMem) offset = curIndex - matchIndex;
-                DEBUGLOG(6, "seq.start:%i, literals=%u, match.start:%i",
-                            (int)(anchor-source), 0, (int)(ip-source));
-                goto _next_match;
-            }
             }
         }
 
         /* Prepare next loop */
         forwardH = LZ4_hashPosition(++ip, tableType);
+        continue;
+
+_second_match:   /* Safe C port: reached only with match formed and its first 4 bytes equal to ip's */
+        if ((size_t)(olimit - op) < 1 + LASTLITERALS) return 0;   /* Safe C port: left by the match before, or by a resumed suspend */
+        token=op++;
+        *token=0;
+        DEBUGLOG(6, "seq.start:%i, literals=%u, match.start:%i",
+                    (int)(anchor-source), 0, (int)(ip-source));
+        goto _next_match;
 
     }
 
