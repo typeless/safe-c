@@ -258,12 +258,23 @@ static build is 4% slower than the previous port, and plain C on these sources i
 slower than plain C on the previous port, so the cost is the edits: the static build is
 as fast as plain C on the same sources. The checks Safe C still emits in the core are
 the 54 on the copies' `memcpy` ("Invalid use of builtin function", most of them inlined
-from `LZ4_wildCopy8`), which the previous port has too. The tests the edits added cost
-nothing: with the 27 in plain C deleted (`__builtin_unreachable()`), plain C compresses
-at the same speed (813 against 814 MB/s, an earlier run). Which other part of the edits costs the 5% is
-not measured. Before the compiler tested a proven subscript's lower bound for null
-(`static-bounds.md`, Model), the static build ran at 708: the hash helpers lost their
-audit, and Safe C's null test of each hash-table element's address ran on every probe.
-Decompress: 4,436 MB/s, against 4,520 with the earlier compiler. Output is
-byte-identical to upstream's (a differential over fast, limited, destSize, streaming,
-ring-buffer and dictionary modes, with every test the edits added replaced by a trap).
+from `LZ4_wildCopy8`), which the previous port has too. The 5% is the search loop's
+edits and the tests the edits added (cycle counts of plain C builds, one 20 MB
+compression, ±0.3%): these sources 106M cycles, the previous port 101M (100M in
+limited-output mode); with the search loop's candidate range tests, `LZ4_PAST` and
+catch-up counter reverted to upstream's forms, 103M; with the 16 `return 0` tests also
+deleted, 99M, as fast as the previous port in limited-output mode (100M; 173M
+instructions against its 175M). Deleted one at a time, only the test after `LZ4_count`
+for a match in the prefix (2M) costs more than the ±1M that code layout moves; the first
+test of the literals' room (0.7M to 1M) is at that limit. Replacing the tests with
+`__builtin_unreachable()` instead, as an earlier measurement did, shows no cost, likely
+because the optimizer uses the facts it is given. Before the compiler tested a proven
+subscript's lower bound for null (`static-bounds.md`, Model), the static build ran at
+708: the hash helpers lost their audit, and Safe C's null test of each hash-table
+element's address ran on every probe. Decompress: 4,436 MB/s, against 4,520 with the
+earlier compiler (18.3M cycles against 18.0M): 2.4M more instructions per run, from a
+different register allocation of the whole function, not from tests: its in-loop null
+tests are one instruction where they were three, and a `mov` and a branch now sit on the
+path of a sequence with a short match. Output is byte-identical to upstream's (a
+differential over fast, limited, destSize, streaming, ring-buffer and dictionary modes,
+with every test the edits added replaced by a trap).
