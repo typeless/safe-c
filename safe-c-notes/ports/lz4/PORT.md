@@ -81,8 +81,8 @@ Other changes:
 
 Before the speed work below, no `__unsafe` silenced a check in the compressor or
 decompressor loops. That fully checked build runs at 0.77x (compress) and 0.58x
-(decompress). The shipped port marks the two cores audited (`LZ4_AUDITED`, see Speed);
-the decompressor core has since been proven instead (see Static bounds).
+(decompress). The port marked the two cores audited (`LZ4_AUDITED`, see Speed); both
+have since been proven instead (see Static bounds).
 
 ## Tests (`test.c`)
 
@@ -186,30 +186,30 @@ its start), then drop `LZ4_AUDITED` and measure again.
      `void g(const char *__counted_by(*n) s, int *n) { consume(n); }  // error`
    - Definitions must repeat every bounds annotation of the header (also in cJSON).
    - Bounds checks the program already guards against are kept in a runtime
-     build (see Speed). The static build proves the decompressor core's (see
-     Static bounds); the compressor core is still audited.
+     build (see Speed). The static build proves both cores' (see Static
+     bounds).
 
 ## Ownership (2026-11-25): left off
 
 With ownership on, lz4.c has about 50 findings, nearly all byte casts of raw state, pointers into earlier output kept across calls (now marked
 `_Unchecked`), and one hot cursor passed as `BYTE **`. It allocates in two places, so there is little ownership to check.
 
-## Static bounds (2026-12-11): the decompressor core is proven
+## Static bounds (2026-12-11): both cores are proven
 
 Under Safe C, `../test-ports.sh` builds lz4.c with static bounds (the default,
 `-fsafe-c-bounds=static`): an access the checker cannot prove fails the build, and a
 proven one has no run-time check. `test.c` still builds with `-fsafe-c-bounds=runtime`.
 (A runtime build keeps every check, proven or not.)
 
-`LZ4_decompress_generic` and `read_variable_length` are no longer `LZ4_AUDITED`: every
-access in them is proven, so the decoder's loops run without bounds checks and
-without the audit. The same holds for the memory primitives (`LZ4_read*`, `LZ4_write*`),
-the wild copies, `LZ4_putPosition` and `LZ4_prepareTable`, which lost the audit too
-(same speed). 68 sites stay unproven, all in `LZ4_AUDITED` functions:
-`LZ4_compress_generic_validated` 26, `LZ4_count` 10, the four hash helpers 8,
-`LZ4_match8` 2 (the compressor), and the decoder's overlap copies
-`LZ4_memcpy_using_offset_base` 13, `LZ4_memcpy_using_offset` 7,
-`LZ4_copyExtDictMatch` 2. `LZ4_copyMatchExact` (rarely run, at a block's end) keeps
+`LZ4_compress_generic_validated`, `LZ4_decompress_generic` and `read_variable_length`
+are no longer `LZ4_AUDITED`: every access in them is proven, so both cores' loops run
+without bounds checks and without the audit. The same holds for the hash helpers
+(`LZ4_hashPosition`, `LZ4_clearHash`, `LZ4_putIndexOnHash`, `LZ4_getIndexOnHash`),
+`LZ4_match8`, the memory primitives (`LZ4_read*`, `LZ4_write*`), the wild copies,
+`LZ4_putPosition` and `LZ4_prepareTable`. 37 sites stay unproven, all in the four
+functions still `LZ4_AUDITED`: `LZ4_count` 10 (the compressor's match counter) and the
+decoder's overlap copies `LZ4_memcpy_using_offset_base` 18,
+`LZ4_memcpy_using_offset` 7, `LZ4_copyExtDictMatch` 2. `LZ4_copyMatchExact` (rarely run, at a block's end) keeps
 run-time checks in an `__unsafe` block: nothing in it compares its pointers' bounds
 with the length.
 
@@ -217,7 +217,12 @@ Edits that serve the prover; each keeps upstream's behavior:
 
 | Where | Change |
 |---|---|
-| `LZ4_compress_generic`, empty block | `dst[0]` is written only if `dst` is within its bounds (`return 0` if not): in notLimited mode `dstCapacity` says nothing of dst |
+| `LZ4_compress_generic`, output mode | no notLimited mode: every entry point passes `dstCapacity` (at least `LZ4_compressBound()` where upstream used notLimited), so the output tests always run and `dst[0]` of an empty block is within `dstCapacity` |
+| `LZ4_compress_generic_validated` signature | one buffer `buf` of `total` bytes, the 64 KB prefix then the input (`source = buf + prefixSize`), and the dictionary as `__counted_by(dictSize)`; `LZ4_compress_generic` sets the dictionary where it forges it (a missing one has size 0) |
+| compressor, candidates | a candidate is formed from the buffer it is in, `dictionary + (dictSize - back)` or `buf + (matchIndex - bufIndex)`, after a test the table's contents imply (a dictionary entry is at least `MINMATCH` bytes from its end, a buffer entry is before `ip`); upstream forms it from `base`, `dictBase` or `dictEnd`, which may point outside any buffer |
+| compressor, catch up | the room back to `lowLimit` is a count (`matchBackRoom`), taken where the candidate is formed, not a comparison of `match` with a `lowLimit` that may be in the other buffer |
+| compressor, steps | every step of `ip` and `op` is preceded by a test of the room it needs, in sizes (`(size_t)(olimit - op) < n`, `LZ4_PAST(ip, step, iend, MFLIMIT - 1)`); where upstream's tests already imply it, the port's note says so; the 255-byte runs of a length are one `memset` |
+| compressor, resume | the saved positions are tested against the input before they are applied |
 | `LZ4_attach_dictionary` | `dictCtx` is set inside `dictionaryStream != NULL`, not from `?:` with NULL, and the size is read through `dictionaryStream` |
 | `LZ4_saveDict` | the copy's test restates `dictSize <= maxDictSize` and `dictSize <= dict->dictSize`, which the clamps above give but the prover loses where their paths join |
 | memory primitives, `LZ4_wildCopy8/16/32/64` | `__counted_by` parameters instead of `__bidi_indexable`; the wild copies take a count and a length (`_Pre(len + 8 <= n)`) and step an index |
@@ -229,8 +234,11 @@ Edits that serve the prover; each keeps upstream's behavior:
 
 Prover changes that came out of this port (see `../../static-bounds.md`): loop
 thresholds from `a - b < k`, a counted parameter's count bounded by the largest
-object, derived variables defined in both states before a join, and `&`/`|` of
-comparisons read as `&&`/`||`.
+object, derived variables defined in both states before a join, `&`/`|` of
+comparisons read as `&&`/`||`; for the compressor, a room bound the closure derives
+carried onto the pointers, `q = p + k` bounded from a difference over p, a pointer
+`?:` with a base, and offsets that are mathematical integers rather than
+`ptrdiff_t` (a soundness fix the compressor's review found).
 
 **Speed** (20 MB of clang's C++ sources, -O2, best of 5, interleaved runs, decompress):
 static build 4,290 to 4,445 MB/s, the same sources with the decoder audited 4,350 to
@@ -241,3 +249,14 @@ these sources is 4% slower too) comes from the edits, for reasons not yet measur
 outliner moves code of this port's decoder out of line: plain C drops to about
 3,430 MB/s here (5,200 for the previous port), and every stage of these edits
 measures the same with the outliner off. Compression is unchanged (750 to 790 MB/s).
+
+**Speed, compressor proven** (the same 20 MB, -O2 `-mno-outline`, medians of 7
+interleaved runs, compress): the static build with the compressor core proven 695 MB/s,
+the same sources with the core audited 719, the previous port (core audited) 789;
+Apple clang on these sources 754, on the previous port 798, on upstream 791 (817 in
+limited-output mode, so dropping notLimited costs nothing). The proven build is 12%
+slower than the previous port: about 3% is the checks Safe C still emits in an
+unaudited function (null and integer traps), the rest is the edits (5% in plain C, 9%
+under Safe C), for reasons not yet measured. Output is byte-identical to upstream's
+(a differential over fast, limited, destSize, streaming, ring-buffer and dictionary
+modes, with every test the edits added replaced by a trap).
