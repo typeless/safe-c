@@ -6059,6 +6059,8 @@ void Analyzer::run() {
   // Iterate to a fixed point, widening at loop heads.
   llvm::DenseMap<const CFGBlock *, unsigned> Visits;
   llvm::DenseSet<const CFGBlock *> Widened;
+  llvm::DenseMap<const CFGBlock *, unsigned> Refinements;
+  const unsigned MaxRefinements = 8;
   std::set<unsigned> Work{0};
   bool GaveUp = false;
   while (!Work.empty()) {
@@ -6087,6 +6089,7 @@ void Analyzer::run() {
         edge(B, Idx, Succ);
       dropTemps();
       State &Old = In[Succ];
+      State Seen = Old;
       bool Defined = defineDerived(Old, Out);
       State New = Old;
       joinInto(New, Out);
@@ -6094,7 +6097,12 @@ void Analyzer::run() {
         widen(New, Old, Cands);
         Widened.insert(Succ);
       }
-      if (Defined || !(New == Old)) {
+      State Weaker = Seen;
+      joinInto(Weaker, New);
+      bool Grew = !(Weaker == Seen);
+      bool Refined = !Grew && (Defined || !(New == Old)) &&
+                     ++Refinements[Succ] <= MaxRefinements;
+      if (Grew || Refined) {
         Old = std::move(New);
         Work.insert(Index[Succ]);
       }

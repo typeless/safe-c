@@ -1275,3 +1275,37 @@ int copy_runs_until_bitor_past(const unsigned char *__counted_by(n) src, int n, 
   }
   return 0;
 }
+
+unsigned refine_rd4(const unsigned char *__counted_by(4) p);
+unsigned refine_rd8(const unsigned char *__counted_by(8) p);
+int refine_until_fixed_point(const unsigned char *__counted_by(n) src, unsigned long n, unsigned char *__counted_by(m) dst, unsigned long m) {
+  const unsigned char *ip = src;
+  const unsigned char *anchor = ip;
+  const unsigned char *const iend = src + n;
+  unsigned char *op = dst;
+  unsigned h;
+  if ((unsigned long)(iend - ip) < 13)
+    return 0;
+  ip++;
+  h = refine_rd8(ip);
+  while (1) {
+    unsigned char *token = op;
+    do {
+      if ((unsigned long)(iend - ip) < 11)
+        return (int)h;
+      if (refine_rd4(ip) == h)
+        break;
+    } while (1);
+    {
+      unsigned litLength = (unsigned)(ip - anchor);
+      if (litLength >= 15) {
+        unsigned len = litLength;
+        for (; len >= 255; len -= 255)
+          *op++ = 255; // expected-error {{Safe C cannot prove}} expected-note {{}}
+      } else
+        *token = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    }
+    anchor = ip;
+    h = refine_rd8(++ip);
+  }
+}
