@@ -1905,7 +1905,7 @@ private:
   /// keep what holds of both ('n = x < y ? x : y' is at most x and at most
   /// y; 'c ? "true" : "false"' holds at least 5 bytes).
   struct CondVar {
-    VarId V, Cnt = 0;
+    VarId V, Cnt = 0, Base = 0;
   };
   llvm::DenseMap<const Expr *, const ConditionalOperator *> ArmOf;
   llvm::DenseMap<const ConditionalOperator *, CondVar> CondVars;
@@ -1917,10 +1917,15 @@ private:
       if (Ty->isIntegralOrEnumerationType())
         CondVars[CO] = {newVar(Ty)};
       else if (Ty->isPointerType())
-        CondVars[CO] = {newVar(QualType()), newVar(Ctx.getSizeType())};
+        CondVars[CO] = {newVar(QualType()), newVar(Ctx.getSizeType()),
+                        newVar(QualType())};
       if (CondVars.count(CO))
-        for (const Expr *A : {CO->getTrueExpr(), CO->getFalseExpr()})
+        for (const Expr *A : {CO->getTrueExpr(), CO->getFalseExpr()}) {
+          A = A->IgnoreParens();
+          while (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(A))
+            A = MSE->getWrappedExpr()->IgnoreParens();
           ArmOf[A] = CO;
+        }
     }
     for (const Stmt *C : S->children())
       findArms(C);
@@ -1929,6 +1934,7 @@ private:
     if (C.Cnt) {
       St->kill(C.V);
       St->kill(C.Cnt);
+      St->kill(C.Base);
       addRange(C.Cnt, Ctx.getSizeType());
       return;
     }
@@ -1952,6 +1958,10 @@ private:
         return forgetCond(CO, C);
       assignInt(C.V, QualType(), P.Off);
       assignInt(C.Cnt, Ctx.getSizeType(), P.Cnt);
+      if (P.Base)
+        assignInt(C.Base, QualType(), Term::var(*P.Base));
+      else
+        St->kill(C.Base);
       return;
     }
     Term T = evalInt(A);
@@ -3729,6 +3739,7 @@ private:
         P.Known = true;
         P.Off = Term::var(It->second.V);
         P.Cnt = Term::var(It->second.Cnt);
+        P.Base = It->second.Base;
         P.CountElem = 1;
         P.Root = CO;
         return P;

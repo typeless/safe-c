@@ -1038,3 +1038,15 @@ int unsigned_test_after_the_pointer(const unsigned char *__counted_by(n) buf, un
     return 0;
   return q[11];
 }
+
+int lower_limit_from_a_conditional(const unsigned char *__counted_by(n) buf, unsigned long n, unsigned long pre, int whole, unsigned long at) {
+  const unsigned char *const src = buf + (pre <= n ? pre : n);
+  const unsigned char *const low = whole ? buf : src;
+  const unsigned char *m;
+  if (at >= n)
+    return 0;
+  m = buf + at;
+  if (m > low)
+    return m[-1];
+  return 0;
+}

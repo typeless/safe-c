@@ -1343,3 +1343,26 @@ int signed_test_of_an_index_past_ptrdiff_max(unsigned char *__counted_by(n) buf,
     return 0;
   return q[11]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+int lower_limit_from_a_conditional_one_short(const unsigned char *__counted_by(n) buf, unsigned long n, unsigned long pre, int whole, unsigned long at) {
+  const unsigned char *const src = buf + (pre <= n ? pre : n);
+  const unsigned char *const low = whole ? buf : src;
+  const unsigned char *m;
+  if (at >= n)
+    return 0;
+  m = buf + at;
+  if (m >= low)
+    return m[-1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int conditional_of_two_buffers(const unsigned char *__counted_by(n) a, unsigned long n, const unsigned char *__counted_by(n) b, int pick, unsigned long at) {
+  const unsigned char *const low = pick ? a : b;
+  const unsigned char *m;
+  if (at >= n)
+    return 0;
+  m = a + at;
+  if (m > low)
+    return m[-1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
