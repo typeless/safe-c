@@ -374,6 +374,16 @@ The value domain gained, for the same programs:
   (`x * 1000 < 500` with x near 2^60).
 - A conversion that keeps every value of the source type (or keeps a value
   proved not negative) keeps the term.
+- A pointer's ghost offset and terminator are mathematical integers, with
+  no C type (2026-12-11): `buf + a` with an unsigned `a` near 2^64 has
+  offset a, which no `ptrdiff_t` holds. When the ghosts were typed
+  `ptrdiff_t`, a cast `(long)a` counted as keeping a, since a was at most
+  an offset of that type, and `q = buf + a; if ((long)a > (long)n - 12)
+  return 0; q[11]` proved with a near 2^64 (the reject test
+  `signed_test_of_an_index_past_ptrdiff_max`). A placed pointer still
+  equals its address: a placed offset is within [0, count]. The count
+  keeps its type. Lost: the same program with `(long)a < 0 ||` before the
+  test, since `(long)a >= 0` does not show `(long)a == a`.
 - Two reads of the same local pointer in one state compare and subtract:
   they share its ghost offset and count.
 - Two pointers set from one lower bound compare and subtract too
@@ -405,6 +415,11 @@ The value domain gained, for the same programs:
   `if ((size_t)(iend - ip) < ll) return; ip += ll;` leaves `iend - ip >=
   0` (2026-12-11). A difference whose other part is one of ip's own ghosts
   is left out: the same assignment may change that part.
+- `q = p + k` keeps, for each difference `e - p` the state bounds k by, the
+  bound on `e - q`: `if (step > (size_t)(iend - ip) - 8) return 0; fwd =
+  ip + step;` leaves `fwd + 8 <= iend` (2026-12-11). Cost: a checking run
+  over lz4.c's two cores went from 1.5 s to 2.1 s, with the offsets'
+  change above.
 - A pointer difference `a - b` of two pointer locals in a branch condition
   (`(size_t)(oend - op) < ml`) gives the loop head the threshold `b <= a`,
   as a comparison `b < a` already did: without it, a loop that steps op
@@ -463,7 +478,12 @@ The value domain gained, for the same programs:
   a pointer) that each arm's CFG block sets to the arm's value; the block
   that branches on c forgets it first, so an arm that is not an element of
   its own, or has side effects, leaves it unknown. At the join it keeps what
-  holds on both paths, which is the ordinary join.
+  holds on both paths, which is the ordinary join. A pointer `?:` has a ghost
+  base too, set by each arm that has one and killed by an arm that has not,
+  so after `if (pre > n) return 0;`, `low = whole ? buf : buf + pre; if (m >
+  low) m[-1]` proves when m is from buf; arms from two buffers stay apart. An arm that is a counted
+  parameter is seen through the wrappers of its conversion (2026-12-11).
+  Cost: the checking run named above went from 2.1 s to 2.6 s.
 - A local null-terminated pointer p whose current element a branch showed
   is not the terminator (`*p`, `*p != 0`, `p[0] == 'x'`) may step once
   (`p++`, `p + 1`). The fact is a set in the state, intersected at joins
