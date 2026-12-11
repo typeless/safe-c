@@ -1301,6 +1301,10 @@ class Analyzer {
   llvm::DenseMap<const VarDecl *, VarId> IntVars, GhostOff, GhostCnt,
       GhostNul, GhostBase;
   llvm::StringMap<VarId> Paths;
+  /// The least and greatest value a const table's initializer gives, or none
+  /// when a value is unknown or too wide; computed once per table.
+  llvm::DenseMap<const VarDecl *, std::optional<std::pair<int64_t, int64_t>>>
+      TableRanges;
   llvm::DenseMap<const Expr *, VarId> Temps;
   llvm::SmallVector<VarId, 8> UsedTemps;
   llvm::DenseMap<const Stmt *, llvm::SmallVector<unsigned, 1>> Triggers;
@@ -3150,6 +3154,53 @@ private:
                           VD, nullptr);
         Vars[V].Deref = true;
         return Term::var(V);
+      }
+    } else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(L);
+               ASE && L->getType()->isIntegralOrEnumerationType() &&
+               L->getType().isConstQualified() &&
+               !L->getType().isVolatileQualified()) {
+      const auto *DRE =
+          dyn_cast<DeclRefExpr>(ASE->getBase()->IgnoreParenImpCasts());
+      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      if (VD && VD->hasGlobalStorage() && !VD->isWeak()) {
+        auto [It, New] = TableRanges.try_emplace(VD);
+        if (New)
+          It->second = [&]() -> std::optional<std::pair<int64_t, int64_t>> {
+            const VarDecl *InitDecl = nullptr;
+            const auto *ILE =
+                dyn_cast_or_null<InitListExpr>(VD->getAnyInitializer(InitDecl));
+            const ConstantArrayType *CAT =
+                ILE ? Ctx.getAsConstantArrayType(VD->getType()) : nullptr;
+            if (!CAT)
+              return std::nullopt;
+            std::optional<int64_t> Lo, Hi;
+            auto Include = [&](int64_t X) {
+              Lo = Lo ? std::min(*Lo, X) : X;
+              Hi = Hi ? std::max(*Hi, X) : X;
+            };
+            for (const Expr *Init : ILE->inits()) {
+              Expr::EvalResult R;
+              if (!Init->EvaluateAsInt(R, Ctx))
+                return std::nullopt;
+              const llvm::APSInt &X = R.Val.getInt();
+              if (X.isSigned() ? X.getSignificantBits() > 62
+                               : X.getActiveBits() > 61)
+                return std::nullopt;
+              Include(X.isSigned() ? X.getSExtValue()
+                                   : int64_t(X.getZExtValue()));
+            }
+            if (CAT->getSize().ugt(ILE->getNumInits()))
+              Include(0);
+            if (!Lo)
+              return std::nullopt;
+            return std::make_pair(*Lo, *Hi);
+          }();
+        if (const auto &Range = It->second) {
+          Term T = rangeTemp(L, L->getType());
+          assertLE(Term::cst(Range->first), T, 0);
+          assertLE(T, Term::cst(Range->second), 0);
+          return T;
+        }
       }
     }
     return rangeTemp(L, L->getType());

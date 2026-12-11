@@ -1050,3 +1050,16 @@ int lower_limit_from_a_conditional(const unsigned char *__counted_by(n) buf, uns
     return m[-1];
   return 0;
 }
+
+// A read of a const table with static storage lies between the least and the
+// greatest value its initializer gives; elements it leaves out are 0.
+static const unsigned step_table[8] = {0, 1, 2, 1, 0, 4, 4, 4};
+static const int back_table[8] = {0, 0, 0, -1, -4, 1, 2, 3};
+static const unsigned char short_table[16] = {3, 9};
+
+int const_table_value(const unsigned char *__counted_by(n) p, unsigned long n, unsigned long offset) {
+  if (offset >= 8 || n < 13)
+    return 0;
+  unsigned long s = step_table[offset];
+  return p[s + 8] + p[back_table[offset] + 4] + p[short_table[offset] + 3];
+}

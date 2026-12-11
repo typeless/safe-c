@@ -1366,3 +1366,23 @@ int conditional_of_two_buffers(const unsigned char *__counted_by(n) a, unsigned 
     return m[-1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
   return 0;
 }
+
+// A table read gives its initializer's range only when the table cannot
+// change and its initializer is seen: not a writable table, a volatile one,
+// or one declared without its initializer; and the greatest value counts,
+// however wide.
+static unsigned writable_table[4] = {0, 1, 2, 3};
+static const volatile unsigned volatile_table[4] = {0, 1, 2, 3};
+extern const unsigned elsewhere_table[4];
+static const unsigned wide_table[4] = {0, 1, 2, 9};
+static const unsigned long huge_table[2] = {~0UL, 1};
+
+int table_reads(const unsigned char *__counted_by(n) p, unsigned long n, unsigned i) {
+  if (i >= 4 || n < 8)
+    return 0;
+  return p[writable_table[i] + 4] // expected-error {{Safe C cannot prove}} expected-note {{}}
+       + p[volatile_table[i] + 4] // expected-error {{Safe C cannot prove}} expected-note {{}}
+       + p[elsewhere_table[i] + 4] // expected-error {{Safe C cannot prove}} expected-note {{}}
+       + p[wide_table[i] + 4] // expected-error {{Safe C cannot prove}} expected-note {{}}
+       + p[huge_table[i & 1] + 4]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

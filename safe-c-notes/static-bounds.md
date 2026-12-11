@@ -396,6 +396,22 @@ The value domain gained, for the same programs:
   equals its address: a placed offset is within [0, count]. The count
   keeps its type. Lost: the same program with `(long)a < 0 ||` before the
   test, since `(long)a >= 0` does not show `(long)a == a`.
+- A read of an integer element of a const, non-volatile, non-weak array
+  with static storage whose initializer is seen lies between the least and
+  the greatest value of that initializer, and 0 when it leaves elements out
+  (2026-12-11): after `if (offset >= 8) return 0;`, `p[step64table[offset]
+  + 8]` proves where `step64table` is lz4's `{0, 1, 2, 2, 4, 3, 2, 1}`. A
+  writable, volatile or weak table, one declared without its initializer,
+  or one with a value that needs more than 62 bits gives the element type's
+  range as before (the reject tests `table_reads` and the weak-table test).
+  Two reads give two independent ranges: `step[i] - back[i]` is bounded by
+  the ranges' extremes, not by the element-wise difference, so lz4's
+  difference of two tables became one table of differences. Unproven
+  sites: puff 27 to 25, stb_image 601 to 582. A table's range is computed
+  once per function that reads it: 301 reads of a 200,000-entry table check
+  in 0.18 s (0.16 s without the rule, 4.4 s when each read evaluated the
+  initializer). lz4.c (2.5 s) and stb_image.c (0.35 s) check in the same
+  time with and without it.
 - Two reads of the same local pointer in one state compare and subtract:
   they share its ghost offset and count.
 - Two pointers set from one lower bound compare and subtract too
