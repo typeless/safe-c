@@ -1820,6 +1820,16 @@ bool CodeGenFunction::safeCSkipBoundsCheck() {
   return true;
 }
 
+bool CodeGenFunction::safeCNullTestsLowerBound(const ArraySubscriptExpr *E) {
+  if (!getLangOpts().SafeC || getLangOpts().SafeCRuntimeBounds ||
+      !SanOpts.has(SanitizerKind::Null) ||
+      !E->getBase()->getType()->isPointerTypeWithBounds())
+    return false;
+  auto It = getContext().SafeCBoundsVerdicts.find(E);
+  return It != getContext().SafeCBoundsVerdicts.end() &&
+         It->second == ASTContext::SafeCBoundsVerdict::Proven;
+}
+
 void CodeGenFunction::EmitBoundsSafetyTrapCheck(const Expr *Cond,
                                              BoundsSafetyTrapKind kind) {
   auto OptRemark = GetBoundsSafetyOptRemarkForTrap(kind);
@@ -2335,6 +2345,8 @@ LValue CodeGenFunction::EmitCheckedLValue(const Expr *E, TypeCheckKind TCK) {
     LV = EmitLValue(E);
   if (!isa<DeclRefExpr>(E) && !LV.isBitField() && LV.isSimple()) {
     SanitizerSet SkippedChecks;
+    if (ASE && safeCNullTestsLowerBound(ASE))
+      SkippedChecks.set(SanitizerKind::Null, true);
     if (const auto *ME = dyn_cast<MemberExpr>(E)) {
       bool IsBaseCXXThis = IsWrappedCXXThis(ME->getBase());
       if (IsBaseCXXThis)
@@ -6077,6 +6089,12 @@ CodeGenFunction::EmitWidePtrArraySubscriptExpr(const ArraySubscriptExpr *E,
       Lower = GetWidePointerElement(WidePtrAddr, WPIndex::Lower);
     }
     assert(!!Upper && !!Lower);
+    if (safeCNullTestsLowerBound(E)) {
+      SanitizerSet OnlyNull;
+      OnlyNull.Mask = ~SanitizerKind::Null;
+      EmitTypeCheck(TCK_Load, E->getExprLoc(), Lower, E->getType(),
+                    CharUnits::One(), OnlyNull);
+    }
     llvm::Type *ElemTy = ConvertTypeForMem(E->getType());
     auto PD = CGM.BuildPartialTrapReason();
     PD << diag::BoundsCheckContextKind::Indexing << E;

@@ -21,6 +21,18 @@ bounds is an error that says which check to write. Runtime checks are opt-in:
   control flow.
 - Independent of optimization level and LLVM version: proofs come from the
   source only.
+- A proven subscript through a pointer with bounds tests the pointer's lower
+  bound for null, where Safe C's null check (`-fsanitize=null`) tested the
+  element's address (2026-12-11). A lower bound that is not null, with the
+  element inside the bounds, gives an address that is not null; a null lower
+  bound traps, where the element's test trapped only at offset 0. The lower
+  bound is often the same in every round of a loop (a counted parameter, an
+  array), so the optimizer drops the repeated tests: in lz4's hash helpers
+  80 tests went away and compression went from 708 to 770 MB/s. The other
+  way round, `buf[4]` alone gains a test: the optimizer folded the old one
+  away, since `buf + 16` is never 0, so a null `buf` passed from plain C
+  read address 16 (SIGSEGV) where it now panics. `*p` and `p->f` still test
+  the address.
 
 ## Prover (phase 1)
 
