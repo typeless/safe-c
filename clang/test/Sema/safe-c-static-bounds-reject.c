@@ -1166,3 +1166,16 @@ int fill_runs_one_past(const unsigned char *__counted_by(n) src, int n,
   }
   return 0;
 }
+
+void copy_with_slack_short(unsigned char *__counted_by(n) d, unsigned long n,
+                     unsigned long len) _Pre(len + 64 <= n);
+
+void room_less_short_margin(unsigned char *__counted_by(m) dst, int m, unsigned long ll) {
+  unsigned char *op = dst;
+  unsigned char *const oend = dst + m;
+  if ((unsigned long)(oend - op) < 64)
+    return;
+  if (ll > (unsigned long)(oend - op) - 63)
+    return;
+  copy_with_slack_short(op, ll + 64, ll); // expected-error {{Safe C cannot prove the buffer}} expected-note {{}}
+}

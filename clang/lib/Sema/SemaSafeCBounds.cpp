@@ -2655,7 +2655,8 @@ private:
     }
     if (T.C <= 0 && !Vars[T.V].Ty.isNull() && maxWithin(Vars[T.V].Ty, Ty))
       return true;
-    if (St->ub(T.V) || proveLE(T, Term::cst(Big), 0))
+    if (St->ub(T.V) ||
+        proveLE(T.C <= 0 ? Term::var(T.V) : T, Term::cst(Big), 0))
       return true;
     for (auto &[K, C] : St->D) {
       if (State::fst(K) != T.V || State::snd(K) == Zero)

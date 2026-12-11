@@ -409,6 +409,9 @@ The value domain gained, for the same programs:
   (`(size_t)(oend - op) < ml`) gives the loop head the threshold `b <= a`,
   as a comparison `b < a` already did: without it, a loop that steps op
   by a checked length widened `op <= oend` away.
+- A 64-bit value less a constant (`(size_t)(oend - op) - 64`) stays a linear
+  term once it is proven at least 0: the upper side is checked on the value
+  before the subtraction, since a bound above 2^61 is out of the facts' range.
 - `x >> c` for a constant c below the width of its type and x not negative
   is at most x's upper bound shifted, as `x / c` already was, so `token >>
   4` of a byte is at most 15. At or above the width the count is masked by
