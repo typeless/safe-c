@@ -870,3 +870,22 @@ int top_four_bits(unsigned t) {
   unsigned ll = t >> 28;
   return a[ll];
 }
+
+int fill_runs(const unsigned char *__counted_by(n) src, int n,
+              unsigned char *__counted_by(m) dst, int m) {
+  if (n < 1 || m < 1)
+    return -1;
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  unsigned char *op = dst;
+  unsigned char *const oend = dst + m;
+  while (ip < iend) {
+    unsigned long ml = (*ip++ & 15) + 4;
+    if ((unsigned long)(oend - op) < ml)
+      return -1;
+    for (unsigned long k = 0; k < ml; k++)
+      op[k] = 1;
+    op += ml;
+  }
+  return 0;
+}

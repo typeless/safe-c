@@ -405,6 +405,10 @@ The value domain gained, for the same programs:
   `if ((size_t)(iend - ip) < ll) return; ip += ll;` leaves `iend - ip >=
   0` (2026-12-11). A difference whose other part is one of ip's own ghosts
   is left out: the same assignment may change that part.
+- A pointer difference `a - b` of two pointer locals in a branch condition
+  (`(size_t)(oend - op) < ml`) gives the loop head the threshold `b <= a`,
+  as a comparison `b < a` already did: without it, a loop that steps op
+  by a checked length widened `op <= oend` away.
 - `x >> c` for a constant c below the width of its type and x not negative
   is at most x's upper bound shifted, as `x / c` already was, so `token >>
   4` of a byte is at most 15. At or above the width the count is masked by
@@ -523,9 +527,14 @@ _No_bounds_checks`, see its PORT.md), which already run without bounds
 checks on an audit and hold 103 more unproven sites, so lz4 at 0 would not
 be proven as heatshrink and minmea are. With `LZ4_AUDITED` defined empty in
 a scratch copy, the cores measure 100; the pointer-comparison changes take
-them to 98. Most of the rest compare or add after arithmetic that may leave
-the buffer (`ip > iend - 17`, `(uptrval)op + ll < (uptrval)op`): port edits
-to differences that cannot wrap, not prover work.
+them to 98. A miniature of the decoder's two loops, written with
+differences that cannot wrap (`iend - ip < 17` for `ip > iend - 17`), then
+needed three more prover changes (the room across `ip += ll`, a range for
+`token >> 4`, and loop thresholds from pointer differences) and now proves.
+lz4 itself also needs port edits: its comparisons that may wrap, its wild
+copies (a stated slack), `read_variable_length(&ip, ...)` (taking ip's
+address leaves ip untracked), and its prefix modes, where a match reads
+before `dst` through the separate `lowPrefix`.
 
 | Port | Unproven before contracts | After contracts | 2026-12-10 | 2026-12-11 | Other errors |
 |---|---|---|---|---|---|

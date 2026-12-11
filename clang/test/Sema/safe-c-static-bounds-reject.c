@@ -1147,3 +1147,22 @@ int shift_by_width(int x) {
     return a[x >> 32]; // expected-warning {{shift count >= width of type}} expected-error {{Safe C cannot prove}} expected-note {{}}
   return 0;
 }
+
+int fill_runs_one_past(const unsigned char *__counted_by(n) src, int n,
+                       unsigned char *__counted_by(m) dst, int m) {
+  if (n < 1 || m < 1)
+    return -1;
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  unsigned char *op = dst;
+  unsigned char *const oend = dst + m;
+  while (ip < iend) {
+    unsigned long ml = (*ip++ & 15) + 4;
+    if ((unsigned long)(oend - op) + 1 < ml)
+      return -1;
+    for (unsigned long k = 0; k < ml; k++)
+      op[k] = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    op += ml;
+  }
+  return 0;
+}

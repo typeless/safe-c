@@ -5947,7 +5947,27 @@ void Analyzer::run() {
           return std::nullopt;
         return Term::var(ghost(GhostOff, VD));
       };
+      std::function<void(const Expr *)> Differences = [&](const Expr *X) {
+        const auto *S = dyn_cast<BinaryOperator>(X->IgnoreParenCasts());
+        if (!S)
+          return;
+        if (S->getOpcode() != BO_Sub ||
+            !S->getLHS()->getType()->isPointerType()) {
+          Differences(S->getLHS());
+          Differences(S->getRHS());
+          return;
+        }
+        auto A = PtrOffset(S->getLHS()), B = PtrOffset(S->getRHS());
+        if (A && B &&
+            pointeeSize(S->getLHS()->getType()) ==
+                pointeeSize(S->getRHS()->getType()))
+          Record(*B, *A, 0);
+      };
       std::optional<Term> HL, HR;
+      if (!BO->getLHS()->getType()->isPointerType()) {
+        Differences(BO->getLHS());
+        Differences(BO->getRHS());
+      }
       if (BO->getLHS()->getType()->isPointerType()) {
         if (pointeeSize(BO->getLHS()->getType()) ==
             pointeeSize(BO->getRHS()->getType())) {
