@@ -1092,3 +1092,21 @@ void step_by_index_past(int i, int n, char *__counted_by(n) b) {
   p += i;
   *p = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+void step_back_by_index_past(unsigned i) {
+  char a[8] = {0};
+  if (i > 8)
+    return;
+  char *p = a + 7;
+  p -= i;
+  *p = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+void step_from_offset_by_index_past(int i, int j, int n,
+                                    char *__counted_by(n) b) {
+  if (n < 4 || j < 0 || j > 4 || i < 0 || i >= n - 3)
+    return;
+  char *p = b + j;
+  p += i;
+  *p = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

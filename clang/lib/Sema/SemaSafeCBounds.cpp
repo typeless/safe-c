@@ -5217,6 +5217,8 @@ private:
         killRooted(VD);
         if (auto It = GhostNul.find(VD); It != GhostNul.end())
           St->kill(It->second);
+        if (auto It = GhostBase.find(VD); It != GhostBase.end())
+          St->kill(It->second);
         if (auto Z = zeroInInit(VD)) {
           VarId G = ghost(GhostNul, VD);
           assertLE(Term::cst(*Z), Term::var(G), 0);
