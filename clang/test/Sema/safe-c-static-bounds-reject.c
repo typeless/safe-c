@@ -1336,3 +1336,10 @@ int step_into_a_second_pointer_one_short(const unsigned char *__counted_by(total
   } while (fwd[7] != 0); // expected-error {{Safe C cannot prove}} expected-note {{}}
   return (int)(ip - buf);
 }
+
+int signed_test_of_an_index_past_ptrdiff_max(unsigned char *__counted_by(n) buf, unsigned long n, unsigned long a) {
+  unsigned char *q = buf + a;
+  if ((long)a > (long)n - 12)
+    return 0;
+  return q[11]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

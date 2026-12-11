@@ -1031,3 +1031,10 @@ int step_into_a_second_pointer_then_a_new_step(const unsigned char *__counted_by
   } while (fwd[7] != 0);
   return (int)(ip - buf);
 }
+
+int unsigned_test_after_the_pointer(const unsigned char *__counted_by(n) buf, unsigned long n, unsigned long a) {
+  const unsigned char *q = buf + a;
+  if (a > n || n - a < 12)
+    return 0;
+  return q[11];
+}

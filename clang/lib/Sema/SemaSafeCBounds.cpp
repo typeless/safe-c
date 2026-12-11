@@ -1379,10 +1379,15 @@ private:
     return isLocal(VD) && (VD->getType()->isBidiIndexablePointerType() ||
                            VD->getType()->isIndexablePointerType());
   }
+  /// The ghost of VD in M. A count is an object's size, so it fits
+  /// ptrdiff_t; an offset or a terminator's position is the integer that
+  /// pointer arithmetic added ('buf + a' is at 'a' for an unsigned 'a' past
+  /// PTRDIFF_MAX too), so its variable has no type that bounds it.
   VarId ghost(llvm::DenseMap<const VarDecl *, VarId> &M, const VarDecl *VD) {
     auto [It, New] = M.try_emplace(VD, 0);
     if (New)
-      It->second = newVar(Ctx.getPointerDiffType(), VD);
+      It->second =
+          newVar(&M == &GhostCnt ? Ctx.getPointerDiffType() : QualType(), VD);
     return It->second;
   }
   VarId tempFor(const Expr *E, QualType Ty) {
@@ -1912,8 +1917,7 @@ private:
       if (Ty->isIntegralOrEnumerationType())
         CondVars[CO] = {newVar(Ty)};
       else if (Ty->isPointerType())
-        CondVars[CO] = {newVar(Ctx.getPointerDiffType()),
-                        newVar(Ctx.getSizeType())};
+        CondVars[CO] = {newVar(QualType()), newVar(Ctx.getSizeType())};
       if (CondVars.count(CO))
         for (const Expr *A : {CO->getTrueExpr(), CO->getFalseExpr()})
           ArmOf[A] = CO;
@@ -1946,7 +1950,7 @@ private:
       PtrVal P = evalPtr(A);
       if (!P.Known || P.Null || !P.Off.Known || !P.Cnt.Known)
         return forgetCond(CO, C);
-      assignInt(C.V, Ctx.getPointerDiffType(), P.Off);
+      assignInt(C.V, QualType(), P.Off);
       assignInt(C.Cnt, Ctx.getSizeType(), P.Cnt);
       return;
     }
@@ -2302,9 +2306,9 @@ private:
   CallFrame &callFrame(const CallExpr *CE) {
     auto [It, New] = CallFrames.try_emplace(CE);
     if (New) {
-      It->second.Off = newVar(Ctx.getPointerDiffType());
+      It->second.Off = newVar(QualType());
       It->second.Cnt = newVar(Ctx.getPointerDiffType());
-      It->second.Nul = newVar(Ctx.getPointerDiffType());
+      It->second.Nul = newVar(QualType());
     }
     return It->second;
   }
@@ -2618,6 +2622,8 @@ private:
   /// The range of T, each end absent when it is beyond what facts hold.
   std::pair<std::optional<int64_t>, std::optional<int64_t>>
   typeRange(QualType T) const {
+    if (T.isNull())
+      return {std::nullopt, std::nullopt};
     T = T.getCanonicalType();
     if (const auto *ET = T->getAs<EnumType>())
       T = ET->getDecl()->getIntegerType();
