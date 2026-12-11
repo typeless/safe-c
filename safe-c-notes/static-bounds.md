@@ -413,6 +413,10 @@ The value domain gained, for the same programs:
   loop head the threshold `ip + 17 <= iend`, and a difference `a - b` also
   gives the strict form `b < a`: without them, a token loop that breaks when
   fewer than 17 bytes remain widened ip's position away.
+- `&` and `|` of two truth values (comparisons, `!`, `&&`, `||`, or `&` and
+  `|` of such) are read as `&&` and `||`, in branch conditions and in the
+  loop thresholds: lz4 writes `likely((ip < shortiend) & (op <= shortoend))`
+  to save a branch.
 - Before two states join, both get the definitions of the derived variables
   either one bounds: `offset <= reach || offset <= op - lowPrefix` (with
   lowPrefix a copy of the base) keeps `offset <= op`, where one branch held

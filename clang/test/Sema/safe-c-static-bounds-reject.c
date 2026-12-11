@@ -1237,3 +1237,41 @@ int read_match_either_bound_past(unsigned char *__counted_by(n) base, unsigned l
     return (op - offset)[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
   return 0;
 }
+
+int both_rooms_bitand_past(const unsigned char *__counted_by(n) ip, unsigned long n, unsigned char *__counted_by(m) op, unsigned long m) {
+  if (__builtin_expect((((n > 16) & (m >= 32))) != 0, 1)) {
+    op[31] = ip[17]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    return 1;
+  }
+  return 0;
+}
+
+int either_room_bitor(const unsigned char *__counted_by(n) ip, unsigned long n, unsigned char *__counted_by(m) op, unsigned long m) {
+  if ((n > 16) | (m >= 32))
+    return ip[16]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int bitand_of_values(const unsigned char *__counted_by(n) ip, unsigned long n, unsigned long a) {
+  if ((n > 16) & a)
+    return ip[16]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int copy_runs_until_bitor_past(const unsigned char *__counted_by(n) src, int n, unsigned char *__counted_by(m) dst, int m) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  unsigned char *op = dst;
+  unsigned char *const oend = dst + m;
+  if ((iend - ip < 17) | (oend - op < 16))
+    return 0;
+  while (1) {
+    unsigned t = *ip++;
+    if ((iend - ip < 17) | (oend - op < 32))
+      break;
+    op[15] = ip[17]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    ip += t & 15;
+    op += t & 15;
+  }
+  return 0;
+}

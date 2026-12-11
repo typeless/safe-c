@@ -3931,6 +3931,20 @@ private:
   //===--- Conditions
   //------------------------------------------------------===//
 
+  /// Whether E is 0 or 1: a comparison, a logical operator, '!', or '&' or
+  /// '|' of two such.
+  static bool truthValued(const Expr *E) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *U = dyn_cast<UnaryOperator>(E))
+      return U->getOpcode() == UO_LNot;
+    const auto *B = dyn_cast<BinaryOperator>(E);
+    if (!B)
+      return false;
+    if (B->getOpcode() == BO_And || B->getOpcode() == BO_Or)
+      return truthValued(B->getLHS()) && truthValued(B->getRHS());
+    return B->isComparisonOp() || B->isLogicalOp();
+  }
+
   /// Records what E being Truth says.
   void assume(const Expr *E, bool Truth) {
     E = E->IgnoreParens();
@@ -3959,16 +3973,13 @@ private:
         for (auto [B, Z] : {std::pair(BO->getLHS(), BO->getRHS()),
                             {BO->getRHS(), BO->getLHS()}}) {
           const Expr *Inner = B->IgnoreParenImpCasts();
-          const auto *IB = dyn_cast<BinaryOperator>(Inner);
-          const auto *IU = dyn_cast<UnaryOperator>(Inner);
           auto C = constant(Z);
-          if (C && *C == 0 &&
-              ((IB && (IB->isComparisonOp() || IB->isLogicalOp())) ||
-               (IU && IU->getOpcode() == UO_LNot)))
+          if (C && *C == 0 && truthValued(Inner))
             return assume(Inner, (Op == BO_NE) == Truth);
         }
-      if (Op == BO_LAnd || Op == BO_LOr) {
-        if ((Op == BO_LAnd) == Truth) {
+      if (Op == BO_LAnd || Op == BO_LOr ||
+          ((Op == BO_And || Op == BO_Or) && truthValued(BO))) {
+        if ((Op == BO_LAnd || Op == BO_And) == Truth) {
           assume(BO->getLHS(), Truth);
           assume(BO->getRHS(), Truth);
         }
@@ -5951,7 +5962,9 @@ void Analyzer::run() {
         for (const Expr *Z : {BO->getLHS(), BO->getRHS()})
           if (auto C = constant(Z); C && *C == 0)
             Collect(Z == BO->getLHS() ? BO->getRHS() : BO->getLHS());
-      if (BO->isLogicalOp()) {
+      if (BO->isLogicalOp() || ((BO->getOpcode() == BO_And ||
+                                 BO->getOpcode() == BO_Or) &&
+                                truthValued(BO))) {
         Collect(BO->getLHS());
         Collect(BO->getRHS());
         return;
