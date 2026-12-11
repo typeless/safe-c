@@ -984,7 +984,6 @@ enum class OblKind {
   Post,
   InvWrite,
   InvInit,
-  // A _Where statement.
   Where,
 };
 

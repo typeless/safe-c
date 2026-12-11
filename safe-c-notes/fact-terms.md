@@ -33,24 +33,9 @@ disjunction (P4) and bounds widening drops (P1, P3). Lean's proof terms add noth
 here; Lean's propositions attached to values (`{b : Bool // b -> n >= 4}`, `Fin n`)
 are the half that restores information.
 
-## S (candidate)
-    _Where(cond);       /* macro: __attribute__((safec_where(cond))); */
-- A statement attribute on a null statement, as clang's `assume`; parsed in the
-  normal scope, so names bind as in the code around it (checked: an inner `g`
-  shadowing a global binds to the inner one).
-- cond: atoms joined by `&&` over integer locals and parameters, optionally
-  preceded by `!x ||` with x an integer local (implication x != 0 -> atoms).
-  Every variable it names is a local or parameter whose address is never taken,
-  not volatile (struct invariant rule 5 is the reference).
-- At the statement: the prover proves cond in each State there (error otherwise),
-  then adds a fact id to the State's set of established facts.
-- Established facts: a sorted set in State, intersected at joins and loop heads
-  (as NonTerm). Where held: unconditional atoms are added after each join/widen;
-  an implication's atoms are added on the true edge of a test of x (`if (x)`,
-  `x != 0`, `x && ...`).
-- A write to a variable cond names, while the fact is held: see W below. A write
-  of a truth value E to x is proven under E (`f = (i + 1 < n)` proves
-  `i + 1 < n` assuming `i + 1 < n`).
+## S (first draft)
+Superseded by the Decision below (C1-C6); the W candidates are kept for the
+record of the choice.
 
 ### W: three candidates for a write while held
 - W1 re-prove or error: an error at the write when cond fails after it.
@@ -72,13 +57,14 @@ are the half that restores information.
   and a goto can enter the scope; the State-held set replaces it.
 
 ## Acceptance programs
-In /private/tmp/claude-501/-Users-mural-Developer-safe-c/2991789a-82ac-447d-8cca-75bea927d31a/scratchpad/acc.Dykg/p.c, each rejected at 44aef09:
-- P1 with `_Where(!found || n >= 4);` after the if; partner: `found = 1` under
-  `c[i]` in the loop (W1: error at the write; W2/W3: error at p[3]).
-- P2 with `_Where(!f || i + 1 < n);` after f; partner: `p[i + 2]` stays rejected.
-- P3 with `_Where(j >= 4 && j <= 7);` after j; partner: `j <= 8` makes `p[j]`
-  unproven with n >= 8.
-- A false fact: `_Where(n >= 4);` with nothing showing it is an error.
+In clang/test/Sema/safe-c-where-accept.c and safe-c-where-reject.c, each
+accepted one rejected at 44aef09:
+- P1 (flag_before_a_loop, flag_tested_after_a_loop); partner:
+  flag_set_again_without_the_fact.
+- P2 (comparison_flag_in_a_loop, no _Where); partners:
+  comparison_flag_reads_too_far, comparison_flag_outlives_its_operand.
+- P3 (bound_without_a_threshold); partner: bound_one_too_wide.
+- A false fact: fact_not_shown.
 
 ## Decision (2026-12-11)
 - Design attorney (flag-attorney, round on this file): OVER-BUILT. S as drawn fails P2

@@ -341,6 +341,15 @@ for (size_t i = 0; i < m; i++)
   variable cond or x names drops the fact; so does a declaration of one
   run again. A `_Where` reads the variables it names, for liveness
   too, so a flag it names stays a key of the flag split up to it.
+- Limits. A held fact is known by the statement that holds it, so the
+  same fact held by two statements is two facts, and a join of the two
+  keeps neither: a fact stated before a loop and again after the loop
+  sets the flag does not survive the loop head
+  (known_gap_fact_stated_again_in_a_loop; keying a fact by its flag and
+  condition would keep it). And `_Where(!x || cond)` proves only where
+  the states with x == 0 and x != 0 are still apart, by the flag split or
+  a known value of x: at a loop head, or past 8 flag states at a block,
+  it is an error.
 - A write `x = E` (or `int x = E`) of a truth value (a comparison, `!`,
   `&&`, `||`) holds the same fact, x != 0 so E, when E reads only integer
   locals and parameters other than x, with no side effects: `int f = (i +
