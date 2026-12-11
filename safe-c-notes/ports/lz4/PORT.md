@@ -199,7 +199,9 @@ proven one has no run-time check. `test.c` still builds with `-fsafe-c-bounds=ru
 
 `LZ4_decompress_generic` and `read_variable_length` are no longer `LZ4_AUDITED`: every
 access in them is proven, so the decoder's loops run without bounds checks and
-without the audit. 68 sites stay unproven, all in `LZ4_AUDITED` functions:
+without the audit. The same holds for the memory primitives (`LZ4_read*`, `LZ4_write*`),
+the wild copies, `LZ4_putPosition` and `LZ4_prepareTable`, which lost the audit too
+(same speed). 68 sites stay unproven, all in `LZ4_AUDITED` functions:
 `LZ4_compress_generic_validated` 26, `LZ4_count` 10, the four hash helpers 8,
 `LZ4_match8` 2 (the compressor), and the decoder's overlap copies
 `LZ4_memcpy_using_offset_base` 13, `LZ4_memcpy_using_offset` 7,

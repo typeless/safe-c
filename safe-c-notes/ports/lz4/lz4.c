@@ -378,12 +378,13 @@ static unsigned LZ4_isLittleEndian(void)
  * of `void*`: a byte view of `void*` is rejected (bytes written through it could forge
  * a pointer), and a plain (single) pointer allows no arithmetic. The helpers are
  * always inlined, so the wide pointers cost no calling convention. */
-/* LZ4_AUDITED (Safe C): the compressor core, the memory primitives, and the
- * decompressor's overlap copies (LZ4_memcpy_using_offset*, LZ4_copyExtDictMatch)
+/* LZ4_AUDITED (Safe C): the compressor core with its hash and match helpers, and
+ * the decompressor's overlap copies (LZ4_memcpy_using_offset*, LZ4_copyExtDictMatch)
  * are compiled without run-time bounds checks, to run near plain C (PORT.md, Speed).
- * The decompressor core (LZ4_decompress_generic, read_variable_length) is not
- * audited: in a static-bounds build (-fsafe-c-bounds=static, the default) every
- * access in it is proven, so it has no run-time bounds checks either. For the
+ * The decompressor core (LZ4_decompress_generic, read_variable_length), the memory
+ * primitives, the wild copies, LZ4_putPosition and LZ4_prepareTable are not audited:
+ * in a static-bounds build (-fsafe-c-bounds=static, the default) every access in
+ * them is proven, so they have no run-time bounds checks either. For the
  * audited functions this is an audited promise, not a proof:
  *  - lz4 checks every access itself, against ilimit/iend/matchlimit for input,
  *    oend/olimit for output, and hash-table indices by construction (a hash is
@@ -403,33 +404,33 @@ static unsigned LZ4_isLittleEndian(void)
 #define LZ4_AUDITED
 #endif
 
-LZ4_AUDITED static U16 LZ4_read16(const BYTE* __counted_by(2) memPtr)
+static U16 LZ4_read16(const BYTE* __counted_by(2) memPtr)
 {
     U16 val; LZ4_memcpy(&val, memPtr, sizeof(val)); return val;
 }
 
-LZ4_AUDITED static U32 LZ4_read32(const BYTE* __counted_by(4) memPtr)
+static U32 LZ4_read32(const BYTE* __counted_by(4) memPtr)
 {
     U32 val; LZ4_memcpy(&val, memPtr, sizeof(val)); return val;
 }
 
-LZ4_AUDITED static reg_t LZ4_read_ARCH(const BYTE* __counted_by(sizeof(reg_t)) memPtr)
+static reg_t LZ4_read_ARCH(const BYTE* __counted_by(sizeof(reg_t)) memPtr)
 {
     reg_t val; LZ4_memcpy(&val, memPtr, sizeof(val)); return val;
 }
 
-LZ4_AUDITED static void LZ4_write16(BYTE* __counted_by(2) memPtr, U16 value)
+static void LZ4_write16(BYTE* __counted_by(2) memPtr, U16 value)
 {
     LZ4_memcpy(memPtr, &value, sizeof(value));
 }
 
-LZ4_AUDITED static void LZ4_write32(BYTE* __counted_by(4) memPtr, U32 value)
+static void LZ4_write32(BYTE* __counted_by(4) memPtr, U32 value)
 {
     LZ4_memcpy(memPtr, &value, sizeof(value));
 }
 
 
-LZ4_AUDITED static U16 LZ4_readLE16(const BYTE* __counted_by(2) memPtr)
+static U16 LZ4_readLE16(const BYTE* __counted_by(2) memPtr)
 {
     if (LZ4_isLittleEndian()) {
         return LZ4_read16(memPtr);
@@ -440,7 +441,7 @@ LZ4_AUDITED static U16 LZ4_readLE16(const BYTE* __counted_by(2) memPtr)
 }
 
 #ifdef LZ4_STATIC_LINKING_ONLY_ENDIANNESS_INDEPENDENT_OUTPUT
-LZ4_AUDITED static U32 LZ4_readLE32(const BYTE* __counted_by(4) memPtr)
+static U32 LZ4_readLE32(const BYTE* __counted_by(4) memPtr)
 {
     if (LZ4_isLittleEndian()) {
         return LZ4_read32(memPtr);
@@ -451,7 +452,7 @@ LZ4_AUDITED static U32 LZ4_readLE32(const BYTE* __counted_by(4) memPtr)
 }
 #endif
 
-LZ4_AUDITED static void LZ4_writeLE16(BYTE* __counted_by(2) memPtr, U16 value)
+static void LZ4_writeLE16(BYTE* __counted_by(2) memPtr, U16 value)
 {
     if (LZ4_isLittleEndian()) {
         LZ4_write16(memPtr, value);
@@ -490,7 +491,7 @@ LZ4_FORCE_INLINE void LZ4_wildCopyRun(BYTE* __bidi_indexable d, const BYTE* __bi
 }
 
 /* customized variant of memcpy, which can overwrite up to 8 bytes beyond dstEnd */
-LZ4_AUDITED LZ4_FORCE_INLINE void
+LZ4_FORCE_INLINE void
 LZ4_wildCopy8(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n, size_t len)
     _Pre(len + 8 <= n)
 {
@@ -559,7 +560,7 @@ LZ4_memcpy_using_offset_base(BYTE* __bidi_indexable dstPtr, const BYTE* __bidi_i
 
 #if LZ4_WILDCOPY64
 /* customized variant of memcpy, which can overwrite up to 64 bytes beyond dstEnd */
-LZ4_AUDITED LZ4_FORCE_INLINE void
+LZ4_FORCE_INLINE void
 LZ4_wildCopy64(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n, size_t len)
     _Pre(len + 64 <= n)
 {
@@ -571,7 +572,7 @@ LZ4_wildCopy64(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n,
 /* customized variant of memcpy, which can overwrite up to 32 bytes beyond dstEnd
  * this version copies two times 16 bytes (instead of one time 32 bytes)
  * because it must be compatible with offsets >= 16. */
-LZ4_AUDITED LZ4_FORCE_INLINE void
+LZ4_FORCE_INLINE void
 LZ4_wildCopy32(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n, size_t len)
     _Pre(len + 32 <= n)
 {
@@ -581,7 +582,7 @@ LZ4_wildCopy32(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n,
 
 /* customized variant of memcpy, which can overwrite up to 16 bytes beyond dstEnd,
  * for non-overlapping buffers */
-LZ4_AUDITED LZ4_FORCE_INLINE void
+LZ4_FORCE_INLINE void
 LZ4_wildCopy16(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n, size_t len)
     _Pre(len + 16 <= n)
 {
@@ -897,7 +898,7 @@ LZ4_AUDITED LZ4_FORCE_INLINE void LZ4_putIndexOnHash(U32 idx, U32 h, U32* __bidi
 
 /* LZ4_putPosition() :
  * register position p by index relative to base (byU32, byU16) */
-LZ4_AUDITED LZ4_FORCE_INLINE void LZ4_putPosition(const BYTE* __bidi_indexable p, U32* __bidi_indexable tableBase, tableType_t tableType, const BYTE* __bidi_indexable base)
+LZ4_FORCE_INLINE void LZ4_putPosition(const BYTE* __bidi_indexable p, U32* __bidi_indexable tableBase, tableType_t tableType, const BYTE* __bidi_indexable base)
 {
     U32 const h = LZ4_hashPosition(p, tableType);
     LZ4_putIndexOnHash((U32)(p - base), h, tableBase, tableType);
@@ -929,7 +930,7 @@ LZ4_AUDITED LZ4_FORCE_INLINE U32 LZ4_getIndexOnHash(U32 h, const U32* __bidi_ind
  * clearing the table is faster than rejecting its stale entries */
 #define LZ4_CLEAR_TABLE_THRESHOLD (LZ4_HASHTABLESIZE / 16)
 
-LZ4_AUDITED LZ4_FORCE_INLINE void
+LZ4_FORCE_INLINE void
 LZ4_prepareTable(LZ4_stream_t_internal* const cctx,
            const int inputSize,
            const tableType_t tableType) {
