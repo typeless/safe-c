@@ -948,3 +948,16 @@ void fill_after_prefix(unsigned char *__counted_by(total) base, unsigned long to
     op += ml;
   }
 }
+
+int read_match_either_bound(unsigned char *__counted_by(n) base, unsigned long n, unsigned long prefixSize, unsigned long offset, int mode) _Pre(prefixSize <= n) {
+  unsigned char *op = base + prefixSize;
+  const unsigned char *const lowPrefix = base;
+  unsigned long reach = 0;
+  if (mode == 1 && prefixSize >= 65535)
+    reach = 65535;
+  if (prefixSize == n)
+    return 0;
+  if (offset <= reach || offset <= (unsigned long)(op - lowPrefix))
+    return (op - offset)[0];
+  return 0;
+}

@@ -413,6 +413,10 @@ The value domain gained, for the same programs:
   loop head the threshold `ip + 17 <= iend`, and a difference `a - b` also
   gives the strict form `b < a`: without them, a token loop that breaks when
   fewer than 17 bytes remain widened ip's position away.
+- Before two states join, both get the definitions of the derived variables
+  either one bounds: `offset <= reach || offset <= op - lowPrefix` (with
+  lowPrefix a copy of the base) keeps `offset <= op`, where one branch held
+  it only through `op - lowPrefix` and the other only through `reach`.
 - A `__counted_by(n)` parameter's count is at most 2^61 / sizeof(element),
   as a constant array's size already was: no object holds more bytes, so a
   `size_t` count no longer leaves `(size_t)(oend - op) - 65` out of the

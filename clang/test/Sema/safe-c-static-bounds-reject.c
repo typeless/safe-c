@@ -1224,3 +1224,16 @@ void fill_after_prefix_one_past(unsigned char *__counted_by(total) base, unsigne
     op += ml;
   }
 }
+
+int read_match_either_bound_past(unsigned char *__counted_by(n) base, unsigned long n, unsigned long prefixSize, unsigned long offset, int mode) _Pre(prefixSize <= n) {
+  unsigned char *op = base + prefixSize;
+  const unsigned char *const lowPrefix = base;
+  unsigned long reach = 0;
+  if (mode == 1 && prefixSize >= 65535)
+    reach = 65536;
+  if (prefixSize == n)
+    return 0;
+  if (offset <= reach || offset <= (unsigned long)(op - lowPrefix))
+    return (op - offset)[0]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}

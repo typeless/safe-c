@@ -1710,6 +1710,33 @@ private:
         St->addLE(X, D, *HiY);
     }
   }
+  /// Puts into A and B the definition of every derived variable that either
+  /// bounds, so a fact one holds only through a definition survives their
+  /// join. Says whether A changed.
+  bool defineDerived(State &A, State &B) {
+    llvm::SmallVector<VarId, 8> Vars;
+    for (const State *S : {&A, &B})
+      for (const auto &KV : S->D)
+        for (VarId V : {State::fst(KV.first), State::snd(KV.first)})
+          if (DerivedOf.count(V))
+            Vars.push_back(V);
+    llvm::sort(Vars);
+    Vars.erase(std::unique(Vars.begin(), Vars.end()), Vars.end());
+    bool Changed = false;
+    State *Saved = St;
+    for (State *S : {&A, &B}) {
+      if (!S->Live)
+        continue;
+      St = S;
+      auto Before = S->D;
+      for (VarId V : Vars)
+        assertDefinition(V);
+      if (S == &A)
+        Changed = Before != S->D;
+    }
+    St = Saved;
+    return Changed;
+  }
   /// The value T, held in Scratch: what an assignment stores, kept while its
   /// target (and every derived variable that reads it) is killed.
   Term snapshot(Term T, unsigned I) {
@@ -6047,13 +6074,14 @@ void Analyzer::run() {
         edge(B, Idx, Succ);
       dropTemps();
       State &Old = In[Succ];
+      bool Defined = defineDerived(Old, Out);
       State New = Old;
       joinInto(New, Out);
       if (Index[Succ] <= BI) {
         widen(New, Old, Cands);
         Widened.insert(Succ);
       }
-      if (!(New == Old)) {
+      if (Defined || !(New == Old)) {
         Old = std::move(New);
         Work.insert(Index[Succ]);
       }
