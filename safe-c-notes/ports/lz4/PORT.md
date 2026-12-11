@@ -57,7 +57,7 @@ Other changes:
 - A negative size passed for a `__counted_by` parameter traps at the call under
   Safe C (upstream returns an error). Plain C builds behave as upstream.
 
-## __unsafe: 14 blocks, all in lz4.c, each with a one-line reason
+## __unsafe: 15 blocks, all in lz4.c, each with a one-line reason
 
 - 9 for the streaming API's history (gap 1): the stream keeps borrows of the
   caller's previous block, loaded dictionary, or attached stream across calls,
@@ -72,10 +72,13 @@ Other changes:
   bounds-checked pointers; the two pointers are cleared before use).
 - 3 that read an unchecked pointer's address as an integer, or move it within
   its history (gap 4).
+- 1 around `LZ4_copyMatchExact`'s copies, which keep run-time checks in the
+  static build (see Static bounds).
 
 Before the speed work below, no `__unsafe` silenced a check in the compressor or
 decompressor loops. That fully checked build runs at 0.77x (compress) and 0.58x
-(decompress). The shipped port marks the two cores audited (`LZ4_AUDITED`, see Speed).
+(decompress). The shipped port marks the two cores audited (`LZ4_AUDITED`, see Speed);
+the decompressor core has since been proven instead (see Static bounds).
 
 ## Tests (`test.c`)
 
@@ -108,6 +111,9 @@ random truncation and capacity) under Safe C -O2: no trap. A caller that lies ab
 Those were the numbers before the changes below. Now (2026-11-24, same input, best of
 10, runs interleaved): Apple clang compress 917 MB/s, decompress 5814 MB/s; Safe C
 compress 917 MB/s (1.00x), decompress 5921 MB/s (1.02x, within noise). Same speed.
+On 2026-12-11 (20 MB of clang's C++ sources, `-mno-outline`), that port decompressed at
+0.92x of Apple clang, and the static build of the current port at 0.85x; see Static
+bounds.
 
 **Where the time went** (a SIGPROF sampling profiler inside the process; lines from this
 tree's `dsymutil` and `llvm-symbolizer`): bounds checks on nearly every access in the
@@ -175,24 +181,57 @@ its start), then drop `LZ4_AUDITED` and measure again.
      an `int*`. A local copy works:
      `void g(const char *__counted_by(*n) s, int *n) { consume(n); }  // error`
    - Definitions must repeat every bounds annotation of the header (also in cJSON).
-   - Bounds checks the program already guards against are kept (see Speed). That
-     is a cost, not a rejection, but it is the largest one.
+   - Bounds checks the program already guards against are kept in a runtime
+     build (see Speed). The static build proves the decompressor core's (see
+     Static bounds); the compressor core is still audited.
 
 ## Ownership (2026-11-25): left off
 
 With ownership on, lz4.c has about 50 findings, nearly all byte casts of raw state, pointers into earlier output kept across calls (now marked
 `_Unchecked`), and one hot cursor passed as `BYTE **`. It allocates in two places, so there is little ownership to check.
 
-## Static bounds (2026-12-11): not yet
+## Static bounds (2026-12-11): the decompressor core is proven
 
-lz4 still builds with `-fsafe-c-bounds=runtime`. Outside the audited cores, 5 sites are
-unproven (from 12), all in `LZ4_copyMatchExact`, whose `op` and `match` carry bounds that
-nothing in it compares with `length`. Inside the two `LZ4_AUDITED` cores, 103 more are
-unproven; they run without bounds checks already, on the audit above, so a static build
-would rest on that audit and not on a proof. Three edits serve the prover:
+Under Safe C, `../test-ports.sh` builds lz4.c with static bounds (the default,
+`-fsafe-c-bounds=static`): an access the checker cannot prove fails the build, and a
+proven one has no run-time check. `test.c` still builds with `-fsafe-c-bounds=runtime`.
+(A runtime build keeps every check, proven or not.)
+
+`LZ4_decompress_generic` and `read_variable_length` are no longer `LZ4_AUDITED`: every
+access in them is proven, so the decoder's loops run without bounds checks and
+without the audit. 68 sites stay unproven, all in `LZ4_AUDITED` functions:
+`LZ4_compress_generic_validated` 26, `LZ4_count` 10, the four hash helpers 8,
+`LZ4_match8` 2 (the compressor), and the decoder's overlap copies
+`LZ4_memcpy_using_offset_base` 13, `LZ4_memcpy_using_offset` 7,
+`LZ4_copyExtDictMatch` 2. `LZ4_copyMatchExact` (rarely run, at a block's end) keeps
+run-time checks in an `__unsafe` block: nothing in it compares its pointers' bounds
+with the length.
+
+Edits that serve the prover; each keeps upstream's behavior:
 
 | Where | Change |
 |---|---|
 | `LZ4_compress_generic`, empty block | `dst[0]` is written only if `dst` is within its bounds (`return 0` if not): in notLimited mode `dstCapacity` says nothing of dst |
 | `LZ4_attach_dictionary` | `dictCtx` is set inside `dictionaryStream != NULL`, not from `?:` with NULL, and the size is read through `dictionaryStream` |
 | `LZ4_saveDict` | the copy's test restates `dictSize <= maxDictSize` and `dictSize <= dict->dictSize`, which the clamps above give but the prover loses where their paths join |
+| memory primitives, `LZ4_wildCopy8/16/32/64` | `__counted_by` parameters instead of `__bidi_indexable`; the wild copies take a count and a length (`_Pre(len + 8 <= n)`) and step an index |
+| `read_variable_length` | reads within a counted room and returns the bytes it read; the callers pass `iend - ip` less the bytes that must remain |
+| `LZ4_decompress_generic` signature | one buffer `base` of `total` bytes, the prefix then the output (`dst = base + prefixSize`); the 64 KB prefix mode is the reach `prefixReach`, not a lower-bound trap; an offset into the external dictionary is `inDict` bytes before the prefix |
+| both decode loops | `op + n > oend - k` is `LZ4_PAST(op, n, oend, k)`, a comparison of sizes that forms no out-of-bounds pointer; the safe loop's shortcut and last-literals tests compare rooms (`iend - ip`, `oend - op`) |
+| safe loop, partial decoding | `MIN()` clamps spelled as `if`s |
+| `LZ4_decompress_safe_continue` | `prefixSize` read once into a local; the overflow test comes after the sum (`total < prefixSize`) |
+
+Prover changes that came out of this port (see `../../static-bounds.md`): loop
+thresholds from `a - b < k`, a counted parameter's count bounded by the largest
+object, derived variables defined in both states before a join, and `&`/`|` of
+comparisons read as `&&`/`||`.
+
+**Speed** (20 MB of clang's C++ sources, -O2, best of 5, interleaved runs, decompress):
+static build 4,290 to 4,445 MB/s, the same sources with the decoder audited 4,350 to
+4,520, the previous port 4,600 to 4,730, Apple clang on the previous port 5,000 to
+5,140, Apple clang on this port 5,070 to 5,170 (all with `-mno-outline`). The static
+build is about 6% slower than the previous port; most of that (the audited build of
+these sources is 4% slower too) comes from the edits, for reasons not yet measured. Without `-mno-outline`, Apple clang's machine
+outliner moves code of this port's decoder out of line: plain C drops to about
+3,430 MB/s here (5,200 for the previous port), and every stage of these edits
+measures the same with the outliner off. Compression is unchanged (750 to 790 MB/s).

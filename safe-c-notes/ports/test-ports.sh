@@ -108,8 +108,15 @@ for spec in "${configs[@]}"; do
   run "$name" "$cc" $(ls "$port"/tests/*.c | grep -vE 'utils_tests|json_patch|unity_setup')
   port=$here/jsmn; label=jsmn; lib=
   run "$name" "${cc/-mllvm -safe-c-ownership=false /}" "$port"/test/tests.c # ownership on
-  # test.c reads lz4.c and lz4.h from its own directory
+  # test.c reads lz4.c and lz4.h from its own directory. Under Safe C, lz4.c
+  # is built with static bounds: an access it cannot prove fails the build.
   port=$here/lz4; label=lz4; lib=$port/lz4.c
+  if [ "$name" = safec ]; then
+    lib=$out/lz4-static.o
+    # shellcheck disable=SC2086
+    ${cc/-fsafe-c-bounds=runtime /} -c -o "$lib" "$port/lz4.c" 2>"$out/lz4-static.log" ||
+      { echo "  FAIL lz4 static build: $out/lz4-static.log"; fail=1; }
+  fi
   run "$name" "$cc" "$port"/test.c
   run_inih "$name" "${cc/-mllvm -safe-c-ownership=false /}" # ownership on
   # tests.c runs every suite in one program and exits 1 if any check failed. The

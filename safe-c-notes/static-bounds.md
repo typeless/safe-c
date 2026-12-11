@@ -555,6 +555,16 @@ copies (a stated slack), `read_variable_length(&ip, ...)` (taking ip's
 address leaves ip untracked), and its prefix modes, where a match reads
 before `dst` through the separate `lowPrefix`.
 
+Those edits and the four prover changes above (thresholds from differences
+against constants, counts bounded by the largest object, definitions before a
+join, `&` and `|` of truth values) prove lz4's decompressor core:
+`LZ4_decompress_generic` and `read_variable_length` lost `LZ4_AUDITED`, and the
+ports gate builds lz4.c in static mode. 68 sites stay unproven, all in
+audited functions: the compressor (46) and the decoder's overlap copies (22).
+`LZ4_copyMatchExact`'s 5 keep run-time checks in an `__unsafe` block. lz4's
+PORT.md lists the edits and the speed (the static decoder runs within 2% of the
+audited one).
+
 | Port | Unproven before contracts | After contracts | 2026-12-10 | 2026-12-11 | Other errors |
 |---|---|---|---|---|---|
 | cjson | 324 | 325 | 146 | 146 | 0 |
@@ -562,7 +572,7 @@ before `dst` through the separate `lowPrefix`.
 | inih | 41 | 41 | 36 | 36 | 0 |
 | jsmn | (header only, not counted) | | | | |
 | lwrb | 17 | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
-| lz4 | 13 | 13 | 12 | 5 (and 103 in the audited cores) | 0 |
+| lz4 | 13 | 13 | 12 | 0 (static mode; 68 in audited functions) | 0 |
 | minmea | 10 | 10 | 0 (static mode) | 0 (static mode) | 0 |
 | parson | 300 | 299 | 176 | 176 | 0 |
 | puff | 30 | 28 | 27 | 27 | 0 |
