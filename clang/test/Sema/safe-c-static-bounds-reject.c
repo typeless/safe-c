@@ -1322,3 +1322,17 @@ int room_less_a_length_one_short(unsigned char *__counted_by(cap) dest, unsigned
   op[(unsigned long)len + 8] = 2; // expected-error {{Safe C cannot prove}} expected-note {{}}
   return 1;
 }
+
+int step_into_a_second_pointer_one_short(const unsigned char *__counted_by(total) buf, unsigned long total, unsigned long step) {
+  const unsigned char *const iend = buf + total;
+  const unsigned char *ip = buf, *fwd = buf;
+  do {
+    ip = fwd;
+    if ((unsigned long)(iend - ip) < 7 || step > (unsigned long)(iend - ip) - 7)
+      return 0;
+    fwd = ip + step;
+    if (fwd[6] == 1)
+      break;
+  } while (fwd[7] != 0); // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return (int)(ip - buf);
+}

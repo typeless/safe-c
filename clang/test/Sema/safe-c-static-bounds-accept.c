@@ -1006,3 +1006,28 @@ int room_less_a_length(unsigned char *__counted_by(cap) dest, unsigned long cap,
   op[(unsigned long)len + 8] = 2;
   return 1;
 }
+
+int step_into_a_second_pointer(const unsigned char *__counted_by(total) buf, unsigned long total, unsigned long step) {
+  const unsigned char *const iend = buf + total;
+  const unsigned char *ip = buf, *fwd = buf;
+  do {
+    ip = fwd;
+    if ((unsigned long)(iend - ip) < 8 || step > (unsigned long)(iend - ip) - 8)
+      return 0;
+    fwd = ip + step;
+  } while (fwd[7] != 0);
+  return (int)(ip - buf);
+}
+
+int step_into_a_second_pointer_then_a_new_step(const unsigned char *__counted_by(total) buf, unsigned long total, unsigned long step, unsigned long next) {
+  const unsigned char *const iend = buf + total;
+  const unsigned char *ip = buf, *fwd = buf;
+  do {
+    ip = fwd;
+    if ((unsigned long)(iend - ip) < 8 || step > (unsigned long)(iend - ip) - 8)
+      return 0;
+    fwd = ip + step;
+    step = next;
+  } while (fwd[7] != 0);
+  return (int)(ip - buf);
+}

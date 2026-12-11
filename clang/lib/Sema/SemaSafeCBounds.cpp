@@ -1685,7 +1685,9 @@ private:
   }
   /// The facts a derived variable has by its definition ('d == x + y'): its
   /// differences from each part, which the closure carries to a variable
-  /// equal to it after the parts are killed.
+  /// equal to it after the parts are killed, and, for a sum 'p + k', the
+  /// bound from above a difference 'e - p' gives it ('(p + k) - e == k -
+  /// (e - p)').
   void assertDefinition(VarId D) {
     auto It = DerivedOf.find(D);
     if (It == DerivedOf.end())
@@ -1709,6 +1711,15 @@ private:
       if (HiY)
         St->addLE(X, D, *HiY);
     }
+    if (CY != 1 || X == Y)
+      return;
+    for (auto [P, K] : {std::pair(X, Y), std::pair(Y, X)})
+      for (auto [Dv, A] : Deps.lookup(P)) {
+        const DerivedInfo &J = DerivedOf.find(Dv)->second;
+        if (J.CY == -1 && J.Y == P && J.X != P)
+          if (auto C = St->get(K, Dv))
+            St->addLE(D, J.X, *C);
+      }
   }
   /// Puts into A and B the definition of every derived variable that either
   /// bounds, so a fact one holds only through a definition survives their
@@ -5284,6 +5295,8 @@ private:
       if (P.Base && *P.Base != GB)
         assertEq(GB, Term::var(*P.Base));
       assertEq(GO, Off);
+      if (Off.Known)
+        assertDefinition(Off.V);
       assertEq(GC, Cnt);
       if (Nul.Known)
         assertEq(GN, Nul);
