@@ -206,10 +206,11 @@ are no longer `LZ4_AUDITED`: every access in them is proven, so both cores' loop
 without bounds checks and without the audit. The same holds for the hash helpers
 (`LZ4_hashPosition`, `LZ4_clearHash`, `LZ4_putIndexOnHash`, `LZ4_getIndexOnHash`),
 `LZ4_match8`, the memory primitives (`LZ4_read*`, `LZ4_write*`), the wild copies,
-`LZ4_putPosition` and `LZ4_prepareTable`. 37 sites stay unproven, all in the four
-functions still `LZ4_AUDITED`: `LZ4_count` 10 (the compressor's match counter) and the
-decoder's overlap copies `LZ4_memcpy_using_offset_base` 18,
-`LZ4_memcpy_using_offset` 7, `LZ4_copyExtDictMatch` 2. `LZ4_copyMatchExact` (rarely run, at a block's end) keeps
+`LZ4_putPosition` and `LZ4_prepareTable`, and the decoder's overlap copies
+(`LZ4_memcpy_using_offset_base`, `LZ4_memcpy_using_offset`, `LZ4_copyExtDictMatch`,
+27 sites when they were audited). 10 sites stay unproven, all in `LZ4_count` (the
+compressor's match counter), the one function still `LZ4_AUDITED`.
+`LZ4_copyMatchExact` (rarely run, at a block's end) keeps
 run-time checks in an `__unsafe` block: nothing in it compares its pointers' bounds
 with the length.
 
@@ -230,7 +231,18 @@ Edits that serve the prover; each keeps upstream's behavior:
 | `LZ4_decompress_generic` signature | one buffer `base` of `total` bytes, the prefix then the output (`dst = base + prefixSize`); the 64 KB prefix mode is the reach `prefixReach`, not a lower-bound trap; an offset into the external dictionary is `inDict` bytes before the prefix |
 | both decode loops | `op + n > oend - k` is `LZ4_PAST(op, n, oend, k)`, a comparison of sizes that forms no out-of-bounds pointer; the safe loop's shortcut and last-literals tests compare rooms (`iend - ip`, `oend - op`) |
 | safe loop, partial decoding | `MIN()` clamps spelled as `if`s |
+| `LZ4_memcpy_using_offset_base`, `LZ4_memcpy_using_offset` | take the room from `dstPtr` to `oend` and the match length (`_Pre(16 <= room) _Pre(ml + 8 <= room)`) instead of `dstEnd`, and step an index; upstream's two steps of the source, `+ inc32table[offset]` then `- dec64table[offset]`, are one step from `step64table`, their difference, since the prover bounds each table read alone |
+| safe loop, match copy | the shortcut to `LZ4_copyMatchExact` also tests `oend - op < 16`, which adds no case: `ml >= MINMATCH`, or the partial clamp made `ml = oend - op`, and `LZ4_PAST` is then true |
+| `LZ4_copyExtDictMatch` | `op` counted by the match length |
 | `LZ4_decompress_safe_continue` | `prefixSize` read once into a local; the overflow test comes after the sum (`total < prefixSize`) |
+
+Decoding with the overlap copies proven runs as fast as with them audited (the
+static builds of this commit's lz4.c and its parent's, -O2 `-mno-outline`, cycles
+per decode of the 20 MB corpus, medians of 5, four interleaved runs: 18.1M to 18.2M
+against 18.2M to 18.3M; instructions 105.5M against 107.0M). Unaudited, the copies
+keep null tests the audit had removed: 3 per instance of the decoder inlined into an
+entry point, on reads through `srcPtr` (`srcPtr[0]` and `*srcPtr` by their debug
+lines).
 
 Prover changes that came out of this port (see `../../static-bounds.md`): loop
 thresholds from `a - b < k`, a counted parameter's count bounded by the largest
@@ -238,7 +250,8 @@ object, derived variables defined in both states before a join, `&`/`|` of
 comparisons read as `&&`/`||`; for the compressor, a room bound the closure derives
 carried onto the pointers, `q = p + k` bounded from a difference over p, a pointer
 `?:` with a base, and offsets that are mathematical integers rather than
-`ptrdiff_t` (a soundness fix the compressor's review found).
+`ptrdiff_t` (a soundness fix the compressor's review found); for the overlap copies,
+a read of a const table bounded by its initializer.
 
 **Speed** (20 MB of clang's C++ sources, -O2, best of 5, interleaved runs, decompress):
 static build 4,290 to 4,445 MB/s, the same sources with the decoder audited 4,350 to

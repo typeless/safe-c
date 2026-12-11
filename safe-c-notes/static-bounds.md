@@ -611,7 +611,9 @@ ports gate builds lz4.c in static mode. 68 sites stay unproven, all in
 audited functions: the compressor (46) and the decoder's overlap copies (22).
 `LZ4_copyMatchExact`'s 5 keep run-time checks in an `__unsafe` block. lz4's
 PORT.md lists the edits and the speed (the static decoder runs within 2% of the
-audited one).
+audited one). Later the same day the compressor core and then the overlap copies
+were proven (the copies with const-table ranges); 10 sites stay, all in the
+audited `LZ4_count`.
 
 | Port | Unproven before contracts | After contracts | 2026-12-10 | 2026-12-11 | Other errors |
 |---|---|---|---|---|---|
@@ -620,7 +622,7 @@ audited one).
 | inih | 41 | 41 | 36 | 36 | 0 |
 | jsmn | (header only, not counted) | | | | |
 | lwrb | 17 | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
-| lz4 | 13 | 13 | 12 | 0 (static mode; 68 in audited functions) | 0 |
+| lz4 | 13 | 13 | 12 | 0 (static mode; 10 in the audited `LZ4_count`) | 0 |
 | minmea | 10 | 10 | 0 (static mode) | 0 (static mode) | 0 |
 | parson | 300 | 299 | 176 | 176 | 0 |
 | puff | 30 | 28 | 27 | 27 | 0 |

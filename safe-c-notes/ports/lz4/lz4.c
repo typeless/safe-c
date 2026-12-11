@@ -377,15 +377,14 @@ static unsigned LZ4_isLittleEndian(void)
  * of `void*`: a byte view of `void*` is rejected (bytes written through it could forge
  * a pointer), and a plain (single) pointer allows no arithmetic. The helpers are
  * always inlined, so the wide pointers cost no calling convention. */
-/* LZ4_AUDITED (Safe C): the compressor's match counter (LZ4_count) and the
- * decompressor's overlap copies (LZ4_memcpy_using_offset*, LZ4_copyExtDictMatch)
- * are compiled without run-time bounds checks, to run near plain C (PORT.md, Speed).
- * The two cores (LZ4_compress_generic_validated, LZ4_decompress_generic),
- * read_variable_length, the hash and match helpers, the memory primitives, the wild
- * copies, LZ4_putPosition and LZ4_prepareTable are not audited: in a static-bounds
- * build (-fsafe-c-bounds=static, the default) every access in them is proven, so they
- * have no run-time bounds checks either. For the audited functions this is an audited
- * promise, not a proof:
+/* LZ4_AUDITED (Safe C): the compressor's match counter (LZ4_count) is compiled
+ * without run-time bounds checks, to run near plain C (PORT.md, Speed).
+ * Every other function (the two cores, read_variable_length, the overlap copies
+ * LZ4_memcpy_using_offset* and LZ4_copyExtDictMatch, the hash and match helpers, the
+ * memory primitives, the wild copies, LZ4_putPosition and LZ4_prepareTable) is not
+ * audited: in a static-bounds build (-fsafe-c-bounds=static, the default) every
+ * access in them is proven, so they have no run-time bounds checks either. For the
+ * audited function this is an audited promise, not a proof:
  *  - lz4 checks every access itself, against ilimit/iend/matchlimit for input,
  *    oend/olimit for output, and hash-table indices by construction (a hash is
  *    shifted down to the table's bit width). LZ4_decompress_safe is meant to be
@@ -393,7 +392,7 @@ static unsigned LZ4_isLittleEndian(void)
  *  - Safe C still checks everything at the API boundary: the buffers passed in
  *    carry their sizes (__counted_by), and every call into these functions is
  *    checked against them.
- * TODO(safe-c): remove once the static-bounds checker proves these as it
+ * TODO(safe-c): remove once the static-bounds checker proves it as it
  * proves the two cores; see PORT.md, "Static bounds". */
 #if defined(__SAFE_C__)
 #define LZ4_AUDITED __unsafe _No_bounds_checks
@@ -497,7 +496,7 @@ LZ4_wildCopy8(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n, 
 }
 
 static const unsigned inc32table[8] = {0, 1, 2,  1,  0,  4, 4, 4};
-static const int      dec64table[8] = {0, 0, 0, -1, -4,  1, 2, 3};
+static const unsigned step64table[8] = {0, 1, 2,  2,  4,  3, 2, 1};   /* Safe C port: inc32table minus upstream's dec64table {0, 0, 0, -1, -4, 1, 2, 3} */
 
 
 #ifndef LZ4_FAST_DEC_LOOP
@@ -517,9 +516,11 @@ static const int      dec64table[8] = {0, 0, 0, -1, -4,  1, 2, 3};
 /* LZ4_memcpy_using_offset_base() :
  * copy a match of length >= MINMATCH (srcPtr + offset == dstPtr, overlap allowed),
  * can overwrite up to 12 bytes beyond dstEnd */
-LZ4_AUDITED LZ4_FORCE_INLINE void
-LZ4_memcpy_using_offset_base(BYTE* __bidi_indexable dstPtr, const BYTE* __bidi_indexable srcPtr, BYTE* __bidi_indexable dstEnd, const size_t offset)
+LZ4_FORCE_INLINE void
+LZ4_memcpy_using_offset_base(BYTE* __counted_by(room) dstPtr, const BYTE* __counted_by(room) srcPtr, size_t room, size_t ml, const size_t offset)   /* Safe C port: room from dstPtr, and the match length (upstream passes dstEnd) */
+    _Pre(16 <= room) _Pre(ml + 8 <= room)
 {
+    size_t s;
     assert(srcPtr + offset == dstPtr);
     if (unlikely(offset < 8)) {
         LZ4_write32(dstPtr, 0);   /* silence an msan warning when offset==0 */
@@ -527,18 +528,16 @@ LZ4_memcpy_using_offset_base(BYTE* __bidi_indexable dstPtr, const BYTE* __bidi_i
         dstPtr[1] = srcPtr[1];
         dstPtr[2] = srcPtr[2];
         dstPtr[3] = srcPtr[3];
-        srcPtr += inc32table[offset];
-        LZ4_memcpy(dstPtr+4, srcPtr, 4);
-        srcPtr -= dec64table[offset];
+        LZ4_memcpy(dstPtr+4, srcPtr + inc32table[offset], 4);
+        s = step64table[offset];   /* Safe C port: inc32table[offset] - dec64table[offset], as one step */
     } else {
         LZ4_memcpy(dstPtr, srcPtr, 8);
-        srcPtr += 8;
+        s = 8;
     }
-    dstPtr += 8;
 
-    /* srcPtr is now at least 8 bytes behind dstPtr */
-    LZ4_memcpy(dstPtr, srcPtr, 8);
-    if (dstEnd > dstPtr + 8) { size_t const len = (size_t)(dstEnd - dstPtr) - 8; LZ4_wildCopy8(dstPtr + 8, srcPtr + 8, len + 8, len); }
+    /* srcPtr + s is now at least 8 bytes behind dstPtr + 8 */
+    LZ4_memcpy(dstPtr + 8, srcPtr + s, 8);
+    if (ml > 16) { size_t const len = ml - 16; LZ4_wildCopy8(dstPtr + 16, srcPtr + s + 8, len + 8, len); }
 }
 
 
@@ -590,12 +589,12 @@ LZ4_wildCopy16(BYTE* __counted_by(n) d, const BYTE* __counted_by(n) s, size_t n,
 /* LZ4_memcpy_using_offset()  presumes :
  * - dstEnd >= dstPtr + MINMATCH
  * - there is at least 12 bytes available to write after dstEnd */
-LZ4_AUDITED LZ4_FORCE_INLINE void
-LZ4_memcpy_using_offset(BYTE* __bidi_indexable dstPtr, const BYTE* __bidi_indexable srcPtr, BYTE* __bidi_indexable dstEnd, const size_t offset)
+LZ4_FORCE_INLINE void
+LZ4_memcpy_using_offset(BYTE* __counted_by(room) dstPtr, const BYTE* __counted_by(room) srcPtr, size_t room, size_t ml, const size_t offset)   /* Safe C port: as LZ4_memcpy_using_offset_base */
+    _Pre(16 <= room) _Pre(ml + 8 <= room)
 {
     BYTE v[8];
-
-    assert(dstEnd >= dstPtr + MINMATCH);
+    size_t d;
 
     switch(offset) {
     case 1:
@@ -618,15 +617,15 @@ LZ4_memcpy_using_offset(BYTE* __bidi_indexable dstPtr, const BYTE* __bidi_indexa
         LZ4_memcpy(&v[4], srcPtr, 4);
         break;
     default:
-        LZ4_memcpy_using_offset_base(dstPtr, srcPtr, dstEnd, offset);
+        LZ4_memcpy_using_offset_base(dstPtr, srcPtr, room, ml, offset);
         return;
     }
 
     LZ4_memcpy(dstPtr, v, 8);
-    dstPtr += 8;
-    while (dstPtr < dstEnd) {
-        LZ4_memcpy(dstPtr, v, 8);
-        dstPtr += 8;
+    d = 8;
+    while (d < ml) {
+        LZ4_memcpy(dstPtr + d, v, 8);
+        d += 8;
     }
 }
 #endif
@@ -2152,8 +2151,8 @@ LZ4_copyMatchExact(BYTE* __bidi_indexable op, const BYTE* __bidi_indexable match
  * copy a match starting within the external dictionary (match < lowPrefix),
  * possibly stretching into the current block.
  * Safe C port: returns nothing (upstream returns op+length); the caller steps op by length */
-LZ4_AUDITED LZ4_FORCE_INLINE void
-LZ4_copyExtDictMatch(BYTE* __bidi_indexable op, size_t length, const BYTE* __bidi_indexable lowPrefix,
+LZ4_FORCE_INLINE void
+LZ4_copyExtDictMatch(BYTE* __counted_by(length) op, size_t length, const BYTE* __bidi_indexable lowPrefix,
                      const BYTE* __counted_by(dictSize) dictStart, size_t dictSize, size_t inDict)
     _Pre(inDict <= dictSize)
 {
@@ -2262,7 +2261,6 @@ LZ4_decompress_generic(
         while (1) {
             unsigned token;
             size_t ll;   /* literal length */
-            BYTE* cpy;
             /* Main fastloop assertion: We can always wildcopy FASTLOOP_SAFE_DISTANCE */
             assert(oend - op >= FASTLOOP_SAFE_DISTANCE);
             assert(ip < iend);
@@ -2294,7 +2292,6 @@ LZ4_decompress_generic(
 
                 /* copy literals, unless too close to the end for a wild copy :
                  * nothing is written yet, so the safe loop can restart this sequence */
-                cpy = op+ll;
                 LZ4_STATIC_ASSERT(MFLIMIT >= WILDCOPYLENGTH);
               #if LZ4_WILDCOPY64
                 if (LZ4_PAST(op, ll, oend, 64) || LZ4_PAST(ip, ll, iend, 64)) { ip = tokenPos; break; }
@@ -2378,11 +2375,10 @@ LZ4_decompress_generic(
             }
 
             /* copy match within block */
-            cpy = op + ml;
 
             assert((op <= oend) && (oend-op >= 64));
             if (unlikely(offset<16)) {
-                LZ4_memcpy_using_offset(op, match, cpy, offset);
+                LZ4_memcpy_using_offset(op, match, (size_t)(oend - op), ml, offset);
     #if LZ4_WILDCOPY64
             } else if (offset >= 64) {
                 LZ4_wildCopy64(op, match, ml + 64, ml);
@@ -2404,7 +2400,6 @@ LZ4_decompress_generic(
         while (1) {
             unsigned token;
             size_t ll;   /* literal length */
-            BYTE* cpy;
             assert(ip < iend);
             seqIp = ip; seqOp = op;
             token = *ip++;
@@ -2488,7 +2483,7 @@ LZ4_decompress_generic(
                         break;
                     }
                 } else {
-                    LZ4_wildCopy8(op, ip, ll + 8, ll);   /* can overwrite up to 8 bytes beyond cpy */
+                    LZ4_wildCopy8(op, ip, ll + 8, ll);   /* can overwrite up to 8 bytes beyond op+ll */
                     ip += ll; op += ll;
                 }
 
@@ -2543,7 +2538,7 @@ LZ4_decompress_generic(
             assert(match >= lowPrefix);
 
             /* close to block end : no wild copy */
-            if (unlikely(LZ4_PAST(op, ml, oend, MATCH_SAFEGUARD_DISTANCE))) {   /* Safe C port: op+ml > oend-MATCH_SAFEGUARD_DISTANCE without forming op+ml */
+            if (unlikely((size_t)(oend - op) < 16 || LZ4_PAST(op, ml, oend, MATCH_SAFEGUARD_DISTANCE))) {   /* Safe C port: op+ml > oend-MATCH_SAFEGUARD_DISTANCE without forming op+ml; the room test adds no case: ml >= MINMATCH, or the partialDecoding clamp made ml = oend-op, so LZ4_PAST is true whenever oend-op < 16 */
                 LZ4_copyMatchExact(op, match, ml);
                 op += ml;
                 if (op == oend) { break; }   /* partialDecoding : output buffer full */
@@ -2551,8 +2546,7 @@ LZ4_decompress_generic(
             }
 
             /* copy match within block */
-            cpy = op + ml;
-            LZ4_memcpy_using_offset_base(op, match, cpy, offset);
+            LZ4_memcpy_using_offset_base(op, match, (size_t)(oend - op), ml, offset);
             op += ml;   /* wildcopy correction */
         }
 
