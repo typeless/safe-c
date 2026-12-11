@@ -3283,11 +3283,17 @@ private:
           proveLE(Term::cst(Div ? 1 : 0), R, 0)) {
         assertLE(Term::cst(0), Term::var(T), 0);
         assertLE(Term::var(T), L, 0);
-        if (Div && R.isConst() && L.Known && L.V != Zero)
+        int64_t Divisor = !R.isConst()  ? 0
+                          : Div         ? R.C
+                          : R.C < 63 && Ty->isIntegerType() &&
+                                  uint64_t(R.C) < Ctx.getIntWidth(Ty)
+                              ? int64_t(1) << R.C
+                              : 0;
+        if (Divisor > 0 && L.Known && L.V != Zero)
           if (auto U = St->ub(L.V)) {
             int64_t M;
             if (!mulOv(*U, L.S, M) && !addOv(M, L.C, M))
-              assertLE(Term::var(T), Term::cst(floorDiv(M, R.C)), 0);
+              assertLE(Term::var(T), Term::cst(floorDiv(M, Divisor)), 0);
           }
       }
       return Term::var(T);
@@ -5173,11 +5179,49 @@ private:
     // The new offset and count may read the old ones ('p = p + n'): hold
     // them aside while the ghosts are killed.
     Term Off, Cnt, Nul;
+    llvm::SmallVector<std::tuple<VarId, std::optional<int64_t>,
+                                 std::optional<int64_t>>,
+                      4>
+        Stepped;
     if (U) {
       Off = Div(P.Off);
       Cnt = Div(P.Cnt);
       if (P.Nul.Known && Ok(P.Nul))
         Nul = Div(P.Nul);
+      if (auto I = Off.Known ? DerivedOf.find(Off.V) : DerivedOf.end();
+          I != DerivedOf.end() && Deps.count(GO) &&
+          (I->second.X == GO || (I->second.Y == GO && I->second.CY == 1))) {
+        VarId Step = I->second.X == GO ? I->second.Y : I->second.X;
+        int64_t StepC = I->second.X == GO ? I->second.CY : 1;
+        for (auto [Dv, A] : Deps.find(GO)->second) {
+          const DerivedInfo &J = DerivedOf.find(Dv)->second;
+          VarId Other = J.X == GO ? J.Y : J.X;
+          if (Dv == Off.V || dependsOn(Other, GO) || dependsOn(Other, GC) ||
+              dependsOn(Other, GN) || dependsOn(Other, GB))
+            continue;
+          int64_t K;
+          if (mulOv(A, Off.C, K))
+            continue;
+          auto Sum = [&](std::optional<int64_t> X,
+                         std::optional<int64_t> Y) -> std::optional<int64_t> {
+            int64_t R;
+            if (!X || !Y || addOv(*X, *Y, R) || addOv(R, K, R))
+              return std::nullopt;
+            return R;
+          };
+          auto Neg = [](std::optional<int64_t> X) -> std::optional<int64_t> {
+            if (!X || *X == INT64_MIN)
+              return std::nullopt;
+            return -*X;
+          };
+          if (A * StepC == -1)
+            Stepped.push_back({Dv, Sum(Neg(St->get(Step, Dv)), 0),
+                               Sum(St->get(Dv, Step), 0)});
+          else
+            Stepped.push_back({Dv, Sum(St->lb(Dv), St->lb(Step)),
+                               Sum(St->ub(Dv), St->ub(Step))});
+        }
+      }
       unsigned I = 0;
       for (Term *T : {&Off, &Cnt, &Nul})
         if (T->Known && (dependsOn(T->V, GO) || dependsOn(T->V, GC) ||
@@ -5198,6 +5242,12 @@ private:
       if (Nul.Known)
         assertEq(GN, Nul);
       St->Unit[VD] = U;
+      for (auto [Dv, Lo, Hi] : Stepped) {
+        if (Lo)
+          assertLE(Term::cst(*Lo), Term::var(Dv), 0);
+        if (Hi)
+          assertLE(Term::var(Dv), Term::cst(*Hi), 0);
+      }
     }
     dropSnapshots();
   }

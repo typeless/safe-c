@@ -399,6 +399,16 @@ The value domain gained, for the same programs:
   assignment in another unit (`(unsigned char *)ints`) pins it to a
   constant. `p = p + i` keeps what `p + i` is by definition (its
   differences from each part) before the old offset is killed.
+- A step by a variable, `ip += ll` or `ip = ip - ll`, keeps what was known
+  of each difference over ip (`iend - ip`): its new value is the old one
+  less (or plus) ll, bounded by the facts between the old value and ll, so
+  `if ((size_t)(iend - ip) < ll) return; ip += ll;` leaves `iend - ip >=
+  0` (2026-12-11). A difference whose other part is one of ip's own ghosts
+  is left out: the same assignment may change that part.
+- `x >> c` for a constant c below the width of its type and x not negative
+  is at most x's upper bound shifted, as `x / c` already was, so `token >>
+  4` of a byte is at most 15. At or above the width the count is masked by
+  the hardware (`int x >> 32` reads as x), so no such bound.
 - A bound on a difference `x - y` is also asserted between x and y, so it
   survives a join with a state that had no such variable; `two_before_end`
   (`i - argc == -2`, then `argv[i + 1]`) proves.

@@ -1110,3 +1110,40 @@ void step_from_offset_by_index_past(int i, int j, int n,
   p += i;
   *p = 1; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+int step_by_checked_room_at_end(const unsigned char *__counted_by(n) src,
+                                int n, unsigned long ll) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  if ((unsigned long)(iend - ip) < ll)
+    return -1;
+  ip += ll;
+  return *ip; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int step_by_room_plus_one(const unsigned char *__counted_by(n) src, int n,
+                          unsigned long ll) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  if (ll < 1 || (unsigned long)(iend - ip) + 1 < ll)
+    return -1;
+  ip += ll;
+  return ip[-1]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int high_nibble_of_short(unsigned short t) {
+  int a[16] = {0};
+  return a[t >> 4]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int top_five_bits(unsigned t) {
+  int a[16] = {0};
+  return a[t >> 27]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int shift_by_width(int x) {
+  int a[1] = {0};
+  if (x >= 0)
+    return a[x >> 32]; // expected-warning {{shift count >= width of type}} expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}

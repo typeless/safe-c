@@ -832,3 +832,41 @@ void step_from_offset_by_index(int i, int j, int n, char *__counted_by(n) b) {
   p += i;
   *p = 1;
 }
+
+int step_by_checked_room(const unsigned char *__counted_by(n) src, int n,
+                         unsigned long ll) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  if ((unsigned long)(iend - ip) < ll)
+    return -1;
+  ip += ll;
+  if (ip < iend)
+    return *ip;
+  return 0;
+}
+
+int walk_by_checked_steps(const unsigned char *__counted_by(n) src, int n) {
+  const unsigned char *ip = src;
+  const unsigned char *const iend = src + n;
+  int s = 0;
+  while (ip < iend) {
+    unsigned token = *ip++;
+    unsigned long ll = token >> 4;
+    if ((unsigned long)(iend - ip) < ll)
+      return -1;
+    ip += ll;
+    s += token;
+  }
+  return s;
+}
+
+int high_nibble(unsigned char t) {
+  int a[16] = {0};
+  return a[t >> 4];
+}
+
+int top_four_bits(unsigned t) {
+  int a[16] = {0};
+  unsigned ll = t >> 28;
+  return a[ll];
+}
