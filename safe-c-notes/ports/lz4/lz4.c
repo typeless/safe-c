@@ -1250,7 +1250,7 @@ _next_match:
                 assert(dictEnd > match);
                 if (limit > matchlimit) limit = matchlimit;
                 matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, limit);
-                if ((size_t)(matchlimit - ip) < (size_t)matchCode + MINMATCH) return 0;   /* Safe C port: LZ4_count stops at limit, before matchlimit */
+                if ((size_t)(matchlimit - (ip + MINMATCH)) < (size_t)matchCode) return 0;   /* Safe C port: LZ4_count stops at limit, before matchlimit */
                 ip += (size_t)matchCode + MINMATCH;
                 if (ip==limit) {
                     unsigned const more = LZ4_count(limit, source, matchlimit);
@@ -1261,7 +1261,7 @@ _next_match:
                 DEBUGLOG(6, "             with matchLength=%u starting in extDict", matchCode+MINMATCH);
             } else {
                 matchCode = LZ4_count(ip+MINMATCH, match+MINMATCH, matchlimit);
-                if ((size_t)(matchlimit - ip) < (size_t)matchCode + MINMATCH) return 0;   /* Safe C port: LZ4_count stops at matchlimit */
+                if ((size_t)(matchlimit - (ip + MINMATCH)) < (size_t)matchCode) return 0;   /* Safe C port: LZ4_count stops at matchlimit */
                 ip += (size_t)matchCode + MINMATCH;
                 DEBUGLOG(6, "             with matchLength=%u", matchCode+MINMATCH);
             }

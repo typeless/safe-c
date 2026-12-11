@@ -266,10 +266,17 @@ catch-up counter reverted to upstream's forms, 103M; with the 16 `return 0` test
 deleted, 99M, as fast as the previous port in limited-output mode (100M; 173M
 instructions against its 175M). Deleted one at a time, only the test after `LZ4_count`
 for a match in the prefix (2M) costs more than the ±1M that code layout moves; the first
-test of the literals' room (0.7M to 1M) is at that limit. With every test the edits
-added replaced by `__builtin_unreachable()` instead, 104M, within layout noise of both;
-an earlier wall-clock run read that as no cost. The Safe C static build runs at 105M,
-the same as plain C on these sources (114M before the lower-bound null test). Before the
+test of the literals' room (0.7M to 1M) is at that limit. That test cost more than its
+instructions because it was written `matchlimit - ip < matchCode + MINMATCH`: the
+compiler shared `matchCode + MINMATCH` with the `ip +=` after it, which put one more add
+before the next sequence's hash loads, about 1.3 cycles for each of the 1.49M sequences.
+Written `matchlimit - (ip + MINMATCH) < matchCode`, at both `LZ4_count` sites, the add
+folds into the loads' offset again: plain C with only that test runs at 100.4M cycles
+where the first form ran at 102.4M, and the static build compresses in 104.5M cycles
+instead of 105.6M. The prover still needs the test. With every test the edits added
+replaced by `__builtin_unreachable()` instead, 104M, within layout noise of both; an
+earlier wall-clock run read that as no cost. The Safe C static build runs at 105M, the
+same as plain C on these sources (114M before the lower-bound null test). Before the
 compiler tested a proven subscript's lower bound for null (`static-bounds.md`, Model),
 the static build ran at 708: the hash helpers lost their audit, and Safe C's null test
 of each hash-table element's address ran on every probe. Decompress: 4,436 MB/s, against
