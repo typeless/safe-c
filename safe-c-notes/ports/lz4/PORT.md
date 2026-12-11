@@ -266,15 +266,16 @@ catch-up counter reverted to upstream's forms, 103M; with the 16 `return 0` test
 deleted, 99M, as fast as the previous port in limited-output mode (100M; 173M
 instructions against its 175M). Deleted one at a time, only the test after `LZ4_count`
 for a match in the prefix (2M) costs more than the ±1M that code layout moves; the first
-test of the literals' room (0.7M to 1M) is at that limit. Replacing the tests with
-`__builtin_unreachable()` instead, as an earlier measurement did, shows no cost, likely
-because the optimizer uses the facts it is given. Before the compiler tested a proven
-subscript's lower bound for null (`static-bounds.md`, Model), the static build ran at
-708: the hash helpers lost their audit, and Safe C's null test of each hash-table
-element's address ran on every probe. Decompress: 4,436 MB/s, against 4,520 with the
-earlier compiler (18.3M cycles against 18.0M): 2.4M more instructions per run, from a
-different register allocation of the whole function, not from tests: its in-loop null
-tests are one instruction where they were three, and a `mov` and a branch now sit on the
-path of a sequence with a short match. Output is byte-identical to upstream's (a
-differential over fast, limited, destSize, streaming, ring-buffer and dictionary modes,
-with every test the edits added replaced by a trap).
+test of the literals' room (0.7M to 1M) is at that limit. With every test the edits
+added replaced by `__builtin_unreachable()` instead, 104M, within layout noise of both;
+an earlier wall-clock run read that as no cost. The Safe C static build runs at 105M,
+the same as plain C on these sources (114M before the lower-bound null test). Before the
+compiler tested a proven subscript's lower bound for null (`static-bounds.md`, Model),
+the static build ran at 708: the hash helpers lost their audit, and Safe C's null test
+of each hash-table element's address ran on every probe. Decompress: 4,436 MB/s, against
+4,520 with the earlier compiler (18.3M cycles against 18.0M): 2.4M more instructions per
+run, from a different register allocation of the whole function, not from tests: its
+in-loop null tests are one instruction where they were three, and a `mov` and a branch
+now sit on the path of a sequence with a short match. Output is byte-identical to
+upstream's (a differential over fast, limited, destSize, streaming, ring-buffer and
+dictionary modes, with every test the edits added replaced by a trap).
