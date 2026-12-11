@@ -5760,8 +5760,11 @@ private:
       if (const auto *CAT = P->getType()->getAs<CountAttributedType>();
           CAT && !CAT->isOrNull() &&
           CAT->getKind() == CountAttributedType::CountedBy)
-        if (Term N = evalInt(CAT->getCountExpr()); N.Known)
+        if (Term N = evalInt(CAT->getCountExpr()); N.Known) {
           assertLE(Term::cst(0), N, 0);
+          if (int64_t Es = sizeOf(P->getType()->getPointeeType()); Es > 0)
+            assertLE(N, Term::cst(Big / Es), 0);
+        }
       if (isPtrVar(P)) {
         ObjSet O;
         if (restrictParam(P))

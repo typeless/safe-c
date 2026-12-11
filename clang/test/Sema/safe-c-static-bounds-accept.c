@@ -934,3 +934,17 @@ int skip_runs_with_margin(const unsigned char *__counted_by(n) src, int n) {
   }
   return sum;
 }
+
+void fill_after_prefix(unsigned char *__counted_by(total) base, unsigned long total, unsigned long prefixSize, unsigned k) _Pre(prefixSize <= total) {
+  unsigned char *op = base + prefixSize;
+  unsigned char *const oend = base + total;
+  if (oend - op < 64)
+    return;
+  while (1) {
+    unsigned long ml = k & 255;
+    op[63] = 0;
+    if ((unsigned long)(oend - op) < 65 || ml > (unsigned long)(oend - op) - 65)
+      break;
+    op += ml;
+  }
+}

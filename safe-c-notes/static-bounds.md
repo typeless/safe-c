@@ -413,6 +413,10 @@ The value domain gained, for the same programs:
   loop head the threshold `ip + 17 <= iend`, and a difference `a - b` also
   gives the strict form `b < a`: without them, a token loop that breaks when
   fewer than 17 bytes remain widened ip's position away.
+- A `__counted_by(n)` parameter's count is at most 2^61 / sizeof(element),
+  as a constant array's size already was: no object holds more bytes, so a
+  `size_t` count no longer leaves `(size_t)(oend - op) - 65` out of the
+  facts' range.
 - A 64-bit value less a constant (`(size_t)(oend - op) - 64`) stays a linear
   term once it is proven at least 0: the upper side is checked on the value
   before the subtraction, since a bound above 2^61 is out of the facts' range.
