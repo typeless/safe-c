@@ -304,25 +304,26 @@ cost is libc++'s hardening in C++, and in both, traps on a few kinds of undefine
 - **Run-time bounds: it varies.** C++ (libc++'s hardening) and C built with `-fsafe-c-bounds=runtime` check at run
   time. Cheap or off the hot path, it costs little: puff 1.00x, json11 0.97x, zlib inflate 0.96x to 0.99x. In a hot
   loop it costs the most: down to 0.67x of plain C's speed (stb_image, parson). A hot function can opt out with
-  `__unsafe _No_bounds_checks`, which puts it on the audit list: lz4 goes from 0.58x to 1.02x with two such loops.
+  `__unsafe _No_bounds_checks`, which puts it on the audit list: lz4 went from 0.58x to 1.02x with two such loops,
+  before static bounds proved them.
 
-The ports below still build with run-time checks while they move to static bounds (cJSON has 324 accesses left to
-prove, lz4 13), so their numbers are run-time mode:
+The ports below, except lz4, still build with run-time checks while they move to static bounds (cJSON has 324
+accesses left to prove), so their numbers are run-time mode:
 
 | Code | Speed | Notes |
 |---|---|---|
 | zlib inflate | 0.96x to 0.99x | every access checked |
 | puff (zlib's reference inflate) | 1.00x | |
-| lz4 | 1.00x compress, 1.02x decompress | two audited inner loops in `__unsafe`; fully checked, 0.77x and 0.58x |
+| lz4 | 1.00x compress, 0.83x to 0.88x decompress | static mode: every access proven, no audited code; against Apple clang on the same sources, both with `-mno-outline` |
 | zstd decoder | 0.92x | port paused until it is within 3% |
 | zlib deflate | 0.77x to 0.80x | the match search, checked |
 | stb_image | 0.67x | 0.81x with its 7 hottest functions marked `__unsafe _No_bounds_checks` |
 | parson | about 0.67x parsing | |
 | json11 (C++) | 0.97x | parse and print a 4.7 MB file; checks are libc++'s hardening |
 
-**Compile time.** Building with Safe C takes 1.3x to 2.1x as long for C: the ownership checker works on a second
+**Compile time.** Building with Safe C takes 1.3x to 2.1x as long for C in run-time mode: the ownership checker works on a second
 form of each function (ClangIR), and run-time bounds checks give the optimizer more code. As a checker only, it adds tens of
-milliseconds per file. Safe C++ adds 3% to 10%, since its checks run on the syntax tree Clang already has.
+milliseconds per file in run-time mode; static mode's prover adds seconds to a file like lz4.c. Safe C++ adds 3% to 10%, since its checks run on the syntax tree Clang already has.
 
 | File | Build (`-O2`) | Check only (`-fsyntax-only`) |
 |---|---|---|
@@ -331,7 +332,7 @@ milliseconds per file. Safe C++ adds 3% to 10%, since its checks run on the synt
 | stb_image | 1.5x (0.78 to 1.16 s) | 3.8x (39 to 149 ms) |
 | zlib inflate | 1.8x (167 to 295 ms) | 1.5x (25 to 37 ms) |
 | zlib deflate | 1.9x (154 to 291 ms) | 1.5x (27 to 42 ms) |
-| lz4 | 1.3x (540 to 697 ms) | 1.6x (26 to 40 ms) |
+| lz4 (static mode, 2026-12-11) | 5.5x (0.65 to 3.56 s) | 47x (60 ms to 2.80 s) |
 | json11 (C++) | 1.08x (0.77 to 0.83 s) | 1.03x (0.44 to 0.46 s) |
 | argparse (C++) | 1.10x (1.85 to 2.04 s) | 1.06x (0.66 to 0.70 s) |
 

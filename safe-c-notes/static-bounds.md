@@ -624,10 +624,14 @@ has no audited function left.
 | lwrb | 17 | 17 | 17 | 17 | 6 (atomics, unchanged from runtime mode) |
 | lz4 | 13 | 13 | 12 | 0 (static mode; no audited function) | 0 |
 | minmea | 10 | 10 | 0 (static mode) | 0 (static mode) | 0 |
-| parson | 300 | 299 | 176 | 176 | 0 |
-| puff | 30 | 28 | 27 | 27 | 0 |
-| stb_image | 669 | 668 | 604 | 604 | 0 |
+| parson | 300 | 299 | 176 | 174 | 0 |
+| puff | 30 | 28 | 27 | 25 | 0 |
+| stb_image | 669 | 668 | 604 | 582 | 0 |
 | zlib | 1659 | 1623 | not measured | not measured | 105 (not fully ported, unchanged from runtime mode) |
+
+The 2026-12-11 column is recounted at f12cc77. The const-table range takes puff
+from 27 to 25 and stb_image from 601 to 582; parson's 174 and stb_image's 601
+predate it.
 
 "After" is 2026-12-03 with contracts and the prover changes above; only
 heatshrink's decoder uses contracts (see its PORT.md), the other drops come
