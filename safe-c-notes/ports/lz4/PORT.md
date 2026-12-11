@@ -238,7 +238,7 @@ Edits that serve the prover; each keeps upstream's behavior:
 | `LZ4_copyExtDictMatch` | `op` counted by the match length |
 | `LZ4_count` | takes the room from `pIn` to the limit instead of `pInLimit`, both pointers counted by it, and steps an index |
 | compressor, match length | `matchEnd`, the end of the buffer `match` is in, is set with every candidate; the count's room is the smaller of `matchlimit - ip` and `matchEnd - match` (after the 4 bytes known equal), which in the prefix is always the first: the prover cannot see that `match` is before `ip` in one buffer. In the dictionary the same rooms replace upstream's `limit`, and `ip == limit` is `matchCode == room` |
-| compressor, second chance | a candidate whose first 4 bytes match jumps to `_second_match`, after the loop's step, instead of setting `found` and testing it after the branches join: the prover does not relate a flag to the pointer it guards, so after the join `match` had no known room |
+| compressor, second chance | a candidate whose first 4 bytes match jumps to `_second_match`, after the loop's step, instead of setting `found` and testing it after the branches join: the prover did not relate a flag to the pointer it guards, so after the join `match` had no known room. Since the prover keeps a state per flag value (static-bounds.md), the `found` form proves too |
 | `LZ4_decompress_safe_continue` | `prefixSize` read once into a local; the overflow test comes after the sum (`total < prefixSize`) |
 
 Decoding with the overlap copies proven runs as fast as with them audited (the

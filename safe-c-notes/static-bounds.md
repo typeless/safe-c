@@ -473,12 +473,18 @@ The value domain gained, for the same programs:
   state keeps `n >= 4`. `found = (a == b)` gives the flag no value and keeps
   its path apart from the `found == 0` ones, which is lz4's second chance in
   its `found` form. A site is proven only when every state of its block
-  proves it. Only flags live at the block are keys, and a block a back
-  edge reaches holds one state: widening depends on the order states
-  arrive in, and a flag value that first reached lz4's match-search loop
-  from an outer iteration carried one iteration's bounds, which a later
-  arrival weakened away (26 sites lost). Lost: a flag set before a loop
-  and tested in or after it, whose states join at the loop head. Cost:
+  proves it. Only flags live at the block are keys. A block a back edge
+  reaches holds one state: with a state per key there, lz4's compressor
+  lost 26 sites, the states at its match-search loop head lacking lower
+  bounds of the pointer offsets (`ip`'s offset at least 1) that the one
+  state holds. The cause is not diagnosed; widening depends on the order
+  states arrive in, and that is the suspect, but giving a key's first
+  state at a head the head's other facts did not restore the sites. A
+  block whose states would be more than 8 holds one state from then on:
+  n independent flags make 2^n states, and 12 took 10.8 s and 16 more
+  than 10 minutes (the accept test `many_independent_flags`, 16 flags,
+  now checks in 0.02 s). Lost: a flag set before a loop and tested in or
+  after it, whose states join at the loop head. Cost:
   lz4.c checks in 5.2 s instead of 2.8 s, all from `maybe_extMem`, a
   `const` truth value its loop's tests pin to 0 or 1 (2 to 3 states per
   block there); stb_image.c is unchanged at 0.35 s. The census, the

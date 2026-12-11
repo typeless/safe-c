@@ -1146,3 +1146,82 @@ int flag_tested_twice(const unsigned char *__counted_by(n) p, unsigned long n, i
     s += p[7];
   return s;
 }
+
+int many_independent_flags(const unsigned char *__counted_by(n) p, unsigned long n,
+                           const int *__counted_by(16) c) {
+  if (n < 4)
+    return 0;
+  int a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0;
+  int a8 = 0, a9 = 0, a10 = 0, a11 = 0, a12 = 0, a13 = 0, a14 = 0, a15 = 0;
+  int wide = 0;
+  if (c[0])
+    a0 = 1;
+  if (c[1])
+    a1 = 1;
+  if (c[2])
+    a2 = 1;
+  if (c[3])
+    a3 = 1;
+  if (c[4])
+    a4 = 1;
+  if (c[5])
+    a5 = 1;
+  if (c[6])
+    a6 = 1;
+  if (c[7])
+    a7 = 1;
+  if (c[8])
+    a8 = 1;
+  if (c[9])
+    a9 = 1;
+  if (c[10])
+    a10 = 1;
+  if (c[11])
+    a11 = 1;
+  if (c[12])
+    a12 = 1;
+  if (c[13])
+    a13 = 1;
+  if (c[14])
+    a14 = 1;
+  if (c[15])
+    a15 = 1;
+  if (n >= 8)
+    wide = 1;
+  int s = p[3];
+  if (a0)
+    s += p[0];
+  if (a1)
+    s += p[1];
+  if (a2)
+    s += p[2];
+  if (a3)
+    s += p[3];
+  if (a4)
+    s += p[0];
+  if (a5)
+    s += p[1];
+  if (a6)
+    s += p[2];
+  if (a7)
+    s += p[3];
+  if (a8)
+    s += p[0];
+  if (a9)
+    s += p[1];
+  if (a10)
+    s += p[2];
+  if (a11)
+    s += p[3];
+  if (a12)
+    s += p[0];
+  if (a13)
+    s += p[1];
+  if (a14)
+    s += p[2];
+  if (a15)
+    s += p[3];
+  if (wide)
+    s += p[7];
+  return s;
+}

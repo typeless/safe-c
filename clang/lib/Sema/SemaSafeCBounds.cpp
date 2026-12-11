@@ -5947,9 +5947,12 @@ private:
   };
   /// In VarId order.
   llvm::SmallVector<Flag, 2> Flags;
-  /// Blocks a back edge reaches. Widening there depends on the order States
-  /// arrive in, so each holds one State whatever its flags.
-  llvm::DenseSet<const CFGBlock *> LoopHeads;
+  /// Blocks that hold one State whatever its flags: those a back edge
+  /// reaches, where widening depends on the order States arrive in, and those
+  /// whose States outnumbered MaxStatesPerBlock, which n independent flags
+  /// would make 2^n.
+  llvm::DenseSet<const CFGBlock *> SingleState;
+  static constexpr unsigned MaxStatesPerBlock = 8;
   /// For each block, whether each flag may be live at its start: live at the
   /// end of every predecessor. A block with no entry keys every flag.
   llvm::DenseMap<const CFGBlock *, llvm::SmallVector<bool, 4>> FlagLiveIn;
@@ -6017,7 +6020,7 @@ private:
   static constexpr int64_t FlagUnknown = std::numeric_limits<int64_t>::min();
   FlagKey keyOf(const State &S, const CFGBlock *B) const {
     FlagKey K;
-    if (LoopHeads.count(B)) {
+    if (SingleState.count(B)) {
       K.assign(Flags.size(), FlagUnknown);
       return K;
     }
@@ -6119,7 +6122,7 @@ void Analyzer::run() {
       for (const CFGBlock::AdjacentBlock &P : B->preds())
         if (const CFGBlock *PB = P.getReachableBlock();
             PB && Index.count(PB) && Index[PB] >= Index[B])
-          LoopHeads.insert(B);
+          SingleState.insert(B);
   }
 
   llvm::DenseMap<const CFGBlock *, llvm::SmallVector<State, 1>> In;
@@ -6327,6 +6330,10 @@ void Analyzer::run() {
         else
           List.push_back(std::move(Old));
         normalize(List, Succ);
+        if (List.size() > MaxStatesPerBlock) {
+          SingleState.insert(Succ);
+          normalize(List, Succ);
+        }
         if (Grew || Refined)
           Work.insert(Index[Succ]);
       }
