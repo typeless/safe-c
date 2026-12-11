@@ -251,12 +251,19 @@ outliner moves code of this port's decoder out of line: plain C drops to about
 measures the same with the outliner off. Compression is unchanged (750 to 790 MB/s).
 
 **Speed, compressor proven** (the same 20 MB, -O2 `-mno-outline`, medians of 7
-interleaved runs, compress): the static build with the compressor core proven 695 MB/s,
-the same sources with the core audited 719, the previous port (core audited) 789;
-Apple clang on these sources 754, on the previous port 798, on upstream 791 (817 in
-limited-output mode, so dropping notLimited costs nothing). The proven build is 12%
-slower than the previous port: about 3% is the checks Safe C still emits in an
-unaudited function (null and integer traps), the rest is the edits (5% in plain C, 9%
-under Safe C), for reasons not yet measured. Output is byte-identical to upstream's
-(a differential over fast, limited, destSize, streaming, ring-buffer and dictionary
-modes, with every test the edits added replaced by a trap).
+interleaved runs on an idle machine, compress): the static build 770 MB/s, the previous
+port (core audited) 799; Apple clang on these sources 766, on the previous port 803, on
+upstream 791 (817 in limited-output mode, so dropping notLimited costs nothing). The
+static build is 4% slower than the previous port, and plain C on these sources is 5%
+slower than plain C on the previous port, so the cost is the edits: the static build is
+as fast as plain C on the same sources. The checks Safe C still emits in the core are
+the 54 on the copies' `memcpy` ("Invalid use of builtin function", most of them inlined
+from `LZ4_wildCopy8`), which the previous port has too. The tests the edits added cost
+nothing: with the 27 in plain C deleted (`__builtin_unreachable()`), plain C compresses
+at the same speed (813 against 814 MB/s, an earlier run). Which other part of the edits costs the 5% is
+not measured. Before the compiler tested a proven subscript's lower bound for null
+(`static-bounds.md`, Model), the static build ran at 708: the hash helpers lost their
+audit, and Safe C's null test of each hash-table element's address ran on every probe.
+Decompress: 4,436 MB/s, against 4,520 with the earlier compiler. Output is
+byte-identical to upstream's (a differential over fast, limited, destSize, streaming,
+ring-buffer and dictionary modes, with every test the edits added replaced by a trap).
