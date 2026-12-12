@@ -48,7 +48,6 @@
    @annotation `_Pre(cond)` | Safe C | on a function: each call must prove `cond` (with the arguments for the parameters); the body starts knowing it | a check the callee would otherwise write, moved to the callers | `unsigned rd32(const unsigned char *__counted_by(n) p, size_t n, size_t off) _Pre(off + 4 <= n);`
    @annotation `_Post(cond)` | Safe C | on a function: `return` names the result; each return must prove `cond`, and callers know it | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
    @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
-   @annotation `_Where(cond);` | Safe C | a statement: the prover proves `cond` here and keeps it past joins and loop heads; `_Where(!x || cond)` gives `cond` back where a test shows `x` is not 0 | an `assert` the compiler proves | `int at3(const unsigned char *__counted_by(n) p, size_t n) { int found = 0; if (n >= 4) found = 1; _Where(!found || n >= 4); return found ? p[3] : 0; }`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass is rejected) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
@@ -265,11 +264,6 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
      _Invariant(cond)  after a struct's closing brace: each write to a field it
                        names proves it still holds; every such struct (a
                        parameter, a pointer's target) is known to satisfy it.
-     _Where(cond);     a statement: the prover proves cond here, over integer
-                       locals and parameters, read as C reads it. A loop head
-                       may keep its bounds; 'x' in '_Where(!x || cond)' brings
-                       cond back where a test shows x is not 0, until a write
-                       to a variable it names.
    A condition is comparisons joined by '&&' of sums and differences of
    parameters, 'return' or fields, and integer constants or sizeof, read as
    mathematical integers ('off + 4 <= n' does not wrap). Contracts are checked
@@ -282,7 +276,6 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
 #define _Post(...) __attribute__((safec_post(__VA_ARGS__)))
 #define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
-#define _Where(...) __attribute__((safec_where(__VA_ARGS__)))
 #define _Terminated(p) __builtin_safec_terminated(p)
 #define _Writes(...) _Post(__builtin_safec_writes(__VA_ARGS__))
 #define _WritesZero(...) _Post(__builtin_safec_writes_zero(__VA_ARGS__))
@@ -292,7 +285,6 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #define _Pre(...)
 #define _Post(...)
 #define _Invariant(...)
-#define _Where(...)
 #endif
 
 /* Nullability qualifiers are Clang keywords; other compilers do not have them. */

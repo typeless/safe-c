@@ -189,3 +189,36 @@ int flag_also_written_from_a_call(const unsigned char *__counted_by(n) p,
     return p[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
   return 0;
 }
+
+int flag_set_under_a_test_outlives_its_operand(
+    const unsigned char *__counted_by(n) p, unsigned long n, unsigned long i) {
+  int found = 0;
+  if (i < n)
+    found = 1;
+  i++;
+  if (found)
+    return p[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  return 0;
+}
+
+int fact_from_the_previous_iteration(const unsigned char *__counted_by(n) p,
+                                     unsigned long n,
+                                     const unsigned long *__counted_by(m) v,
+                                     unsigned long m) {
+  int s = 0, f = 0;
+  for (unsigned long i = 0; i < m; i++) {
+    unsigned long k = v[i];
+    if (f)
+      s += p[k]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    f = (k < n);
+  }
+  return s;
+}
+
+int assume_is_not_a_fact(void) {
+  int x[2] = {1};
+  volatile int i = 9;
+  int j = i;
+  __attribute__((assume(j < 2))); // expected-error {{'assume' can switch off Safe C's checks}}
+  return x[j]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

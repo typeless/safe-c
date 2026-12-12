@@ -2666,9 +2666,7 @@ CFGBlock *CFGBuilder::VisitAttributedStmt(AttributedStmt *A,
   // So only add the AttributedStmt for FallThrough, which has CFG effects and
   // also no children, and omit the others. None of the other current StmtAttrs
   // have semantic meaning for the CFG.
-  bool isInterestingAttribute = isFallthroughStatement(A) ||
-                                isCXXAssumeAttr(A) ||
-                                hasSpecificAttr<SafeCWhereAttr>(A->getAttrs());
+  bool isInterestingAttribute = isFallthroughStatement(A) || isCXXAssumeAttr(A);
   if (isInterestingAttribute && asc.alwaysAdd(*this, A)) {
     autoCreateBlock();
     appendStmt(Block, A);

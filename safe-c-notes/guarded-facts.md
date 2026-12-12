@@ -15,7 +15,7 @@ clang/test/Sema/safe-c-where-accept.c and safe-c-where-reject.c):
   neither.
 - P6 (R2): a held fact is dropped by a write that keeps it, shifted: `i += 1`
   drops "f != 0 implies i < n" where "f != 0 implies i < n + 1" holds.
-Today P1 and P3 need `_Where`; P5 fails with it.
+Before this design, P1 and P3 needed `_Where`; P5 failed with it.
 
 ## Requirements
 - R1 (user, 2026-12-12): "I expect _Where to be removed. If there needs a
@@ -69,11 +69,11 @@ f's declaration, so a test of f may run before any write rule.
    identity. Loop head: then `widen` with D's thresholds, and `close`.
 8. `operator==` compares the G's.
 9. `Collect` records the operands of `==` tests both ways, as thresholds.
-10. `_Where(!x || c)`, after its proof, meets c into G(x), until R3's commit.
-    An Unknown G(x) becomes c alone.
+10. (Removed with `_Where`, R3's commit. It met c into G(x) after
+    `_Where(!x || c)`.)
 11. After a join, and at entry, a State keeps at most 8 G's that are sets
     (R5): the G's past the 8th set, in Analyzer::Flags order, become
-    Unknown (Cost). Inside a block, rules 4, 5 and 10 can make more. With
+    Unknown (Cost). Inside a block, rules 4 and 5 can make more. With
     the edge rule (Cost), only live flags count: a 9th flag keeps its set
     where 8 earlier flags are dead (dead_flags_leave_room_for_a_ninth).
 
@@ -147,8 +147,10 @@ depend on the order States arrive in.
 - safe-c-guarded-facts-reject.c: each partner rejected, including a flag
   rewritten by a truth value with a side effect (rule 5), a shift with i
   unbounded, and the two limits above.
-- safe-c-where-accept.c and -reject.c unchanged except
-  known_gap_fact_stated_again_in_a_loop, now accepted.
+- safe-c-where-accept.c and -reject.c: removed with `_Where` (R3's commit).
+  Their programs with no copy here moved to safe-c-guarded-facts-reject.c:
+  flag_set_under_a_test_outlives_its_operand,
+  fact_from_the_previous_iteration and assume_is_not_a_fact.
 - Both safe-c-static-bounds suites, the census, the corpus, test-ports; lz4
   time.
 

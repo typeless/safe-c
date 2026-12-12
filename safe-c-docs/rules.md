@@ -140,7 +140,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (162; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (159; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -301,9 +301,6 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `void-over-pointers` | %0 holds pointers, and as a 'void *' kept here its bytes could be overwritten (memcpy, memset, read), forging them; keep the pointer's own type, use 'const void *' if it is only read, or pass it directly in the call that needs 'void *' |
 | `when-duplicate` | tag value %0 is claimed by both %1 and %2; each value must name one live member |
 | `when-missing` | member %0 of a tagged union does not say when it is live; add '_When(VALUE)' with the tag values for which it holds data |
-| `where` | Safe C cannot prove '%0' here |
-| `where-address` | '%0' is named in _Where, but its address is taken, so a write through a pointer could change it without the prover seeing it |
-| `where-form` | a _Where condition compares integer locals and parameters, integer constants and 'sizeof', added and subtracted, with '<', '<=', '>', '>=' or '==', joined by '&&', after an optional '!x \|\|' with x a local |
 | `wide-copy-unchecked` | %0 can write past the end of its destination, which nothing checks; use the size-bounded form, as in 'wcslcat(dst, src, N)' with N the destination's length in wide characters |
 | `wide-format` | %0 is not checked: nothing compares its arguments with its format (wide formats have no checking in the compiler); format with 'snprintf' and convert, or pass the text to 'fputws' |
 <!-- end generated:rules -->

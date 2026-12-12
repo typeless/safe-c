@@ -263,17 +263,6 @@ void TransferFunctions::Visit(Stmt *S) {
       for (const auto *Attr : getSpecificAttrs<CXXAssumeAttr>(AS->getAttrs())) {
         AddLiveExpr(val.liveExprs, LV.ESetFact, Attr->getAssumption());
       }
-      for (const auto *Attr : getSpecificAttrs<SafeCWhereAttr>(AS->getAttrs())) {
-        llvm::SmallVector<const Stmt *, 8> Todo{Attr->getCond()};
-        while (!Todo.empty()) {
-          const Stmt *Sub = Todo.pop_back_val();
-          if (const auto *DR = dyn_cast<DeclRefExpr>(Sub))
-            if (const auto *VD = dyn_cast<VarDecl>(DR->getDecl());
-                VD && !isAlwaysAlive(VD))
-              val.liveDecls = LV.DSetFact.add(val.liveDecls, VD);
-          llvm::append_range(Todo, Sub->children());
-        }
-      }
       break;
     }
     case Stmt::PseudoObjectExprClass: {

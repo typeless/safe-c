@@ -1,5 +1,8 @@
 # Stated facts: design record (2026-12-11)
 
+Superseded 2026-12-12: `_Where` is removed, and the code makes these facts
+(guarded-facts.md, R1 and R3).
+
 ## Problem (rejected today, programs in the accept partners below)
 - P1. A flag set before a loop and tested in it: the loop head holds one State, so
   the flag's fact is lost (static-bounds.md, "A block keeps one state for each

@@ -1083,7 +1083,6 @@ enum class OblKind {
   Post,
   InvWrite,
   InvInit,
-  Where,
 };
 
 static bool isContract(OblKind K) {
@@ -1186,7 +1185,6 @@ public:
   std::function<bool(const FieldDecl *)> IsInvField;
   std::function<bool(QualType)> HoldsInv;
   llvm::SmallVector<const ReturnStmt *, 4> Returns;
-  llvm::SmallVector<const AttributedStmt *, 2> Wheres;
   /// Where a parameter is first assigned, incremented or has its address
   /// taken.
   llvm::DenseMap<const ParmVarDecl *, std::pair<SourceLocation, bool>>
@@ -1202,9 +1200,6 @@ public:
       return;
     if (const auto *RS = dyn_cast<ReturnStmt>(S))
       Returns.push_back(RS);
-    if (const auto *AS = dyn_cast<AttributedStmt>(S);
-        AS && hasSpecificAttr<SafeCWhereAttr>(AS->getAttrs()))
-      Wheres.push_back(AS);
     if (const auto *DS = dyn_cast<DeclStmt>(S))
       for (const Decl *Dc : DS->decls())
         if (const auto *VD = dyn_cast<VarDecl>(Dc);
@@ -5907,8 +5902,6 @@ private:
       return proveInvWrite(E, F);
     case OblKind::InvInit:
       return proveInvInit(cast<InitListExpr>(E), F);
-    case OblKind::Where:
-      return proveWhere(E);
     }
     return false;
   }
@@ -6011,9 +6004,6 @@ private:
         if (Written)
           Before = *St;
         transfer(Elt);
-        if (const auto *AS = dyn_cast<AttributedStmt>(Elt);
-            AS && hasSpecificAttr<SafeCWhereAttr>(AS->getAttrs()))
-          transferWhere(AS);
         if (Before && St->Live) {
           VarId X = *intVar(Written);
           State::Guard G = guardWith(*Before, X, Truth);
@@ -6252,42 +6242,6 @@ private:
       return {X, State::Guard::None, {}};
     return {X, State::Guard::Bounded, std::move(Under.D)};
   }
-  /// The flag and the condition of a _Where(!x || cond), or none.
-  static std::pair<const VarDecl *, const Expr *> whereGuard(const Expr *Cond) {
-    const auto *BO = dyn_cast<BinaryOperator>(Cond->IgnoreParenImpCasts());
-    if (!BO || BO->getOpcode() != BO_LOr)
-      return {nullptr, Cond};
-    const auto *Not = cast<UnaryOperator>(BO->getLHS()->IgnoreParenImpCasts());
-    const auto *DRE = cast<DeclRefExpr>(Not->getSubExpr()->IgnoreParenImpCasts());
-    return {cast<VarDecl>(DRE->getDecl()), BO->getRHS()};
-  }
-  bool proveWhere(const Expr *Cond) {
-    auto [Flag, Then] = whereGuard(Cond);
-    if (Flag) {
-      State Saved = *St;
-      assume(cast<BinaryOperator>(Cond->IgnoreParenImpCasts())->getLHS(),
-             false);
-      bool Proven = !St->Live || proveCond(Then);
-      *St = std::move(Saved);
-      return Proven;
-    }
-    return proveCond(Then);
-  }
-  void transferWhere(const AttributedStmt *AS) {
-    const Expr *Cond = getSpecificAttr<SafeCWhereAttr>(AS->getAttrs())->getCond();
-    if (!proveWhere(Cond))
-      return;
-    auto [Flag, Then] = whereGuard(Cond);
-    if (!Flag)
-      return assume(Then, true);
-    auto X = intVar(Flag);
-    State::Guard *G = X ? St->guardOf(*X) : nullptr;
-    if (!G || G->K == State::Guard::None)
-      return;
-    State Under = *St;
-    Under.D = G->K == State::Guard::Bounded ? G->D : Bounds();
-    *G = guardWith(Under, *X, Then);
-  }
   /// The flag and the truth value of a write 'f = E' (or 'int f = E') of a
   /// pure truth value E to a flag f, or none.
   std::pair<const VarDecl *, const Expr *> truthWrite(const Stmt *Elt) const {
@@ -6335,22 +6289,6 @@ void Analyzer::run() {
     for (const ReturnStmt *RS : Col.Returns)
       if (const Expr *RV = RS->getRetValue())
         Col.Obls.push_back({RV, OblKind::Post, RS});
-  }
-  for (const AttributedStmt *AS : Col.Wheres) {
-    const Expr *Cond = getSpecificAttr<SafeCWhereAttr>(AS->getAttrs())->getCond();
-    bool Named = true;
-    std::function<void(const Stmt *)> Check = [&](const Stmt *E) {
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-        if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl()); VD && !isLocal(VD)) {
-          S.SafeCDiag(DRE->getExprLoc(), "where-address") << VD->getName();
-          Named = false;
-        }
-      for (const Stmt *C : E->children())
-        Check(C);
-    };
-    Check(Cond);
-    if (Named)
-      Col.Obls.push_back({Cond, OblKind::Where, AS});
   }
   if (Col.Obls.empty() && !HasPost && RestrictCalls.empty())
     return;
@@ -6548,11 +6486,6 @@ void Analyzer::run() {
         if (const auto *Cond = dyn_cast_or_null<Expr>(
                 B->getTerminatorCondition(/*StripParens=*/false)))
           Collect(Cond);
-    for (const AttributedStmt *AS : Col.Wheres)
-      if (auto [Flag, Then] = whereGuard(
-              getSpecificAttr<SafeCWhereAttr>(AS->getAttrs())->getCond());
-          !Flag)
-        Collect(Then);
     dropTemps();
   }
 
@@ -6827,9 +6760,6 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
   case OblKind::ToIndexable:
   case OblKind::IndexableArith:
     S.SafeCDiag(Loc, "bounds-indexable") << text(E);
-    return;
-  case OblKind::Where:
-    S.SafeCDiag(Loc, "where") << text(E->IgnoreParenImpCasts());
     return;
   case OblKind::BoundsCheck: {
     const Stmt *Guard = triggerOf(E);
@@ -7233,67 +7163,6 @@ static std::string srcText(Sema &S, const Expr *E) {
   llvm::raw_string_ostream OS(Out);
   E->printPretty(OS, nullptr, S.getASTContext().getPrintingPolicy());
   return Out;
-}
-
-static bool whereVar(const Expr *E) {
-  const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
-  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-  return VD && VD->hasLocalStorage() &&
-         VD->getType()->isIntegralOrEnumerationType() &&
-         !VD->getType().isVolatileQualified() && !VD->getType()->isAtomicType();
-}
-
-static const Expr *badWhereSide(const Expr *E) {
-  const Expr *Bare = E->IgnoreParenImpCasts();
-  if (const auto *BO = dyn_cast<BinaryOperator>(Bare)) {
-    if (BO->getOpcode() != BO_Add && BO->getOpcode() != BO_Sub)
-      return BO;
-    if (const Expr *Bad = badWhereSide(BO->getLHS()))
-      return Bad;
-    return badWhereSide(BO->getRHS());
-  }
-  if (const auto *UO = dyn_cast<UnaryOperator>(Bare))
-    return UO->getOpcode() == UO_Minus ? badWhereSide(UO->getSubExpr()) : UO;
-  if (isa<IntegerLiteral, CharacterLiteral, UnaryExprOrTypeTraitExpr>(Bare))
-    return nullptr;
-  if (const auto *DRE = dyn_cast<DeclRefExpr>(Bare);
-      DRE && isa<EnumConstantDecl>(DRE->getDecl()))
-    return nullptr;
-  return whereVar(Bare) ? nullptr : Bare;
-}
-
-static const Expr *badWhereCond(const Expr *E) {
-  const auto *BO = dyn_cast<BinaryOperator>(E->IgnoreParenImpCasts());
-  if (!BO)
-    return E;
-  if (BO->getOpcode() == BO_LAnd) {
-    if (const Expr *Bad = badWhereCond(BO->getLHS()))
-      return Bad;
-    return badWhereCond(BO->getRHS());
-  }
-  if (!BO->isRelationalOp() && BO->getOpcode() != BO_EQ)
-    return BO;
-  if (const Expr *Bad = badWhereSide(BO->getLHS()))
-    return Bad;
-  return badWhereSide(BO->getRHS());
-}
-
-bool clang::checkSafeCWhereAttr(Sema &S, Expr *Cond) {
-  const Expr *Then = Cond;
-  if (const auto *BO = dyn_cast<BinaryOperator>(Cond->IgnoreParenImpCasts());
-      BO && BO->getOpcode() == BO_LOr) {
-    const auto *Not = dyn_cast<UnaryOperator>(BO->getLHS()->IgnoreParenImpCasts());
-    if (!Not || Not->getOpcode() != UO_LNot || !whereVar(Not->getSubExpr())) {
-      S.SafeCDiag(BO->getLHS()->getExprLoc(), "where-form");
-      return false;
-    }
-    Then = BO->getRHS();
-  }
-  if (const Expr *Bad = badWhereCond(Then)) {
-    S.SafeCDiag(Bad->getExprLoc(), "where-form");
-    return false;
-  }
-  return true;
 }
 
 bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,

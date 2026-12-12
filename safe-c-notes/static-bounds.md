@@ -350,50 +350,19 @@ for (size_t i = 0; i < m; i++) /* the loop head joins the two: n >= 4 */
   local also written from a call keeps nothing under its truth-value
   writes.
 
-### Stated facts: `_Where`
+### Stated facts (removed)
 
-Added 2026-12-11 (design record: fact-terms.md). `_Where(cond);` is a
-statement: the prover proves cond there and keeps it, which carries a fact
-past the joins and loop heads that lose it.
-
-```c
-int found = 0;
-if (n >= 4)
-  found = 1;
-_Where(!found || n >= 4);
-for (size_t i = 0; i < m; i++)
-  if (found && c[i])
-    s += p[3];
-```
-
-- cond compares integer locals and parameters, integer constants and
-  `sizeof`, added and subtracted, with `<`, `<=`, `>`, `>=` or `==`, joined
-  by `&&`, after an optional `!x ||` with x a local. Anything else is an
-  error at the statement, and so is naming a variable whose address is
-  taken. Unlike a contract's, the condition is read as C reads it, with
-  wrap-around: it sits in the code, and is what an `if` there would test.
-  So `_Where(!found || m + 1 <= n)` after `if (m + 1 <= n) found = 1;`
-  fails for a `size_t m` with no upper bound, where `m + 1` may wrap; write
-  the test and the fact as `m < n`.
-- It is proven in every state that reaches it; otherwise the statement is
-  an error. `!x || cond` is proven with x assumed not 0.
-- Without `!x ||`, its comparisons are loop-head thresholds, as branch
-  conditions' are (Prover, Loops); past the statement the state knows
-  only what the proof used, so nothing is held. The fixed point checks
-  each threshold. `_Where(j >= 4 && j <= 7)` keeps `j <= 7`
-  at a loop head where `if (j == 7) j = 4; else j++;` gave no threshold.
-- With `!x ||`, cond is added to x's guard set (Guarded facts, above).
-  Since 2026-12-12 the code makes the facts the examples here state, so
-  each `_Where` in them can be removed. A `_Where` reads the variables it
-  names, for liveness too, so a flag it names stays a key of the flag
-  split up to it.
-- Limits. `_Where(!x || cond)` proves only where the states with x == 0
-  and x != 0 are still apart, by the flag split, a known value of x, or
-  x's guard set.
-- Proof terms are not represented: whether a condition holds in a state is
-  decidable, so a term saying how adds nothing. A fact cannot be named,
-  passed or stored; `_Pre`, `_Post` and `_Invariant` carry facts across
-  calls and in structs.
+`_Where(cond);` (added 2026-12-11, design record: fact-terms.md) was a
+statement whose condition the prover proved where it was written and then
+kept. It was removed on 2026-12-12 (user: "If there needs a proof/fact, it
+should be provided by a dominating node (like a if control statement)").
+The guarded facts above keep every fact its examples stated. Its test
+programs that do not test `_Where` itself are in
+safe-c-guarded-facts-accept.c and -reject.c. Proof terms are not
+represented either: whether a condition holds in a state is decidable, so
+a term saying how adds nothing. A fact cannot be named, passed or stored;
+`_Pre`, `_Post` and `_Invariant` carry facts across calls and in
+structs.
 
 ### Library facts
 

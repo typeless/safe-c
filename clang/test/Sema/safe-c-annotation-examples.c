@@ -31,7 +31,6 @@ struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send 
 unsigned rd32(const unsigned char *__counted_by(n) p, size_t n, size_t off) _Pre(off + 4 <= n);
 size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);
 struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);
-int at3(const unsigned char *__counted_by(n) p, size_t n) { int found = 0; if (n >= 4) found = 1; _Where(!found || n >= 4); return found ? p[3] : 0; }
 int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }
 void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }
 __unsafe _No_bounds_checks static void zero(int *__counted_by(n) p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 0; }
