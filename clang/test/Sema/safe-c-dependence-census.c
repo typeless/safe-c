@@ -59,6 +59,7 @@ int fact_from_the_previous_iteration(const unsigned char *__counted_by(n) p,
 // CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 8/11 drop never{{$}}
 
 int read_flag(void);
+unsigned long next_slot(void);
 
 int flag_also_written_from_a_call(const unsigned char *__counted_by(n) p,
                                   unsigned long n, unsigned long i, int x) {
@@ -267,3 +268,59 @@ int terminator_killed_by_a_call(char *__counted_by(m) d, unsigned long m,
   return 1;
 }
 // CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:3 slice 3/6 drop call@[[@LINE-4]]:3{{$}}
+
+int terminator_after_a_store(char *__counted_by(m) d, unsigned long m,
+                             const char *string, struct cursor *c) {
+  unsigned long length = strlen(string);
+  if (length > m)
+    return 0;
+  c->pos = 0;
+  memcpy(d, __null_terminated_to_indexable(string), length);
+  return 1;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:3 slice 3/6 drop call@[[@LINE-4]]:3{{$}}
+
+int kill_in_a_loop_shows_at_the_head(struct buf *b, unsigned long i) {
+  int s = 0;
+  if (i < b->len)
+    while (read_flag()) {
+      touch();
+      s += b->data[i];
+    }
+  return s;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 4/6 drop merge@[[@LINE-6]]:12 lost kill{{$}}
+
+int checked_on_one_path_only(struct buf *b, unsigned long i, int c) {
+  if (c) {
+    if (i >= b->len)
+      return 0;
+    touch();
+  }
+  return b->data[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/5 drop call@[[@LINE-4]]:5 never lost kill join{{$}}
+
+int index_written_a_block_before(struct buf *b, unsigned long w) {
+  if (!(b->len > 0))
+    return 0;
+  unsigned long r = 0;
+  r = next_slot();
+  if (r == w)
+    return 0;
+  return b->data[r];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/7 drop never{{$}}
+
+int count_raised_in_the_loop(void) {
+  int a[2] = {0};
+  int m = 2;
+  for (int i = 0; i < 2; i++) {
+    int n = m;
+    int *__counted_by(n) p = a;
+    m = 9;
+    p[n - 1] = 1;
+  }
+  return 0;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-6]]:30 slice 4/10 drop merge@[[@LINE-8]]:19{{$}}

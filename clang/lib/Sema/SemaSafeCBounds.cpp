@@ -6157,6 +6157,47 @@ private:
     }
   }
 
+  void stepNode(const Stmt *Elt) {
+    if (St->Live) {
+      auto [Written, Truth] = truthWrite(Elt);
+      std::optional<State> Before;
+      if (Written)
+        Before = *St;
+      transfer(Elt);
+      if (Before && St->Live) {
+        VarId X = *intVar(Written);
+        State::Guard G = guardWith(*Before, X, Truth);
+        State Set;
+        Set.Live = G.K == State::Guard::Bounded;
+        Set.Deps = St->Deps;
+        Set.D = std::move(G.D);
+        Set.kill(X);
+        Set.addLE(X, Zero, 1);
+        Set.addLE(Zero, X, -1);
+        if (Set.Live)
+          G.D = std::move(Set.D);
+        else
+          G.set(State::Guard::None);
+        *St->guardOf(X) = std::move(G);
+      }
+      armDone(Elt);
+      nonTermAfter(Elt);
+      snprintfAfter(Elt);
+    }
+    if (const auto *E = dyn_cast<Expr>(Elt))
+      if (auto K = storageKey(writtenLValue(E))) {
+        llvm::SmallVector<const Expr *, 2> Later;
+        for (auto &[UO, H] : HeldIncs)
+          if (UO != E && storageKey(writtenLValue(UO)) == K)
+            Later.push_back(UO);
+        for (const Expr *UO : Later) {
+          St->kill(HeldIncs.find(UO)->second.Old);
+          HeldIncs.erase(UO);
+        }
+      }
+    dropTemps();
+  }
+
   void runBlock(const CFGBlock *B, bool Check) {
     ExactIncs.clear();
     HeldIncs.clear();
@@ -6175,44 +6216,7 @@ private:
         if (const auto *CE = dyn_cast<CallExpr>(Elt); CE && St->Live)
           checkRestrict(CE);
       }
-      if (St->Live) {
-        auto [Written, Truth] = truthWrite(Elt);
-        std::optional<State> Before;
-        if (Written)
-          Before = *St;
-        transfer(Elt);
-        if (Before && St->Live) {
-          VarId X = *intVar(Written);
-          State::Guard G = guardWith(*Before, X, Truth);
-          State Set;
-          Set.Live = G.K == State::Guard::Bounded;
-          Set.Deps = St->Deps;
-          Set.D = std::move(G.D);
-          Set.kill(X);
-          Set.addLE(X, Zero, 1);
-          Set.addLE(Zero, X, -1);
-          if (Set.Live)
-            G.D = std::move(Set.D);
-          else
-            G.set(State::Guard::None);
-          *St->guardOf(X) = std::move(G);
-        }
-        armDone(Elt);
-        nonTermAfter(Elt);
-        snprintfAfter(Elt);
-      }
-      if (const auto *E = dyn_cast<Expr>(Elt))
-        if (auto K = storageKey(writtenLValue(E))) {
-          llvm::SmallVector<const Expr *, 2> Later;
-          for (auto &[UO, H] : HeldIncs)
-            if (UO != E && storageKey(writtenLValue(UO)) == K)
-              Later.push_back(UO);
-          for (const Expr *UO : Later) {
-            St->kill(HeldIncs.find(UO)->second.Old);
-            HeldIncs.erase(UO);
-          }
-        }
-      dropTemps();
+      stepNode(Elt);
       if (Check && SafeCBoundsCensus &&
           !(*St == CensusStatesOf.Before[Elt].back()))
         CensusStatesOf.Changes.insert(Elt);
@@ -7859,8 +7863,7 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
           if (!Copy.Live)
             break;
           InUnsafeCode = S.isInSafeCUnsafeRegion(W->getBeginLoc());
-          transfer(W);
-          dropTemps();
+          stepNode(W);
         }
         Failure Unused;
         bool Proven = prove(O, Unused);
@@ -7881,10 +7884,14 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         const CFGBlock *B;
         unsigned End;
         std::vector<const Stmt *> Writes;
+        llvm::DenseSet<unsigned> Read;
       };
       const CFGBlock *SiteBlock = C.BlockOf[Site];
       llvm::DenseSet<const CFGBlock *> Seen{SiteBlock};
-      std::vector<Visit> Work{{SiteBlock, C.PosOf[Site], {}}};
+      llvm::DenseSet<unsigned> SiteRead(C.Reads[Site].begin(),
+                                        C.Reads[Site].end());
+      SiteRead.insert(SiteBound.begin(), SiteBound.end());
+      std::vector<Visit> Work{{SiteBlock, C.PosOf[Site], {}, SiteRead}};
       while (!Work.empty()) {
         Visit V = std::move(Work.back());
         Work.pop_back();
@@ -7892,19 +7899,29 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         bool Ended = false;
         for (unsigned K = V.End; K-- > 0;) {
           unsigned N = Ns[K];
-          bool Write = DefOfKind(N, CensusGraph::DefKind::Write);
+          const Stmt *Node = C.Nodes[N];
+          const auto *E = dyn_cast<Expr>(Node);
+          const Expr *Written = E ? writtenLValue(E) : nullptr;
+          bool LocalWrite =
+              isa<DeclStmt>(Node) || (Written && localDecl(Written));
+          bool Carried = llvm::any_of(C.DefsAt[N], [&](unsigned D) {
+            return C.Defs[D].K == CensusGraph::DefKind::Write &&
+                   (LocalWrite || V.Read.count(C.Defs[D].Loc));
+          });
           bool Kill = DefOfKind(N, CensusGraph::DefKind::Kill);
-          if (Write && !(Kill && Holds(StatesBefore(N), V.Writes))) {
-            V.Writes.insert(V.Writes.begin(), C.Nodes[N]);
+          if (Carried && !(Kill && Holds(StatesBefore(N), V.Writes))) {
+            V.Writes.insert(V.Writes.begin(), Node);
+            V.Read.insert(C.Reads[N].begin(), C.Reads[N].end());
+            for (unsigned L : CountLocsOf(Node))
+              V.Read.insert(L);
             continue;
           }
-          if (Write || (CensusStatesOf.Changes.count(C.Nodes[N]) &&
-                        Holds(StatesBefore(N), V.Writes))) {
-            (isa<CallExpr>(C.Nodes[N]) ||
-                     DefOfKind(N, CensusGraph::DefKind::Kill)
-                 ? Calls
-                 : Steps)
-                .insert(LineColOf(C.Nodes[N]->getBeginLoc()));
+          if (Carried || (CensusStatesOf.Changes.count(Node) &&
+                          Holds(StatesBefore(N), V.Writes))) {
+            bool Store = DefOfKind(N, CensusGraph::DefKind::Write) &&
+                         !LocalWrite;
+            (isa<CallExpr>(Node) || Kill || Store ? Calls : Steps)
+                .insert(LineColOf(Node->getBeginLoc()));
             Ended = true;
             break;
           }
@@ -7947,7 +7964,8 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         }
         for (const CFGBlock *P : Into)
           if (Seen.insert(P).second)
-            Work.push_back({P, unsigned(C.InBlock.lookup(P).size()), V.Writes});
+            Work.push_back(
+                {P, unsigned(C.InBlock.lookup(P).size()), V.Writes, V.Read});
       }
     }
     St = Outer;

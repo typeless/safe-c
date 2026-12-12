@@ -128,33 +128,40 @@ D7. Slice size (R4). A statement is a CFG node's outermost enclosing
 
 D8. Observed drop (R5), read from the prover's own states, beside D6.
     - States: in the checking pass, with the option on, the prover keeps
-      a copy of its states (one for each flag key) before each CFG node,
-      at each block's end, and after the edge to each successor (the end
-      states with the edge's condition assumed, computed there as the
-      fixed point computes them).
+      a copy of its states (one for each flag key) before each CFG node
+      and after the edge to each successor (the block's end states with
+      the edge's condition assumed, computed there as the fixed point
+      computes them).
     - Holds at a point P on a path to the site: the site's obligation,
       proved as the checking pass proves it, succeeds in every live state
-      at P after the prover's own transfer of each write node between P
-      and the site on the path (a declaration with an initializer, an
-      assignment, an increment), in order. A write is a step at which the
-      fact can drop only through a kill it makes (a store that may write a
-      path the fact names): a write at which the prover killed a path for
-      a store, with the fact holding before it without its transfer, is a
-      `call` drop; any other write is carried, its result being the
-      prover's transfer on both sides. The obligation stays in the site's own
-      locations; the transfers carry a copy `j = i` or a shift `i++` back
-      to the earlier locations.
+      at P after the prover's own step (the checking pass's per-node
+      body) of each carried write between P and the site on the path, in
+      order. A carried write is a write node (a declaration with an
+      initializer, an assignment, an increment) to a local, or to another
+      location the path reads: the site's index and bound, and the reads
+      and count locations of the writes already carried. A carried write
+      is a step
+      at which the fact can drop only through a kill it makes (a store
+      that may write a path the fact names): one at which the prover
+      killed a path for a store, with the fact holding before it without
+      its step, is a `call` drop; any other is carried, its result being
+      the prover's step on both sides. A store the path does not read is
+      tested as any other node. The obligation stays in the site's own
+      locations; the steps carry a copy `j = i` or a shift `i++` back to
+      the earlier locations.
     - Walk: from the point before the site, backward over nodes and
       blocks, each block once. A path ends at the first of:
       - `call@L:C`: a node with the fact holding before it and not after
-        that is a call, or at which the prover killed a path for a call or
-        a store (c1's events, cause `CallOrStore`; R3), or the store write
-        above. A call is classed by the node, not by events: the prover
-        also drops facts at a call through kills that record no event
+        that is a call, a store to a location other than a local, or a
+        node at which the prover killed a path for a call or a store (c1's
+        events, cause `CallOrStore`; R3), or the carried store write above.
+        A call or a store is classed by the node, not by events: the
+        prover also drops facts there through kills that record no event
         (the review found `touch()` dropping the bound `strlen` gives a
-        string, with no event at the call);
-      - `step@L:C`: a node, not a write, with the fact holding before it
-        and not after, that is not a call and has no such event;
+        string, with no event at the call; which kill drops it is not
+        identified);
+      - `step@L:C`: any other node with the fact holding before it and
+        not after;
       - `merge@L:C`: a block entry (L:C its first node) where the fact
         holds after the edge from every predecessor and not at the
         entry: a join, a widening, or a merge past the state cap;
@@ -164,7 +171,8 @@ D8. Observed drop (R5), read from the prover's own states, beside D6.
         the loop are computed from the widened state, so they cannot hold
         a fact the widening dropped. At such a block `merge` says the fact
         held on entry to the loop and not at its head; it does not tell
-        the widening from the loop's own writes (Limits).
+        the widening from the loop's own writes, calls or stores
+        (Limits).
       A predecessor whose edge state does not hold the fact is walked
       into; one whose edge state holds it is not: where the fact holds on
       some incoming edges only, outside a widened block, the exact join
@@ -220,17 +228,21 @@ D8. Observed drop (R5), read from the prover's own states, beside D6.
   `j = i ^ 1`, an untracked read, a wrapping sum): one step D8 cannot
   see, since the step is the prover's own transfer on both sides.
 - At a widened loop head D8 cannot tell a widening drop from the loop's
-  own writes: the edges from the loop are computed from the widened
-  state.
+  own writes, calls or stores: the edges from the loop are computed from
+  the widened state. A call that drops a fact held before the loop, as in
+  `kill_in_a_loop_shows_at_the_head`, prints `merge` at the head, so the
+  `call` count is a lower bound for R3.
+- `never` is what is left when no step on a path drops the fact: it rules
+  out a call, a store and a join, and names no cause. A write the prover
+  cannot follow, an untracked read, a wrap, a guard's loss and a
+  one-sided join all print `never`.
 - D8's walk visits each block once, along the first path that reaches
   it; a block reached again by another path, with other writes to carry,
   is not walked again.
-- D8 carries a write back by the prover's `transfer` of that node alone,
-  outside the pass that ran it; the pass also runs, for the node, the flag
-  guard update, the conditional-arm, termination and snprintf steps and
-  the held-increment kills, and a transfer that reads what the pass keeps
-  for the node it is at (a held increment) can differ; `mismatch` checks the
-  site's own point only.
+- D8 carries a write by the checking pass's per-node step, outside the
+  pass's run of the block; a step that reads what the pass keeps for the
+  block it is in (an increment's earlier value) can differ; `mismatch`
+  checks the site's own point only.
 - M counts the statements of reachable blocks only: code after a `return`
   that nothing jumps to holds no node.
 - A site prints no line when the census finds no node for it in the CFG,
@@ -326,11 +338,13 @@ the option on and off (ports 10 of 10, corpus 0 programs differ).
 
 592 port lines have one ending, 2 have two. Of the 164 port lines with
 `lost`, 157 end `never` and 7 `merge`; the 61 lines with `lost kill join
-loop op untracked` all end `never`. So on the ports the census separates
-the cause where D6 could not: at almost every site the fact the access
-needs is never in the prover's main bound set on some path that reaches
-it; a call or a store drops a held fact at 5 port sites and 3 corpus
-sites (R3; guarded facts not seen). D6's `kill` names a
+loop op untracked` all end `never`. `never` names no cause (Limits): it
+says that on some path to the site the fact the access needs is never in
+the prover's main bound set, and that no call, store or join on the
+walked paths drops it. A call or a store drops a held fact at 5 port
+sites and 3 corpus sites; that is a lower bound for R3, since a drop at a
+call inside a loop prints `merge` at the head (guarded facts not seen
+either). D6's `kill` names a
 kill on the slice, not a drop: parson's `array->items[ix]` (2136) is
 counted by `capacity` while the code compares `ix` with `count`, and
 `count <= capacity` is never known; lwrb's second copies (244, 337, 495)
@@ -346,6 +360,14 @@ source string holds before the allocation call and not after it (the
 review reproduced the drop with `touch()` in place of the allocation).
 The 4 `merge` lines in stb_image (2109, 4269) are at a widened
 loop head, `for (k = FAST_BITS + 1; ; ++k)`.
+
+Three of the 61 five-kind `never` lines, read by hand: at parson 742
+(`object->cells[j]`), `j = (j + 1) & (cell_capacity - 1)` masks with a
+non-constant, a write the prover does not follow; at stb_image 2955
+(`z->img_comp[n]`, `z->fast_ac[ha]`) and 2986, `n = z->order[0]` and
+`ha` are read from array elements, which are untracked. In each the
+comparisons D5 counted (the loop tests on `i`, `j`, `x`) do not bound the
+failing index, so the fact holds on no path.
 
 Check time without and with the option (a node at which no state
 changes is not tested, D8): lz4 6.2 s and 7.1 s, stb_image 0.4 s and
@@ -403,7 +425,18 @@ parson took 37.8 s with the option.
     its head (was `none`). Added after the code review, seen failing
     first: `touch()` after `length = strlen(string)` and `length > m`
     gives `call@` at `touch()` (was `step@`, the call records no kill
-    event).
+    event). Added after the advisor's review, each seen failing first
+    unless said: the same with a store `c->pos = 0` in place of `touch()`
+    gives `call@` at the store (was `merge@`); a write `r = next_slot()`
+    in the block before the test `r == w` is carried (gives `never`, was
+    `call@` at the call: the walk did not pass the reads on to the
+    earlier block); a pointer `__counted_by(n)` with `n = m` in a loop
+    that sets `m = 9` gives `merge@` at the head (was `never`: the walk
+    did not carry `n = m`, whose location the site's read set missed).
+    Passed when first run, so not tests of a change: `touch()` in a loop
+    after the test gives `merge@` at the head (`kill_in_a_loop_shows_at_
+    the_head`), and a test on one path only gives `call@` and `never`.
+  - No lit case prints `step`, `gaveup`, `mismatch` or `none`.
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.
 - Result written here: the line counts by kind over the ports and the
