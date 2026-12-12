@@ -15,21 +15,30 @@ sites (static-bounds.md, the ports census table, with parson at 158).
   reaching-definitions pass) and walk each site's slice backward".
 - R3 (bounds-from-ownership.md, Open questions 1): "How many unproven sites
   in the ports and the corpus are path facts that a call or a store killed?"
+- R4 (user, 2026-12-12), answering "Should the census also report slice
+  size (how many of the function's statements each access depends on)?
+  That would measure your point that the dependence view narrows the
+  problem.": "Yes".
 
 ## Specification
 With `-mllvm -safe-c-bounds-census` (from the driver,
 `-mllvm -safe-c-bounds-census=true`: the driver refuses a `-safe-c-*`
 option that does not turn a rule on), the bounds pass prints one line to
-standard error for each unproven site of a covered kind where the code
-compares the two sides (D5):
+standard error for each unproven site of a covered kind:
 
-    safe-c-census: FILE:LINE:COL lost KINDS
+    safe-c-census: FILE:LINE:COL slice N/M
+    safe-c-census: FILE:LINE:COL slice N/M lost KINDS
 
-KINDS is the list of D6's edge kinds, in D6's order. Covered kinds: a
-subscript, a dereference, a member access, a pointer made single, a library
-call's size, a count assignment. Other sites, and sites whose pointer's
-bounds are unknown (the error already says so), print no line. Without the
-option nothing is printed; with it, every verdict and error is the same.
+N/M is D7's slice size. The second form is for a site where the code
+compares the two sides (D5); KINDS is the list of D6's edge kinds, in D6's
+order. A line with no `lost` part is a covered site with no comparison D5
+counts. Covered kinds: a subscript, a dereference, a member access, a
+pointer made single, a library call's size, a count assignment. Sites of
+other kinds print no line; so do sites of the first four kinds whose
+pointer's bounds the prover does not know (the error already says so),
+while a library call's size and a count assignment print a line either
+way. Without the option nothing is printed; with it, every verdict and
+error is the same.
 
 ## Design
 D1. Nodes and locations. A node is a CFG statement or a block's branch
@@ -99,6 +108,15 @@ D6. Edge kinds, each present at a node between a counted comparison and
     - `untracked`: an untracked read;
     - none of these: `other`.
 
+D7. Slice size (R4). A statement is a CFG node's outermost enclosing
+    expression, `DeclStmt` or `ReturnStmt`: `return p[i];` is one
+    statement, and a condition, a for loop's init and its increment are one
+    each. M is the number of the function's statements that hold a CFG
+    node (`break`, `continue`, `goto`, a label and an empty statement hold
+    none), N the number that hold a node of the site's slice (D4: data and
+    control edges from the site, the bound seeds included). The Result
+    gives the quartiles of N/M, the ports and the corpus apart.
+
 ## Choices
 - c1: path definitions are the prover's own kill events (one site decides
   what a kill is, CLAUDE.md, Encoding instincts), not a single Memory
@@ -108,6 +126,11 @@ D6. Edge kinds, each present at a node between a counted comparison and
   (`Verdict`, `Failures`); the kill events are one more such member,
   written only when the option is on.
 - c3: the PDG slice, not a backward search through the prover's states (R2).
+- c6 (decided 2026-12-12; the attorney found no requirement that settles
+  it): `slice N/M` before `lost KINDS`, not after. KINDS has one to five
+  words, so a field after it has no fixed word position; before it, N/M
+  is the fourth word of every line, and a line still ends with its kinds,
+  as the first census lines did.
 
 ## Limits
 - KINDS lists the kinds present after the comparison, not the one edge that
@@ -119,8 +142,15 @@ D6. Edge kinds, each present at a node between a counted comparison and
   (tests `i + 1 < n`, reads `p[i + 2]`) and `flag_shown_zero` (reads under
   `found == 0`) print a `lost` line where no fact was lost. With the first
   limit, a `lost` line is an upper bound in two ways.
-- R1 is not measured: whether to report slice sizes is a question to the
-  user.
+- N follows tracked locations only: an untracked read adds no definition,
+  so N undercounts where the index or bound reads one; every read under
+  the site seeds the slice, a read that does not reach the index or the
+  bound included.
+- M counts the statements of reachable blocks only: code after a `return`
+  that nothing jumps to holds no node.
+- A site prints no line when the census finds no node for it in the CFG,
+  or when its library-call or count-assignment check holds no comparison
+  of the shape `x <= upper(p) - p`.
 - Losses with no kind print as `other` or under a kind that is present: a
   sum that may wrap, a proof that needs two other variables, a local that
   is not a flag (guarded-facts.md, Limits).
@@ -155,8 +185,8 @@ D6. Edge kinds, each present at a node between a counted comparison and
 With the option on, the ports and the 10,400 corpus programs give the same
 errors as without it. A `lost` line is an upper bound (Limits); a line
 lists every kind present, so the kind rows overlap. Each of the 164 port
-lines is at the location of an error (none is in `__unsafe` code); the
-corpus lines were not matched to errors.
+`lost` lines is at the location of an error; the corpus lines were not
+matched to errors.
 
 | | ports | corpus |
 |---|---|---|
@@ -174,12 +204,26 @@ of 17 (6 `kill`, 6 `other`, all library-call sizes), puff 6 of 25, inih
 3 of 36. The most common line is `kill join
 loop op untracked` (58 in the ports): a check whose fact meets every kind
 on its way to the site, so the census does not separate the cause there.
-Most unproven sites (800 of 964 in the ports, nearly all of the corpus,
-which is written to break the checker and seldom checks an index) print
-no line: either no check the code wrote reaches them, and a stronger
-prover alone does not prove them, or they are outside the census (a kind
-the Specification leaves out, or bounds the prover does not know). The
-census does not count the two apart.
+
+Slice size (D7, R4). The census prints 594 lines in the ports
+(570 at an error's location, 24 in `__unsafe` code, which keeps a run-time
+check and shows no error; 10 of those are in lz4) and 5,411 in the
+corpus.
+
+| | ports | corpus |
+|---|---|---|
+| lines | 594 | 5,411 |
+| N/M, quartiles | 0.21, 0.37, 0.56 | 0.03, 0.20, 0.43 |
+| N (statements), quartiles | 6, 14, 25 | 2, 3, 10 |
+| M (statements), quartiles | 21, 43, 102 | 6, 9, 407 |
+
+For the median port site, the slice holds 37% of its function's
+statements; a quarter of the sites have a slice of a fifth of their
+function or less, and some have all of it (N/M up to 1). The slice
+counts tracked locations only (Limits), so a site that reads a global or
+an array element depends on more than N says. The 394 or so port errors
+with no line are outside the census: a kind it does not cover, bounds
+the prover does not know, or a check with no `x <= upper(p) - p`.
 
 ## Checks
 - Lit test, written first and seen failing (the option did not exist),
@@ -213,6 +257,12 @@ census does not count the two apart.
   - `TWICE(b->data[i])` after a check and a kill: `lost kill` at the
     error's location (the line printed the macro expansion's location
     with a `<Spelling=...>` suffix).
+  - slice size (R4), each line's N/M stated before the run for two
+    functions and seen failing first (the line had no `slice` field):
+    `return p[i];` alone gives `slice 1/1`; `if (i < b->len) { touch();
+    return b->data[i]; } return 0;` gives `slice 3/4 lost kill`. The other
+    values, checked by hand for `loop_test_killed_by_a_call` (5/7) and
+    `compare_with_the_largest_size` (2/3), were pinned from the output.
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.
 - Result written here: the line counts by kind over the ports and the

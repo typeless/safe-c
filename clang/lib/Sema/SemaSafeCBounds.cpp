@@ -1499,6 +1499,8 @@ class Analyzer {
     std::vector<llvm::SmallVector<unsigned, 4>> DefsOfLoc;
     std::vector<llvm::SmallVector<unsigned, 4>> Reads;
     std::vector<bool> Untracked;
+    std::vector<unsigned> StatementOf;
+    unsigned Statements = 0;
     llvm::DenseMap<const CFGBlock *, llvm::BitVector> In;
     std::unique_ptr<ControlDependencyCalculator> CD;
   };
@@ -7366,6 +7368,7 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
     };
     std::vector<llvm::SmallVector<std::pair<unsigned, CensusGraph::DefKind>, 2>>
         Made;
+    llvm::DenseMap<const Stmt *, unsigned> StatementIds;
     for (const CFGBlock *B : *AC->getAnalysis<PostOrderCFGView>()) {
       C.Rpo[B] = C.Rpo.size();
       unsigned Pos = 0;
@@ -7387,6 +7390,14 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         for (const std::string &K : Keys)
           C.Reads.back().push_back(Intern(K));
         C.Untracked.push_back(Untracked);
+        const Stmt *Whole = St0;
+        while (const Stmt *Up = AC->getParentMap().getParent(Whole)) {
+          if (!isa<Expr, DeclStmt, ReturnStmt>(Up))
+            break;
+          Whole = Up;
+        }
+        C.StatementOf.push_back(
+            StatementIds.try_emplace(Whole, StatementIds.size()).first->second);
         llvm::SmallVector<std::string, 2> Counts;
         censusCounts(St0, Counts);
         for (const std::string &K : Counts)
@@ -7413,6 +7424,7 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         }
       }
     }
+    C.Statements = StatementIds.size();
     llvm::DenseMap<std::pair<unsigned, unsigned>, bool> KillByCall;
     for (const CensusKill &K : CensusKills) {
       auto It = C.NodeOf.find(K.At);
@@ -7770,20 +7782,24 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         Op = true;
     }
   }
-  if (!Lost)
-    return;
   std::string Kinds;
   for (auto [On, Name] : {std::pair{Kill, " kill"}, std::pair{Join, " join"},
                           std::pair{Loop, " loop"}, std::pair{Op, " op"},
                           std::pair{Untracked, " untracked"}})
     if (On)
       Kinds += Name;
+  llvm::DenseSet<unsigned> SliceStatements;
+  for (unsigned N : Slice)
+    SliceStatements.insert(C.StatementOf[N]);
   llvm::errs() << "safe-c-census: "
                << Ctx.getSourceManager()
                       .getFileLoc(Loc)
                       .printToString(Ctx.getSourceManager())
-               << " lost"
-               << (Kinds.empty() ? std::string(" other") : Kinds) << "\n";
+               << " slice " << SliceStatements.size() << "/" << C.Statements
+               << (!Lost             ? std::string()
+                   : Kinds.empty() ? std::string(" lost other")
+                                   : " lost" + Kinds)
+               << "\n";
 }
 
 } // namespace
