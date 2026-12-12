@@ -28,7 +28,9 @@
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
+#include "clang/Analysis/Analyses/Dominators.h"
 #include "clang/Analysis/Analyses/LiveVariables.h"
+#include "clang/Analysis/Analyses/PostOrderCFGView.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Builtins.h"
@@ -36,6 +38,7 @@
 #include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Sema.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -60,6 +63,11 @@ static llvm::cl::opt<bool> SafeCBoundsDropProofs(
     "safe-c-bounds-drop-proofs", llvm::cl::Hidden, llvm::cl::init(false),
     llvm::cl::desc("Safe C: do not record proven bounds obligations (tests "
                    "the CodeGen backstop)"));
+
+static llvm::cl::opt<bool> SafeCBoundsCensus(
+    "safe-c-bounds-census", llvm::cl::Hidden, llvm::cl::init(false),
+    llvm::cl::desc("Safe C: print where each unproven access loses a fact "
+                   "the code checks (safe-c-notes/dependence-census.md)"));
 
 namespace {
 
@@ -1459,6 +1467,142 @@ class Analyzer {
   llvm::DenseMap<std::pair<const CallExpr *, unsigned>, VarId> CallArgs;
   llvm::DenseMap<std::pair<const Expr *, const FieldDecl *>, VarId> FieldTemps;
 
+  enum class KillCause { CallOrStore, Other };
+  struct CensusKill {
+    const Stmt *At;
+    std::string Key;
+    KillCause Cause;
+  };
+  const Stmt *CensusAt = nullptr;
+  std::vector<CensusKill> CensusKills;
+  struct CensusGraph {
+    enum class DefKind { Write, Kill, OtherKill, Entry };
+    struct Def {
+      int Node;
+      unsigned Loc;
+      DefKind K;
+    };
+    struct Edge {
+      unsigned From;
+      unsigned To;
+      int Def;
+    };
+    std::vector<const Stmt *> Nodes;
+    std::vector<const CFGBlock *> BlockOf;
+    std::vector<unsigned> PosOf;
+    llvm::DenseMap<const Stmt *, unsigned> NodeOf;
+    llvm::DenseMap<const CFGBlock *, llvm::SmallVector<unsigned, 8>> InBlock;
+    llvm::DenseMap<const CFGBlock *, unsigned> Rpo;
+    llvm::StringMap<unsigned> Locs;
+    std::vector<Def> Defs;
+    std::vector<llvm::SmallVector<unsigned, 2>> DefsAt;
+    std::vector<llvm::SmallVector<unsigned, 4>> DefsOfLoc;
+    std::vector<llvm::SmallVector<unsigned, 4>> Reads;
+    std::vector<bool> Untracked;
+    llvm::DenseMap<const CFGBlock *, llvm::BitVector> In;
+    std::unique_ptr<ControlDependencyCalculator> CD;
+  };
+  std::optional<CensusGraph> CG;
+
+  std::optional<std::string> censusLoc(const Expr *L) {
+    std::optional<std::string> K = storageKey(L);
+    if (!K)
+      return std::nullopt;
+    if (const VarDecl *VD = localDecl(L->IgnoreParenImpCasts())) {
+      QualType T = VD->getType();
+      if (T->isIntegralOrEnumerationType() || T->isPointerType())
+        return K;
+      return std::nullopt;
+    }
+    return Paths.count(*K) ? K : std::nullopt;
+  }
+  void censusReads(const Stmt *S, llvm::SmallVectorImpl<std::string> &Keys,
+                   bool &Untracked) {
+    if (!S)
+      return;
+    const Expr *Read = nullptr;
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(S);
+        ICE && ICE->getCastKind() == CK_LValueToRValue)
+      Read = ICE->getSubExpr();
+    else if (const auto *CAO = dyn_cast<CompoundAssignOperator>(S))
+      Read = CAO->getLHS();
+    else if (const auto *UO = dyn_cast<UnaryOperator>(S);
+             UO && UO->isIncrementDecrementOp())
+      Read = UO->getSubExpr();
+    if (Read) {
+      if (auto K = censusLoc(Read))
+        Keys.push_back(*K);
+      else if (Read->getType()->isIntegralOrEnumerationType())
+        Untracked = true;
+    }
+    if (isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
+      return;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+      censusReads(OVE->getSourceExpr(), Keys, Untracked);
+    for (const Stmt *C : S->children())
+      censusReads(C, Keys, Untracked);
+  }
+  void censusCounts(const Stmt *S, llvm::SmallVectorImpl<std::string> &Keys) {
+    if (!S)
+      return;
+    if (const auto *E = dyn_cast<Expr>(S))
+      if (const auto *CAT = E->getType()->getAs<CountAttributedType>()) {
+        const Expr *Bare = E->IgnoreParenImpCasts();
+        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Bare))
+          Bare = OVE->getSourceExpr()->IgnoreParenImpCasts();
+        const auto *ME = dyn_cast<MemberExpr>(Bare);
+        const VarDecl *Root = nullptr;
+        std::optional<std::string> Key =
+            ME ? pathKey(ME, Root) : std::nullopt;
+        for (const TypeCoupledDeclRefInfo &I : CAT->dependent_decls()) {
+          if (const auto *VD = dyn_cast<VarDecl>(I.getDecl());
+              VD && isLocal(VD))
+            Keys.push_back(llvm::utohexstr(uintptr_t(VD)));
+          const auto *FD = dyn_cast<FieldDecl>(I.getDecl());
+          if (FD && Key) {
+            const auto *Self = cast<FieldDecl>(ME->getMemberDecl());
+            std::string CK = Key->substr(0, Key->size() -
+                                                fieldKey(Self).size()) +
+                             fieldKey(FD);
+            if (Paths.count(CK))
+              Keys.push_back(CK);
+          }
+        }
+      }
+    if (isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
+      return;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+      censusCounts(OVE->getSourceExpr(), Keys);
+    for (const Stmt *C : S->children())
+      censusCounts(C, Keys);
+  }
+  bool censusOp(const Stmt *S) {
+    if (!S)
+      return false;
+    if (const auto *BO = dyn_cast<BinaryOperator>(S)) {
+      BinaryOperatorKind Op = BO->getOpcode();
+      if (BO->isCompoundAssignmentOp())
+        Op = BinaryOperator::getOpForCompoundAssignment(Op);
+      auto Const = [&](const Expr *E) {
+        return E->isIntegerConstantExpr(Ctx);
+      };
+      if (Op == BO_Mul || Op == BO_Div || Op == BO_Shl || Op == BO_Shr ||
+          Op == BO_Or || Op == BO_Xor)
+        return true;
+      if (Op == BO_Rem && !Const(BO->getRHS()))
+        return true;
+      if (Op == BO_And && !Const(BO->getRHS()) && !Const(BO->getLHS()))
+        return true;
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(S);
+        UO && UO->getOpcode() == UO_Not)
+      return true;
+    for (const Stmt *C : S->children())
+      if (censusOp(C))
+        return true;
+    return false;
+  }
+
 public:
   Analyzer(Sema &S, const Decl *D, CFG *G, AnalysisDeclContext *AC)
       : S(S), Ctx(S.getASTContext()), D(D), G(G), AC(AC) {
@@ -2291,11 +2435,14 @@ private:
             escape(objsOf(Arg));
     }
     if (W == LibcWrites::Unknown || InUnsafeCode)
-      return killPaths([&](const VarInfo &I) {
-        return InUnsafeCode || !I.Root || I.Root->getType()->isPointerType() ||
-               I.Deref;
-      });
-    killPaths([](const VarInfo &I) { return I.Deref; });
+      return killPaths(
+          [&](const VarInfo &I) {
+            return InUnsafeCode || !I.Root ||
+                   I.Root->getType()->isPointerType() || I.Deref;
+          },
+          KillCause::CallOrStore);
+    killPaths([](const VarInfo &I) { return I.Deref; },
+              KillCause::CallOrStore);
     if (W == LibcWrites::Nothing)
       return;
     for (const Expr *Arg : CE->arguments()) {
@@ -2334,6 +2481,9 @@ private:
       const auto *FD = dyn_cast<FieldDecl>(I.getDecl());
       if (const auto *VD = dyn_cast<VarDecl>(I.getDecl())) {
         if (auto X = intVar(VD)) {
+          if (CensusAt)
+            CensusKills.push_back({CensusAt, llvm::utohexstr(uintptr_t(VD)),
+                                   KillCause::CallOrStore});
           St->kill(*X);
           addRange(*X, VD->getType());
         }
@@ -2346,8 +2496,11 @@ private:
       const auto *Self = cast<FieldDecl>(ME->getMemberDecl());
       std::string CK =
           Key->substr(0, Key->size() - fieldKey(Self).size()) + fieldKey(FD);
-      if (auto It = Paths.find(CK); It != Paths.end())
+      if (auto It = Paths.find(CK); It != Paths.end()) {
+        if (CensusAt)
+          CensusKills.push_back({CensusAt, CK, KillCause::CallOrStore});
         St->kill(It->second);
+      }
     }
   }
 
@@ -4780,10 +4933,15 @@ private:
   //===--- Transfer
   //--------------------------------------------------------===//
 
-  void killPaths(llvm::function_ref<bool(const VarInfo &)> Pred) {
+  void killPaths(llvm::function_ref<bool(const VarInfo &)> Pred,
+                 KillCause Cause) {
     for (auto &[K, V] : Paths)
-      if (Pred(Vars[V]))
+      if (Pred(Vars[V])) {
+        if (CensusAt)
+          CensusKills.push_back(
+              {CensusAt, K.str(), InUnsafeCode ? KillCause::Other : Cause});
         killVar(V);
+      }
   }
   /// Kills X. A derived variable that reads X dies with it; when another
   /// variable E holds X's value ('at = t->len' before 't->len = need'), the
@@ -4813,7 +4971,8 @@ private:
     St->kill(X);
   }
   void killRooted(const VarDecl *VD) {
-    killPaths([&](const VarInfo &I) { return I.Root == VD; });
+    killPaths([&](const VarInfo &I) { return I.Root == VD; },
+              KillCause::Other);
   }
   /// The sizes of the scalars a store of T writes, or false if it may write
   /// any byte (a char, or something the prover does not look into). A
@@ -5297,7 +5456,7 @@ private:
       if (isInvPath(I))
         return mayHold(T, I.Field->getParent());
       return !Some || I.Deref || !Sizes.empty();
-    });
+    }, KillCause::CallOrStore);
   }
 
   /// A store to the field path Key: the other paths it may alias lose their
@@ -5332,7 +5491,7 @@ private:
       killPaths([&](const VarInfo &I) {
         return Other(I) && !(Fresh && outsideFresh(I)) &&
                (I.Deref || !Sizes.empty());
-      });
+      }, KillCause::CallOrStore);
       St->shift(P, T.C);
       return;
     }
@@ -5345,7 +5504,7 @@ private:
       killPaths([&](const VarInfo &I) {
         return Other(I) && !(Fresh && !InUnsafeCode && outsideFresh(I)) &&
                (!Some || I.Deref || !Sz.empty());
-      });
+      }, KillCause::CallOrStore);
     }
     killVar(P);
     assertEq(P, T);
@@ -5579,7 +5738,8 @@ private:
     if (const auto *ILE = dyn_cast<InitListExpr>(St0))
       return escapeInit(ILE);
     if (isa<GCCAsmStmt, MSAsmStmt>(St0))
-      return killPaths([](const VarInfo &) { return true; });
+      return killPaths([](const VarInfo &) { return true; },
+                       KillCause::Other);
     if (!E)
       return;
     if (const auto *CE = dyn_cast<CallExpr>(E))
@@ -5994,6 +6154,8 @@ private:
         continue;
       const Stmt *Elt = CS->getStmt();
       InUnsafeCode = S.isInSafeCUnsafeRegion(Elt->getBeginLoc());
+      llvm::SaveAndRestore<const Stmt *> CensusAtElt(
+          CensusAt, Check && SafeCBoundsCensus ? Elt : nullptr);
       if (Check) {
         checkAt(Elt);
         if (const auto *CE = dyn_cast<CallExpr>(Elt); CE && St->Live)
@@ -6267,6 +6429,7 @@ private:
 
   void report(const Obligation &O, const Failure &F);
   void record();
+  void census(const Obligation &O, const Failure &F);
   void checkPostParams();
 };
 
@@ -7128,7 +7291,496 @@ void Analyzer::record() {
     if (SM.isInSystemHeader(O.E->getExprLoc()))
       continue;
     report(O, Failures.lookup(O.E));
+    if (SafeCBoundsCensus && G)
+      census(O, Failures.lookup(O.E));
   }
+}
+
+void Analyzer::census(const Obligation &O, const Failure &F) {
+  const Expr *IndexE = nullptr, *PtrE = nullptr;
+  SourceLocation Loc = O.E->getExprLoc();
+  switch (O.Kind) {
+  case OblKind::Subscript: {
+    const auto *ASE = cast<ArraySubscriptExpr>(O.E);
+    IndexE = ASE->getIdx();
+    PtrE = ASE->getBase();
+    break;
+  }
+  case OblKind::Deref:
+    PtrE = IndexE = cast<UnaryOperator>(O.E)->getSubExpr();
+    break;
+  case OblKind::Member:
+    PtrE = IndexE = cast<MemberExpr>(O.E)->getBase();
+    break;
+  case OblKind::ToSingle:
+    PtrE = IndexE = cast<CastExpr>(O.E)->getSubExpr();
+    Loc = PtrE->getExprLoc();
+    break;
+  case OblKind::BoundsCheck: {
+    auto SizeCheck = [](const Expr *E, auto &Self) -> const BinaryOperator * {
+      const auto *BO = dyn_cast<BinaryOperator>(E->IgnoreParenImpCasts());
+      if (!BO)
+        return nullptr;
+      if (BO->isLogicalOp()) {
+        if (const BinaryOperator *L = Self(BO->getLHS(), Self))
+          return L;
+        return Self(BO->getRHS(), Self);
+      }
+      const auto *Room =
+          dyn_cast<BinaryOperator>(BO->getRHS()->IgnoreParenImpCasts());
+      if (!BO->isComparisonOp() || !Room || Room->getOpcode() != BO_Sub)
+        return nullptr;
+      const auto *Upper =
+          dyn_cast<GetBoundExpr>(Room->getLHS()->IgnoreParenCasts());
+      return Upper && Upper->getBoundKind() == GetBoundExpr::BK_Upper
+                 ? BO
+                 : nullptr;
+    };
+    const BinaryOperator *Cmp =
+        SizeCheck(cast<BoundsCheckExpr>(O.E)->getCond(), SizeCheck);
+    if (!Cmp)
+      return;
+    IndexE = Cmp->getLHS();
+    PtrE = Cmp->getRHS();
+    if (const auto *GE = dyn_cast<Expr>(triggerOf(O.E)))
+      Loc = GE->getExprLoc();
+    break;
+  }
+  default:
+    return;
+  }
+  if (O.Kind != OblKind::BoundsCheck && !F.BoundsKnown)
+    return;
+  const Stmt *Trigger = O.At                             ? O.At
+                        : O.Kind == OblKind::BoundsCheck ? triggerOf(O.E)
+                                                         : O.E;
+
+  if (!CG) {
+    CG.emplace();
+    CensusGraph &C = *CG;
+    auto Intern = [&](const std::string &K) {
+      auto [It, New] = C.Locs.try_emplace(K, C.Locs.size());
+      if (New)
+        C.DefsOfLoc.emplace_back();
+      return It->second;
+    };
+    std::vector<llvm::SmallVector<std::pair<unsigned, CensusGraph::DefKind>, 2>>
+        Made;
+    for (const CFGBlock *B : *AC->getAnalysis<PostOrderCFGView>()) {
+      C.Rpo[B] = C.Rpo.size();
+      unsigned Pos = 0;
+      for (const CFGElement &El : *B) {
+        auto CS = El.getAs<CFGStmt>();
+        if (!CS)
+          continue;
+        const Stmt *St0 = CS->getStmt();
+        unsigned N = C.Nodes.size();
+        C.Nodes.push_back(St0);
+        C.BlockOf.push_back(B);
+        C.PosOf.push_back(Pos++);
+        C.NodeOf.try_emplace(St0, N);
+        C.InBlock[B].push_back(N);
+        llvm::SmallVector<std::string, 4> Keys;
+        bool Untracked = false;
+        censusReads(St0, Keys, Untracked);
+        C.Reads.emplace_back();
+        for (const std::string &K : Keys)
+          C.Reads.back().push_back(Intern(K));
+        C.Untracked.push_back(Untracked);
+        llvm::SmallVector<std::string, 2> Counts;
+        censusCounts(St0, Counts);
+        for (const std::string &K : Counts)
+          Intern(K);
+        Made.emplace_back();
+        auto Write = [&](const Expr *L) {
+          if (auto K = censusLoc(L))
+            Made.back().push_back({Intern(*K), CensusGraph::DefKind::Write});
+        };
+        if (const auto *DS = dyn_cast<DeclStmt>(St0)) {
+          for (const Decl *Dc : DS->decls())
+            if (const auto *VD = dyn_cast<VarDecl>(Dc);
+                VD && VD->getInit() && isLocal(VD) &&
+                (VD->getType()->isIntegralOrEnumerationType() ||
+                 VD->getType()->isPointerType()))
+              Made.back().push_back({Intern(llvm::utohexstr(uintptr_t(VD))),
+                                     CensusGraph::DefKind::Write});
+        } else if (const auto *BO = dyn_cast<BinaryOperator>(St0);
+                   BO && BO->isAssignmentOp()) {
+          Write(BO->getLHS());
+        } else if (const auto *UO = dyn_cast<UnaryOperator>(St0);
+                   UO && UO->isIncrementDecrementOp()) {
+          Write(UO->getSubExpr());
+        }
+      }
+    }
+    llvm::DenseMap<std::pair<unsigned, unsigned>, bool> KillByCall;
+    for (const CensusKill &K : CensusKills) {
+      auto It = C.NodeOf.find(K.At);
+      if (It == C.NodeOf.end())
+        continue;
+      bool &ByCall = KillByCall[{It->second, Intern(K.Key)}];
+      ByCall = ByCall || K.Cause == KillCause::CallOrStore;
+    }
+    for (auto &[NL, ByCall] : KillByCall)
+      Made[NL.first].push_back(
+          {NL.second, ByCall ? CensusGraph::DefKind::Kill
+                             : CensusGraph::DefKind::OtherKill});
+    for (unsigned L = 0; L < C.Locs.size(); ++L) {
+      C.DefsOfLoc[L].push_back(C.Defs.size());
+      C.Defs.push_back({-1, L, CensusGraph::DefKind::Entry});
+    }
+    C.DefsAt.resize(C.Nodes.size());
+    for (unsigned N = 0; N < C.Nodes.size(); ++N)
+      for (auto [L, K] : Made[N]) {
+        C.DefsAt[N].push_back(C.Defs.size());
+        C.DefsOfLoc[L].push_back(C.Defs.size());
+        C.Defs.push_back({int(N), L, K});
+      }
+    unsigned ND = C.Defs.size();
+    auto Through = [&](const CFGBlock *B, llvm::BitVector V) {
+      for (unsigned N : C.InBlock.lookup(B)) {
+        for (unsigned D : C.DefsAt[N])
+          for (unsigned Other : C.DefsOfLoc[C.Defs[D].Loc])
+            V.reset(Other);
+        for (unsigned D : C.DefsAt[N])
+          V.set(D);
+      }
+      return V;
+    };
+    const CFGBlock *Entry = &G->getEntry();
+    llvm::BitVector AtEntry(ND);
+    for (unsigned L = 0; L < C.Locs.size(); ++L)
+      AtEntry.set(C.DefsOfLoc[L].front());
+    for (auto &[B, R] : C.Rpo)
+      C.In[B] = llvm::BitVector(ND);
+    C.In[Entry] = AtEntry;
+    std::vector<const CFGBlock *> Order(C.Rpo.size());
+    for (auto &[B, R] : C.Rpo)
+      Order[R] = B;
+    for (bool Changed = true; Changed;) {
+      Changed = false;
+      for (const CFGBlock *B : Order) {
+        llvm::BitVector In = B == Entry ? AtEntry : llvm::BitVector(ND);
+        for (const CFGBlock *P : B->preds())
+          if (P && C.In.count(P))
+            In |= Through(P, C.In[P]);
+        if (In != C.In[B]) {
+          C.In[B] = In;
+          Changed = true;
+        }
+      }
+    }
+    C.CD = std::make_unique<ControlDependencyCalculator>(G);
+  }
+  CensusGraph &C = *CG;
+  auto SiteIt = C.NodeOf.find(Trigger);
+  if (SiteIt == C.NodeOf.end())
+    return;
+  unsigned Site = SiteIt->second;
+
+  auto Reaching = [&](unsigned N, unsigned L) {
+    llvm::SmallVector<unsigned, 4> Out;
+    const CFGBlock *B = C.BlockOf[N];
+    auto InIt = C.In.find(B);
+    if (InIt == C.In.end())
+      return Out;
+    for (unsigned D : C.DefsOfLoc[L])
+      if (InIt->second.test(D))
+        Out.push_back(D);
+    for (unsigned M : C.InBlock.lookup(B)) {
+      if (C.PosOf[M] >= C.PosOf[N])
+        break;
+      llvm::SmallVector<unsigned, 2> Here;
+      for (unsigned D : C.DefsAt[M])
+        if (C.Defs[D].Loc == L)
+          Here.push_back(D);
+      if (!Here.empty())
+        Out.assign(Here.begin(), Here.end());
+    }
+    return Out;
+  };
+  auto LocsOf = [&](const Stmt *S) {
+    llvm::SmallVector<std::string, 4> Keys;
+    bool Untracked = false;
+    censusReads(S, Keys, Untracked);
+    llvm::SmallVector<unsigned, 4> Out;
+    for (const std::string &K : Keys)
+      if (auto It = C.Locs.find(K); It != C.Locs.end())
+        Out.push_back(It->second);
+    return Out;
+  };
+  auto CountLocsOf = [&](const Stmt *S) {
+    llvm::SmallVector<std::string, 2> Keys;
+    censusCounts(S, Keys);
+    llvm::SmallVector<unsigned, 4> Out;
+    for (const std::string &K : Keys)
+      if (auto It = C.Locs.find(K); It != C.Locs.end())
+        Out.push_back(It->second);
+    return Out;
+  };
+
+  llvm::SmallVector<unsigned, 4> SiteBound = CountLocsOf(PtrE);
+  auto Side = [&](llvm::ArrayRef<std::pair<unsigned, unsigned>> Seeds,
+                  llvm::SmallVectorImpl<std::pair<unsigned, unsigned>>
+                      *Counts) {
+    llvm::DenseSet<unsigned> Locs;
+    llvm::DenseSet<std::pair<unsigned, unsigned>> Seen;
+    llvm::SmallVector<std::pair<unsigned, unsigned>, 16> Work(Seeds.begin(),
+                                                             Seeds.end());
+    while (!Work.empty()) {
+      auto [N, L] = Work.pop_back_val();
+      if (!Seen.insert({N, L}).second)
+        continue;
+      Locs.insert(L);
+      for (unsigned D : Reaching(N, L)) {
+        int M = C.Defs[D].Node;
+        if (M < 0)
+          continue;
+        for (unsigned L2 : C.Reads[M])
+          Work.push_back({unsigned(M), L2});
+        if (Counts)
+          for (unsigned L2 : CountLocsOf(C.Nodes[M]))
+            Counts->push_back({unsigned(M), L2});
+      }
+    }
+    return Locs;
+  };
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 8> IdxSeeds, BndSeeds;
+  for (unsigned L : LocsOf(IndexE))
+    IdxSeeds.push_back({Site, L});
+  for (unsigned L : SiteBound)
+    BndSeeds.push_back({Site, L});
+  llvm::DenseSet<unsigned> Idx = Side(IdxSeeds, nullptr);
+  llvm::SmallVector<std::pair<unsigned, unsigned>, 8> PtrSeeds;
+  for (unsigned L : LocsOf(PtrE))
+    PtrSeeds.push_back({Site, L});
+  Side(PtrSeeds, &BndSeeds);
+  llvm::DenseSet<unsigned> Bnd = Side(BndSeeds, nullptr);
+
+  std::vector<CensusGraph::Edge> Edges;
+  llvm::DenseSet<unsigned> Slice;
+  llvm::SmallVector<unsigned, 32> Work{Site};
+  while (!Work.empty()) {
+    unsigned N = Work.pop_back_val();
+    if (!Slice.insert(N).second)
+      continue;
+    llvm::SmallVector<unsigned, 4> Reads(C.Reads[N].begin(),
+                                         C.Reads[N].end());
+    if (N == Site)
+      Reads.append(SiteBound.begin(), SiteBound.end());
+    for (unsigned L : Reads)
+      for (unsigned D : Reaching(N, L))
+        if (int M = C.Defs[D].Node; M >= 0) {
+          Edges.push_back({N, unsigned(M), int(D)});
+          Work.push_back(M);
+        }
+    for (CFGBlock *P : C.CD->getControlDependencies(
+             const_cast<CFGBlock *>(C.BlockOf[N]))) {
+      auto It = C.InBlock.find(P);
+      if (It == C.InBlock.end() || It->second.empty())
+        continue;
+      Edges.push_back({N, It->second.back(), -1});
+      Work.push_back(It->second.back());
+    }
+  }
+
+  auto Between = [&](unsigned From, unsigned To) {
+    auto Walk = [&](unsigned Start, bool Forward) {
+      llvm::DenseSet<unsigned> Out;
+      llvm::DenseSet<const CFGBlock *> Done;
+      llvm::SmallVector<std::pair<const CFGBlock *, bool>, 16> Blocks;
+      auto Scan = [&](const CFGBlock *B, bool Whole) {
+        llvm::SmallVector<unsigned, 8> Seq = C.InBlock.lookup(B);
+        if (!Forward)
+          std::reverse(Seq.begin(), Seq.end());
+        bool On = Whole;
+        for (unsigned N : Seq) {
+          if (!On) {
+            On = N == Start;
+            continue;
+          }
+          if (N == From)
+            return false;
+          Out.insert(N);
+        }
+        return true;
+      };
+      auto Next = [&](const CFGBlock *B) {
+        if (Forward) {
+          for (const CFGBlock *S : B->succs())
+            if (S)
+              Blocks.push_back({S, true});
+        } else {
+          for (const CFGBlock *P : B->preds())
+            if (P)
+              Blocks.push_back({P, true});
+        }
+      };
+      if (Scan(C.BlockOf[Start], false))
+        Next(C.BlockOf[Start]);
+      while (!Blocks.empty()) {
+        auto [B, Whole] = Blocks.pop_back_val();
+        if (!Done.insert(B).second)
+          continue;
+        if (Scan(B, true))
+          Next(B);
+      }
+      return Out;
+    };
+    llvm::DenseSet<unsigned> Fwd = Walk(From, true), Bwd = Walk(To, false),
+                             Out;
+    for (unsigned N : Fwd)
+      if (Bwd.count(N))
+        Out.insert(N);
+    return Out;
+  };
+  auto LoopCarried = [&](unsigned Def, unsigned Use) {
+    unsigned RD = C.Rpo.lookup(C.BlockOf[Def]),
+             RU = C.Rpo.lookup(C.BlockOf[Use]);
+    return RD > RU || (RD == RU && C.PosOf[Def] >= C.PosOf[Use]);
+  };
+
+  std::optional<int64_t> IdxConst, CountConst;
+  if (O.Kind == OblKind::Subscript) {
+    if (auto V = IndexE->getIntegerConstantExpr(Ctx))
+      IdxConst = V->tryExtValue();
+    int64_t Es = sizeOf(O.E->getType());
+    if (int64_t N; F.P.CountElem == Es &&
+                   !llvm::StringRef(F.P.CountText).getAsInteger(10, N))
+      CountConst = N;
+  }
+  auto Counted = [&](const BinaryOperator *Cmp) {
+    auto Side = [&](const Expr *E, const llvm::DenseSet<unsigned> &S) {
+      for (unsigned L : LocsOf(E))
+        if (S.count(L))
+          return true;
+      return false;
+    };
+    auto Const = [&](const Expr *E) -> std::optional<int64_t> {
+      if (auto V = E->getIntegerConstantExpr(Ctx))
+        return V->tryExtValue();
+      return std::nullopt;
+    };
+    BinaryOperatorKind Op = Cmp->getOpcode();
+    const Expr *A = Cmp->getLHS(), *B = Cmp->getRHS();
+    for (int Swap = 0; Swap < 2; ++Swap) {
+      if (Swap) {
+        std::swap(A, B);
+        Op = BinaryOperator::reverseComparisonOp(Op);
+      }
+      bool AIdx = Side(A, Idx);
+      if (F.UpperFails || O.Kind == OblKind::BoundsCheck) {
+        if (AIdx && Side(B, Bnd))
+          return true;
+        if (auto K = IdxConst; K && Side(B, Bnd))
+          if (auto Cv = Const(A))
+            if ((Op == BO_LT && *Cv >= *K) || (Op == BO_LE && *Cv > *K) ||
+                (Op == BO_EQ && *Cv > *K))
+              return true;
+        if (auto N = CountConst; N && AIdx)
+          if (auto Cv = Const(B))
+            if ((Op == BO_LT && *Cv <= *N) || (Op == BO_LE && *Cv < *N) ||
+                (Op == BO_EQ && *Cv < *N && *Cv >= 0))
+              return true;
+      }
+      if (F.LowerFails && AIdx)
+        if (auto Cv = Const(B))
+          if ((Op == BO_GE && *Cv >= 0) || (Op == BO_GT && *Cv >= -1) ||
+              (Op == BO_EQ && *Cv >= 0))
+            return true;
+    }
+    return false;
+  };
+  auto Comparisons = [&](const Stmt *S, auto &Self,
+                         llvm::SmallVectorImpl<const BinaryOperator *> &Out)
+      -> void {
+    if (!S || isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
+      return;
+    if (const auto *AE = dyn_cast<AssumptionExpr>(S))
+      return Self(AE->getWrappedExpr(), Self, Out);
+    if (const auto *BCE = dyn_cast<BoundsCheckExpr>(S))
+      return Self(BCE->getGuardedExpr(), Self, Out);
+    if (const auto *PBCE = dyn_cast<PredefinedBoundsCheckExpr>(S))
+      return Self(PBCE->getGuardedExpr(), Self, Out);
+    if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(S))
+      return Self(PPE->getPointer(), Self, Out);
+    if (const auto *BO = dyn_cast<BinaryOperator>(S);
+        BO && BO->isComparisonOp())
+      Out.push_back(BO);
+    for (const Stmt *Ch : S->children())
+      Self(Ch, Self, Out);
+  };
+
+  bool Lost = false, Kill = false, Join = false, Loop = false, Op = false,
+       Untracked = false;
+  for (unsigned Cmp : Slice) {
+    if (Cmp == Site)
+      continue;
+    llvm::SmallVector<const BinaryOperator *, 2> Cs;
+    Comparisons(C.Nodes[Cmp], Comparisons, Cs);
+    if (llvm::none_of(Cs, Counted))
+      continue;
+    llvm::DenseSet<unsigned> Mid = Between(Cmp, Site);
+    llvm::SmallVector<unsigned, 4> CmpLocs = LocsOf(C.Nodes[Cmp]);
+    bool Rewritten = false;
+    for (unsigned L : CmpLocs)
+      if (Idx.count(L))
+        for (unsigned D : C.DefsOfLoc[L])
+          if (C.Defs[D].Node >= 0 && Mid.count(C.Defs[D].Node) &&
+              C.Defs[D].K != CensusGraph::DefKind::Kill)
+            Rewritten = true;
+    if (Rewritten)
+      continue;
+    Lost = true;
+    llvm::DenseSet<unsigned> Reach{Cmp};
+    for (bool Changed = true; Changed;) {
+      Changed = false;
+      for (const CensusGraph::Edge &E : Edges)
+        if (Reach.count(E.To) && Reach.insert(E.From).second)
+          Changed = true;
+    }
+    for (const CensusGraph::Edge &E : Edges) {
+      if (E.Def < 0 || !Reach.count(E.From) || !Reach.count(E.To))
+        continue;
+      const CensusGraph::Def &D = C.Defs[E.Def];
+      if (Reaching(E.From, D.Loc).size() >= 2)
+        Join = true;
+      if (LoopCarried(E.To, E.From))
+        Loop = true;
+      if (D.K == CensusGraph::DefKind::Write && censusOp(C.Nodes[E.To]))
+        Op = true;
+      if (D.K == CensusGraph::DefKind::Kill)
+        Kill = true;
+    }
+    if (C.Untracked[Site])
+      Untracked = true;
+    for (const CensusGraph::Edge &E : Edges)
+      if (E.Def >= 0 && Reach.count(E.From) && Reach.count(E.To) &&
+          C.Untracked[E.To])
+        Untracked = true;
+    for (const CensusGraph::Edge &E : Edges) {
+      if (E.Def < 0)
+        continue;
+      const CensusGraph::Def &D = C.Defs[E.Def];
+      if (!llvm::is_contained(CmpLocs, D.Loc) || !Mid.count(D.Node))
+        continue;
+      if (D.K == CensusGraph::DefKind::Kill)
+        Kill = true;
+      if (D.K == CensusGraph::DefKind::Write && censusOp(C.Nodes[D.Node]))
+        Op = true;
+    }
+  }
+  if (!Lost)
+    return;
+  std::string Kinds;
+  for (auto [On, Name] : {std::pair{Kill, " kill"}, std::pair{Join, " join"},
+                          std::pair{Loop, " loop"}, std::pair{Op, " op"},
+                          std::pair{Untracked, " untracked"}})
+    if (On)
+      Kinds += Name;
+  llvm::errs() << "safe-c-census: "
+               << Loc.printToString(Ctx.getSourceManager()) << " lost"
+               << (Kinds.empty() ? std::string(" other") : Kinds) << "\n";
 }
 
 } // namespace

@@ -1,0 +1,214 @@
+# Dependence census: where each unproven access loses its fact (design, 2026-12-12)
+
+## Problem
+The prover reports an unproven access with the state at the access only. It
+does not say whether the code compares the index with the bound and the
+prover loses the fact on the way to the access. The ports have 964 unproven
+sites (static-bounds.md, the ports census table, with parson at 158).
+
+## Requirements
+- R1 (user, 2026-12-12): "I'd argue that a dependence-based design would
+  narrow our problem sapce and unlock (or at least, reveal) the limits of
+  our prover".
+- R2 (user, 2026-12-12): "Let's give Option A a shot", the option being,
+  of "two ways to find where a fact was lost": "build the PDG (a new
+  reaching-definitions pass) and walk each site's slice backward".
+- R3 (bounds-from-ownership.md, Open questions 1): "How many unproven sites
+  in the ports and the corpus are path facts that a call or a store killed?"
+
+## Specification
+With `-mllvm -safe-c-bounds-census` (from the driver,
+`-mllvm -safe-c-bounds-census=true`: the driver refuses a `-safe-c-*`
+option that does not turn a rule on), the bounds pass prints one line to
+standard error for each unproven site of a covered kind where the code
+compares the two sides (D5):
+
+    safe-c-census: FILE:LINE:COL lost KINDS
+
+KINDS is the list of D6's edge kinds, in D6's order. Covered kinds: a
+subscript, a dereference, a member access, a pointer made single, a library
+call's size, a count assignment. Other sites, and sites whose pointer's
+bounds are unknown (the error already says so), print no line. Without the
+option nothing is printed; with it, every verdict and error is the same.
+
+## Design
+D1. Nodes and locations. A node is a CFG statement or a block's branch
+    condition. A location is a value the prover tracks: a local whose
+    address is never taken (`isLocal`; an integer, or a pointer whose
+    definitions carry the index side of a dereference), or a field path or `*p`
+    (`VarInfo::Path`, `VarInfo::Deref`), by the prover's own key
+    (`pathKey`, `storageKey`). Any other read (a global, an array element,
+    a local whose address is taken, a union field) is untracked: it has no
+    definitions. An operand that is not evaluated (`sizeof`, `offsetof`)
+    reads nothing.
+
+D2. Reaching definitions (data dependence). A definition of a local is its
+    initializer, an assignment or an increment. A definition of a path is a
+    store to the path, or a statement at which the prover kills the path in
+    its checking pass, recorded as the prover applies its rules (c1), with
+    the cause: a call or a store, or other (a write of the path's root, an
+    asm statement, `__unsafe` code). Function entry defines
+    every parameter and path. A use's data edges go to the definitions of
+    its location that reach it.
+
+D3. Control dependence. `ControlDependencyCalculator` (Dominators.h) gives
+    each block the branch blocks it depends on; a node's control edges go
+    to their branch conditions.
+
+D4. Slice and sides. From the site, the backward closure over D2 and D3
+    edges. The index side is the closure from the value the error says is
+    not proven: the index of a subscript; the pointer of a dereference,
+    member access or single pointer; the size argument of a library call;
+    the new count of a count assignment. The bound side is the closure from
+    the variables the pointer's count names; for the lower bound it is the
+    constant 0.
+
+D5. Comparison. A node of the slice, a branch condition or a definition's
+    value, holds a comparison the program writes: the conditions of
+    `-fbounds-safety`'s own checks and assumptions (`BoundsCheckExpr`,
+    `AssumptionExpr`, a pointer promotion's bounds) are not comparisons.
+    It compares the two sides of the failing bound
+    (`Failure::LowerFails`, `UpperFails`) when one operand reads the index
+    side and the other the bound side. A constant is on the index side when
+    the index is a constant, and on the bound side when the count is a
+    constant or for the lower bound; a comparison with a constant counts
+    only when it implies the failing bound for that constant (for `p[8]`,
+    `n > 8` or `n >= 9`, not `n > 3`). The comparison counts only when no
+    definition of an index-side location it reads, other than a prover
+    kill by a call or a store, is on a CFG path from it to the site that does not pass it again:
+    otherwise it compares another value (a check from the previous
+    iteration is not a lost fact). A loop counter's increment reaches the
+    site only through the loop's test, so it does not stop that test from
+    counting.
+
+D6. Edge kinds, each present at a node between a counted comparison and
+    the site: a node on a dependence path from the site to the comparison,
+    or a definition of a location the comparison reads that is on a CFG
+    path from the comparison to the site that does not pass it again, and
+    reaches a read in the slice
+    (`if (i < b->len) { touch(); ... b->data[i] }`: the kill at `touch()`).
+    A node only in another part of the slice, such as a loop counter that
+    controls the site, does not count.
+    - `kill`: a path definition the prover made at a call or a store (R3);
+    - `join`: a use that two or more definitions reach;
+    - `loop`: a definition inside a loop that reaches its use around that
+      loop's back edge (a flag set before the loop is not one);
+    - `op`: a definition with an operator other than `+`, `-`, a cast, a
+      comparison, or `%` and `&` with a constant (static-bounds.md, Prover,
+      Sources);
+    - `untracked`: an untracked read;
+    - none of these: `other`.
+
+## Choices
+- c1: path definitions are the prover's own kill events (one site decides
+  what a kill is, CLAUDE.md, Encoding instincts), not a single Memory
+  location (counts stores and calls that kill nothing, static-bounds.md,
+  "What a call or store kills") and not a restated kill rule. Conformance:
+  the checking pass already writes its per-site results to Analyzer members
+  (`Verdict`, `Failures`); the kill events are one more such member,
+  written only when the option is on.
+- c3: the PDG slice, not a backward search through the prover's states (R2).
+
+## Limits
+- KINDS lists the kinds present after the comparison, not the one edge that
+  lost the fact: the `kill` count is an upper bound for R3, over the covered
+  kinds only. A call's `__counted_by` argument and the kinds the
+  Specification leaves out are not counted.
+- A comparison of two variables counts whatever it implies, and D5 does not
+  look at which branch leads to the site: `comparison_flag_reads_too_far`
+  (tests `i + 1 < n`, reads `p[i + 2]`) and `flag_shown_zero` (reads under
+  `found == 0`) print a `lost` line where no fact was lost. With the first
+  limit, a `lost` line is an upper bound in two ways.
+- R1 is not measured: whether to report slice sizes is a question to the
+  user.
+- Losses with no kind print as `other` or under a kind that is present: a
+  sum that may wrap, a proof that needs two other variables, a local that
+  is not a flag (guarded-facts.md, Limits).
+- A check followed by a write of the index (even a shift the prover
+  follows) is not counted (D5).
+- The index side follows data edges only: in `while (i < b->len) { q++;
+  touch(); i++; } return *q;` the census does not connect q to i and
+  prints no line.
+- `op` and `untracked` are judged on the whole statement that holds the
+  definition or the site, so an operator or a global read next to the
+  index counts. An operator on the index before the comparison is not on
+  a path from the site to it and is not counted: `i = a * 2; if (a < n)
+  p[i]` prints `lost other`.
+- An unproven site in `__unsafe` code keeps a run-time check and shows no
+  error; the census prints a line for it, as for any unproven site.
+- After a file's first uncompilable error, `-fbounds-safety` builds no
+  count-assignment checks (DynamicCountPointerAssignmentAnalysis.cpp,
+  `hasUncompilableErrorOccurred`), so the census sees only those before
+  it.
+- For a library call's size or a count assignment, the census reads only
+  the check's size comparison, `size <= upper(p) - p`, found under the
+  condition's `&&` and `||`; the comparisons of the pointer's own position
+  and of a signed size with 0 are not looked at.
+- A call with a constant size and an offset pointer (`if (i + 4 <=
+  b->len) { touch(); memcpy(d, b->data + i, 4); }`) prints no line: the
+  check is `4 <= upper(p) - (p + i)`, the index side is the constant, and
+  the offset `i` is on the pointer side, which D4 does not take as index
+  (about 28 of the 625 check conditions in the ports have this shape).
+
+## Result (2026-12-12)
+
+With the option on, the ports and the 10,400 corpus programs give the same
+errors as without it. A `lost` line is an upper bound (Limits); a line
+lists every kind present, so the kind rows overlap.
+
+| | ports | corpus |
+|---|---|---|
+| unproven sites (`cannot prove` errors) | 964 | 34,930 |
+| `lost` lines (a check the code wrote reaches the site) | 164 | 16 |
+| with `kill` | 107 | 6 |
+| with `join` | 121 | 11 |
+| with `loop` | 114 | 11 |
+| with `op` | 71 | 5 |
+| with `untracked` | 102 | 3 |
+| `other` (no kind) | 21 | 5 |
+
+By port: stb_image 90 of 582, parson 32 of 158, cJSON 21 of 146, lwrb 12
+of 17 (6 `kill`, 6 `other`, all library-call sizes), puff 6 of 25, inih
+3 of 36. The most common line is `kill join
+loop op untracked` (58 in the ports): a check whose fact meets every kind
+on its way to the site, so the census does not separate the cause there.
+Most unproven sites (800 of 964 in the ports, nearly all of the corpus,
+which is written to break the checker and seldom checks an index) print
+no line: either no check the code wrote reaches them, and a stronger
+prover alone does not prove them, or they are outside the census (a kind
+the Specification leaves out, or bounds the prover does not know). The
+census does not count the two apart.
+
+## Checks
+- Lit test, written first and seen failing (the option did not exist),
+  revised after each attorney round and run again before the build, the
+  output of each program stated before the run:
+  - `p[i]` with a parameter i and no test: no line;
+  - `if (i < b->len) { touch(); return b->data[i]; }`: `lost kill`;
+  - a pointer from a call with unknown bounds: no line;
+  - fact_from_the_previous_iteration: no line (D5);
+  - flag_also_written_from_a_call: `lost other` (only `ok = (i < n)`
+    reaches `if (ok)`; the prover's loss is the flag rule, F1);
+  - flag_past_the_cap_keeps_nothing: `lost join`;
+  - `if (s->pos < n) { touch(); return p[s->pos]; }`: `lost kill`;
+  - `for (i = 0; i < b->len; i++) { touch(); s += b->data[i]; }`:
+    `lost kill join loop`.
+  - added after the corpus run: `p[i] != (unsigned long)-1` (a constant
+    wider than int64 crashed the census): no line; `&h[pick()]` after
+    `h = make(sizeof *h)` (the census counted the compiler's assumption
+    `n >= 0`, and `sizeof *h` as a read of h): no line. Each seen failing
+    first.
+  - added after the review: `if (k <= b->len) { touch(); read_from(b->data,
+    k); }` and `if (j <= s->len) { touch(); t->len = j; t->data = s->data;
+    }`: `lost kill` each (both printed nothing: the census read only a
+    check's whole condition, an `&&`, as a comparison); `if (i < n) { j = i
+    ^ 1; return p[j]; }`: `lost op`; `if (i < n) return p[i + shift];` with
+    a global shift: `lost untracked`.
+  - added after the second review: a call with an `int` size (the check
+    ends `&& 0 <= k`) and one with a `__counted_by_or_null` size (the
+    check holds `||`): `lost kill` each (both printed nothing while the
+    census took the check's last conjunct).
+- With the option on, the ports census and the Safe C lit tests give the
+  same errors as without it.
+- Result written here: the line counts by kind over the ports and the
+  corpus.
