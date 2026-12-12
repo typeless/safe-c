@@ -460,6 +460,11 @@ when nothing the call or store writes can overlap it:
   with the count at 0 right before it (`len <= cap` needs `len = 0`
   first; holes/audit/s08). `_Set` writes the count by an assignment, which
   is already checked.
+- Any write of a local pointer (an initializer, an assignment, `q += k`,
+  `q++`, `q--`) kills every path rooted at it, `*q` and `q->f`: they name
+  another object after it. Before 2026-12-12 an increment of a bidi or
+  indexable local kept them, so `if (*q < n) { q++; return p[*q]; }` was
+  proven and its check removed (fact_on_star_q_outlives_q_increment).
 
 The value domain gained, for the same programs:
 

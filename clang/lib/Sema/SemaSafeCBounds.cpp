@@ -5699,6 +5699,7 @@ private:
         return;
       }
       if (VD && isPtrVar(VD)) {
+        killRooted(VD);
         int64_t Bytes = K * pointeeSize(VD->getType());
         if (auto U = St->Unit.find(VD);
             U != St->Unit.end() && Bytes && Bytes % U->second == 0) {

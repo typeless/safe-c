@@ -1490,3 +1490,46 @@ int flag_also_set_in_the_loop(const unsigned char *__counted_by(n) p,
   }
   return s;
 }
+
+int fact_on_star_q_outlives_q_increment(
+    const unsigned char *__counted_by(n) p, unsigned long n,
+    const unsigned long *__counted_by(m) v, unsigned long m) {
+  if (m < 2)
+    return 0;
+  const unsigned long *q = v;
+  if (*q < n) {
+    q++;
+    return p[*q]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  }
+  return 0;
+}
+
+int fact_on_star_q_outlives_q_decrement(
+    const unsigned char *__counted_by(n) p, unsigned long n,
+    const unsigned long *__counted_by(m) v, unsigned long m) {
+  if (m < 2)
+    return 0;
+  const unsigned long *q = v + 1;
+  if (*q < n) {
+    --q;
+    return p[*q]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  }
+  return 0;
+}
+
+struct span {
+  unsigned long len;
+  unsigned char *__counted_by(len) data;
+};
+
+int fact_on_a_field_outlives_q_increment(
+    const struct span *__counted_by(m) s, unsigned long m, unsigned long i) {
+  if (m < 2)
+    return 0;
+  const struct span *q = s;
+  if (i < q->len) {
+    q++;
+    return q->data[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  }
+  return 0;
+}
