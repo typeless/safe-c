@@ -3,6 +3,8 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-bounds-census %s 2>&1 | FileCheck %s --implicit-check-not=safe-c-census:
 
+#include <safe-c-static-bounds-libc.h>
+
 struct buf {
   unsigned long len;
   unsigned char *__counted_by(len) data;
@@ -17,13 +19,13 @@ int count_assignment_killed_by_a_call(struct buf *t, struct buf *s, unsigned lon
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 3/5 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 3/5 drop call@[[@LINE-6]]:5 lost kill{{$}}
 
 int index_from_a_parameter(const unsigned char *__counted_by(n) p,
                            unsigned long n, unsigned long i) {
   return p[i];
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 1/1{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 1/1 drop never{{$}}
 
 int path_fact_killed_by_a_call(struct buf *b, unsigned long i) {
   if (i < b->len) {
@@ -32,7 +34,7 @@ int path_fact_killed_by_a_call(struct buf *b, unsigned long i) {
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
 
 int *__bidi_indexable somewhere(void);
 
@@ -54,7 +56,7 @@ int fact_from_the_previous_iteration(const unsigned char *__counted_by(n) p,
   }
   return s;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 8/11{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 8/11 drop never{{$}}
 
 int read_flag(void);
 
@@ -72,7 +74,7 @@ int flag_also_written_from_a_call(const unsigned char *__counted_by(n) p,
     return p[i];
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 4/10 lost other{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 4/10 drop never lost other{{$}}
 
 int flag_past_the_cap_keeps_nothing(const unsigned char *__counted_by(n) p,
                                     unsigned long n,
@@ -120,7 +122,7 @@ int flag_past_the_cap_keeps_nothing(const unsigned char *__counted_by(n) p,
   }
   return s;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 8/51 lost join{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 8/51 drop never lost join{{$}}
 
 struct cursor {
   unsigned long pos;
@@ -134,7 +136,7 @@ int index_path_killed_by_a_call(const unsigned char *__counted_by(n) p,
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
 
 int loop_test_killed_by_a_call(struct buf *b) {
   int s = 0;
@@ -144,14 +146,14 @@ int loop_test_killed_by_a_call(struct buf *b) {
   }
   return s;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:10 slice 5/7 lost kill join loop{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:10 slice 5/7 drop call@[[@LINE-5]]:5 lost kill join loop{{$}}
 
 int compare_with_the_largest_size(unsigned long *__counted_by(n) p, unsigned long n, long i) {
   while (p[i] != (unsigned long)-1)
     i = i + 1;
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:10 slice 2/3{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:10 slice 2/3 drop never{{$}}
 
 struct item {
   int v;
@@ -166,7 +168,7 @@ int compiler_made_check_is_not_counted(void) {
   take(&h[pick()]);
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:8 slice 3/5{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:8 slice 3/5 drop never{{$}}
 
 void read_from(const unsigned char *__counted_by(k) q, unsigned long k);
 int call_size_killed_by_a_call(struct buf *b, unsigned long k) {
@@ -176,7 +178,7 @@ int call_size_killed_by_a_call(struct buf *b, unsigned long k) {
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 slice 3/4 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
 
 int index_from_an_operator(int *__counted_by(n) p, unsigned long n, unsigned long i) {
   if (i < n) {
@@ -185,7 +187,7 @@ int index_from_an_operator(int *__counted_by(n) p, unsigned long n, unsigned lon
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 lost op{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 drop never lost op{{$}}
 
 unsigned long shift;
 int index_reads_a_global(int *__counted_by(n) p, unsigned long n, unsigned long i) {
@@ -193,7 +195,7 @@ int index_reads_a_global(int *__counted_by(n) p, unsigned long n, unsigned long 
     return p[i + shift];
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 2/3 lost untracked{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 2/3 drop never lost untracked{{$}}
 
 void read_signed(const unsigned char *__counted_by(k) q, int k);
 int signed_size_killed_by_a_call(struct buf *b, int k) {
@@ -203,7 +205,7 @@ int signed_size_killed_by_a_call(struct buf *b, int k) {
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 slice 3/4 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
 
 void read_or_null(const unsigned char *__counted_by_or_null(k) q, unsigned long k);
 int size_or_null_killed_by_a_call(struct buf *b, unsigned long k) {
@@ -213,7 +215,7 @@ int size_or_null_killed_by_a_call(struct buf *b, unsigned long k) {
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 slice 3/4 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
 
 #define TWICE(x) ((x) * 2)
 int site_in_a_macro_argument(struct buf *b, unsigned long i) {
@@ -223,4 +225,45 @@ int site_in_a_macro_argument(struct buf *b, unsigned long i) {
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:18 slice 3/4 lost kill{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:18 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
+
+int copy_after_a_kill(struct buf *b, unsigned long i) {
+  if (i < b->len) {
+    touch();
+    unsigned long j = i;
+    return b->data[j];
+  }
+  return 0;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 4/5 drop call@[[@LINE-6]]:5 lost kill{{$}}
+
+int store_kills_the_bound(struct buf *b, struct cursor *c, unsigned long i) {
+  if (i < b->len) {
+    c->pos = 0;
+    return b->data[i];
+  }
+  return 0;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 drop call@[[@LINE-5]]:5 lost kill{{$}}
+
+int widening_drops_the_bound(const unsigned char *__counted_by(n) p, unsigned long n) {
+  if (n < 10)
+    return 0;
+  unsigned long i = 0;
+  while (read_flag())
+    if (i < 7)
+      i = i + 2;
+  return p[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 6/7 drop merge@[[@LINE-5]]:10{{$}}
+
+int terminator_killed_by_a_call(char *__counted_by(m) d, unsigned long m,
+                                const char *string) {
+  unsigned long length = strlen(string);
+  if (length > m)
+    return 0;
+  touch();
+  memcpy(d, __null_terminated_to_indexable(string), length);
+  return 1;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:3 slice 3/6 drop call@[[@LINE-4]]:3{{$}}

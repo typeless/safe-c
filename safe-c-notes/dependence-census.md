@@ -20,16 +20,25 @@ sites (static-bounds.md, the ports census table, with parson at 158).
   That would measure your point that the dependence view narrows the
   problem.": "Yes".
 
+- R5 (user, 2026-12-12): "yes", to "A census built on the unified model
+  would compare, at each node, the state before and after the step, and
+  report the first step whose result no longer implies the fact. That gives
+  one cause per site, not a set of candidates. It needs the prover's states
+  for each node, so it is the alternative that c3 rejected." The sentence
+  answered "do the lost facts haev a unified model behind them?", and
+  the "yes" is read as a request to build it (said so to the user at the
+  time; no objection since).
+
 ## Specification
 With `-mllvm -safe-c-bounds-census` (from the driver,
 `-mllvm -safe-c-bounds-census=true`: the driver refuses a `-safe-c-*`
 option that does not turn a rule on), the bounds pass prints one line to
 standard error for each unproven site of a covered kind:
 
-    safe-c-census: FILE:LINE:COL slice N/M
-    safe-c-census: FILE:LINE:COL slice N/M lost KINDS
+    safe-c-census: FILE:LINE:COL slice N/M drop STEPS
+    safe-c-census: FILE:LINE:COL slice N/M drop STEPS lost KINDS
 
-N/M is D7's slice size. The second form is for a site where the code
+N/M is D7's slice size; STEPS is D8's list of observed drops. The second form is for a site where the code
 compares the two sides (D5); KINDS is the list of D6's edge kinds, in D6's
 order. A line with no `lost` part is a covered site with no comparison D5
 counts. Covered kinds: a subscript, a dereference, a member access, a
@@ -117,6 +126,61 @@ D7. Slice size (R4). A statement is a CFG node's outermost enclosing
     control edges from the site, the bound seeds included). The Result
     gives the quartiles of N/M, the ports and the corpus apart.
 
+D8. Observed drop (R5), read from the prover's own states, beside D6.
+    - States: in the checking pass, with the option on, the prover keeps
+      a copy of its states (one for each flag key) before each CFG node,
+      at each block's end, and after the edge to each successor (the end
+      states with the edge's condition assumed, computed there as the
+      fixed point computes them).
+    - Holds at a point P on a path to the site: the site's obligation,
+      proved as the checking pass proves it, succeeds in every live state
+      at P after the prover's own transfer of each write node between P
+      and the site on the path (a declaration with an initializer, an
+      assignment, an increment), in order. A write is a step at which the
+      fact can drop only through a kill it makes (a store that may write a
+      path the fact names): a write at which the prover killed a path for
+      a store, with the fact holding before it without its transfer, is a
+      `call` drop; any other write is carried, its result being the
+      prover's transfer on both sides. The obligation stays in the site's own
+      locations; the transfers carry a copy `j = i` or a shift `i++` back
+      to the earlier locations.
+    - Walk: from the point before the site, backward over nodes and
+      blocks, each block once. A path ends at the first of:
+      - `call@L:C`: a node with the fact holding before it and not after
+        that is a call, or at which the prover killed a path for a call or
+        a store (c1's events, cause `CallOrStore`; R3), or the store write
+        above. A call is classed by the node, not by events: the prover
+        also drops facts at a call through kills that record no event
+        (the review found `touch()` dropping the bound `strlen` gives a
+        string, with no event at the call);
+      - `step@L:C`: a node, not a write, with the fact holding before it
+        and not after, that is not a call and has no such event;
+      - `merge@L:C`: a block entry (L:C its first node) where the fact
+        holds after the edge from every predecessor and not at the
+        entry: a join, a widening, or a merge past the state cap;
+      - `never`: the function's entry with the fact not holding.
+      - `merge@L:C` also at a block the fixed point widened, where the
+        fact holds after the edge from some predecessor: the edges from
+        the loop are computed from the widened state, so they cannot hold
+        a fact the widening dropped. At such a block `merge` says the fact
+        held on entry to the loop and not at its head; it does not tell
+        the widening from the loop's own writes (Limits).
+      A predecessor whose edge state does not hold the fact is walked
+      into; one whose edge state holds it is not: where the fact holds on
+      some incoming edges only, outside a widened block, the exact join
+      does not imply it either, so it is not dropped there.
+    - A node at which no state changes (the checking pass compares each
+      state before and after it) is not tested: the fact cannot drop
+      there.
+    - The line prints each ending found, in the order above; `none` when
+      every path reached a block already walked. `gaveup`
+      when the fixed point gave up (no states; only library-call and
+      count-assignment sites print a line then). `mismatch` when the fact
+      holds at the site's own point, which the checking pass found it does
+      not.
+    - The names differ from D6's on purpose: D6 lists candidates on the
+      slice, D8 the steps observed; neither is meant to equal the other.
+
 ## Choices
 - c1: path definitions are the prover's own kill events (one site decides
   what a kill is, CLAUDE.md, Encoding instincts), not a single Memory
@@ -125,7 +189,10 @@ D7. Slice size (R4). A statement is a CFG node's outermost enclosing
   the checking pass already writes its per-site results to Analyzer members
   (`Verdict`, `Failures`); the kill events are one more such member,
   written only when the option is on.
-- c3: the PDG slice, not a backward search through the prover's states (R2).
+- c3: the PDG slice, not a backward search through the prover's states (R2);
+  R5 adds the search beside it (D8); no user sentence withdraws R2, so D6
+  stays. `drop STEPS` goes before `lost KINDS`, by c6's recorded reason:
+  a line still ends with its kinds.
 - c6 (decided 2026-12-12; the attorney found no requirement that settles
   it): `slice N/M` before `lost KINDS`, not after. KINDS has one to five
   words, so a field after it has no fixed word position; before it, N/M
@@ -146,6 +213,24 @@ D7. Slice size (R4). A statement is a CFG node's outermost enclosing
   so N undercounts where the index or bound reads one; every read under
   the site seeds the slice, a read that does not reach the index or the
   bound included.
+- D8 sees a fact only where the main bound set holds it. A fact kept
+  under a flag's guard (guarded-facts.md) and dropped from the guard, by
+  the cap or a write the guard rules do not follow, shows as `never`; so
+  does a fact the prover never holds (a write it cannot follow, such as
+  `j = i ^ 1`, an untracked read, a wrapping sum): one step D8 cannot
+  see, since the step is the prover's own transfer on both sides.
+- At a widened loop head D8 cannot tell a widening drop from the loop's
+  own writes: the edges from the loop are computed from the widened
+  state.
+- D8's walk visits each block once, along the first path that reaches
+  it; a block reached again by another path, with other writes to carry,
+  is not walked again.
+- D8 carries a write back by the prover's `transfer` of that node alone,
+  outside the pass that ran it; the pass also runs, for the node, the flag
+  guard update, the conditional-arm, termination and snprintf steps and
+  the held-increment kills, and a transfer that reads what the pass keeps
+  for the node it is at (a held increment) can differ; `mismatch` checks the
+  site's own point only.
 - M counts the statements of reachable blocks only: code after a `return`
   that nothing jumps to holds no node.
 - A site prints no line when the census finds no node for it in the CFG,
@@ -203,7 +288,7 @@ matched to errors.
 By port: stb_image 90 of 582, parson 32 of 158, cJSON 21 of 146, lwrb 12
 of 17 (6 `kill`, 6 `other`, all library-call sizes), puff 6 of 25, inih
 3 of 36. The most common line is `kill join
-loop op untracked` (58 in the ports): a check whose fact meets every kind
+loop op untracked` (61 in the ports): a check whose fact meets every kind
 on its way to the site, so the census does not separate the cause there.
 
 Slice size (D7, R4). The census prints 594 lines in the ports
@@ -227,6 +312,45 @@ have no line at their location (each error counted: cJSON 57, inih 22 at
 19 locations, parson 44, stb_image 271). They are outside the census: a kind it does
 not cover, bounds the prover does not know, a check with no `x <=
 upper(p) - p`, or a site with no CFG node.
+
+Observed drops (D8, R5), from the same runs; errors are the same with
+the option on and off (ports 10 of 10, corpus 0 programs differ).
+
+| Ending (lines with it) | ports | corpus |
+|---|---|---|
+| lines | 594 | 5,411 |
+| `never` | 435 | 5,100 |
+| `merge` | 156 | 362 |
+| `call` | 5 | 3 |
+| `step` | 0 | 0 |
+
+592 port lines have one ending, 2 have two. Of the 164 port lines with
+`lost`, 157 end `never` and 7 `merge`; the 61 lines with `lost kill join
+loop op untracked` all end `never`. So on the ports the census separates
+the cause where D6 could not: at almost every site the fact the access
+needs is never in the prover's main bound set on some path that reaches
+it; a call or a store drops a held fact at 5 port sites and 3 corpus
+sites (R3; guarded facts not seen). D6's `kill` names a
+kill on the slice, not a drop: parson's `array->items[ix]` (2136) is
+counted by `capacity` while the code compares `ix` with `count`, and
+`count <= capacity` is never known; lwrb's second copies (244, 337, 495)
+need `n` within the buffer's size, which no state holds. At parson
+670-674 the fact holds on the path that compared `count < item_capacity`
+and never on the path through the grow call, whose effect the prover does
+not know; the join of the two is not a drop (D8).
+
+The 5 `call` lines in the ports are drops at a call that records no
+kill event (D8 classes a call by its node): lz4 1680 (in `__unsafe`
+code), and cJSON 253 and parson 1525, where the bound `strlen` gives the
+source string holds before the allocation call and not after it (the
+review reproduced the drop with `touch()` in place of the allocation).
+The 4 `merge` lines in stb_image (2109, 4269) are at a widened
+loop head, `for (k = FAST_BITS + 1; ; ++k)`.
+
+Check time without and with the option (a node at which no state
+changes is not tested, D8): lz4 6.2 s and 7.1 s, stb_image 0.4 s and
+3.7 s, parson 0.1 s and 4.5 s, cJSON 0.07 s and 0.11 s. Before that skip,
+parson took 37.8 s with the option.
 
 ## Checks
 - Lit test, written first and seen failing (the option did not exist),
@@ -268,6 +392,18 @@ upper(p) - p`, or a site with no CFG node.
     return b->data[i]; } return 0;` gives `slice 3/4 lost kill`. The other
     values, checked by hand for `loop_test_killed_by_a_call` (5/7) and
     `compare_with_the_largest_size` (2/3), were pinned from the output.
+  - observed drops (D8, R5): every line's `drop` field stated before the
+    build and seen failing first (the line had no `drop` field); each
+    passed as stated: `call@` at the call for the eight kill cases,
+    `never` for the other eight, and the attorney's trace `touch(); j =
+    i; return b->data[j];` gives `call@` at `touch()` (the copy is
+    carried). Added after the design review, each seen failing first: a
+    store `c->pos = 0` that kills `b->len` gives `call@` at the store
+    (was `never`); a loop whose widening drops `i <= 8` gives `merge@` at
+    its head (was `none`). Added after the code review, seen failing
+    first: `touch()` after `length = strlen(string)` and `length > m`
+    gives `call@` at `touch()` (was `step@`, the call records no kill
+    event).
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.
 - Result written here: the line counts by kind over the ports and the
