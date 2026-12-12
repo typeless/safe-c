@@ -154,7 +154,9 @@ D6. Edge kinds, each present at a node between a counted comparison and
 
 With the option on, the ports and the 10,400 corpus programs give the same
 errors as without it. A `lost` line is an upper bound (Limits); a line
-lists every kind present, so the kind rows overlap.
+lists every kind present, so the kind rows overlap. Each of the 164 port
+lines is at the location of an error (none is in `__unsafe` code); the
+corpus lines were not matched to errors.
 
 | | ports | corpus |
 |---|---|---|
@@ -208,6 +210,9 @@ census does not count the two apart.
     ends `&& 0 <= k`) and one with a `__counted_by_or_null` size (the
     check holds `||`): `lost kill` each (both printed nothing while the
     census took the check's last conjunct).
+  - `TWICE(b->data[i])` after a check and a kill: `lost kill` at the
+    error's location (the line printed the macro expansion's location
+    with a `<Spelling=...>` suffix).
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.
 - Result written here: the line counts by kind over the ports and the

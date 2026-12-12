@@ -210,3 +210,13 @@ int size_or_null_killed_by_a_call(struct buf *b, unsigned long k) {
   return 0;
 }
 // CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:5 lost kill{{$}}
+
+#define TWICE(x) ((x) * 2)
+int site_in_a_macro_argument(struct buf *b, unsigned long i) {
+  if (i < b->len) {
+    touch();
+    return TWICE(b->data[i]);
+  }
+  return 0;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:18 lost kill{{$}}

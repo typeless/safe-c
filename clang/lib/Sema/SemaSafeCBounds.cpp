@@ -7779,7 +7779,10 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
     if (On)
       Kinds += Name;
   llvm::errs() << "safe-c-census: "
-               << Loc.printToString(Ctx.getSourceManager()) << " lost"
+               << Ctx.getSourceManager()
+                      .getFileLoc(Loc)
+                      .printToString(Ctx.getSourceManager())
+               << " lost"
                << (Kinds.empty() ? std::string(" other") : Kinds) << "\n";
 }
 
