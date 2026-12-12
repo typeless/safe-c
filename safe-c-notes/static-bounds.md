@@ -384,7 +384,14 @@ does for libc (`safe-c-libc`). Each types file is passed with
 `safe-c/<header>.h` includes the real header and then restates its
 functions with their contracts; a restatement after a prototype is accepted
 as long as no call or definition came before it, and the header's include
-guard makes the source's own `#include` a no-op. A shadowing header on
+guard makes the source's own `#include` a no-op. The header form is
+tested only on two-file probes. A header whose inline function calls the
+function before the restatement fails: the inline call is unproven and
+the restatement is `contract-late`. Not yet tried: a source that defines
+macros before its first `#include` (such as stb_image's
+`STB_IMAGE_IMPLEMENTATION`; `-include` reads the header before them), and
+the relative path a types file named like its header must use to include
+it. A shadowing header on
 `-I safe-c` with `#include_next`, as libc's types files are, does not work
 for a codebase: a source includes its own headers with quotes from the same
 directory, which the compiler searches before any `-I` path. A source
@@ -740,7 +747,8 @@ has no audited function left.
 The 2026-12-11 column is recounted at f12cc77. The const-table range takes puff
 from 27 to 25 and stb_image from 601 to 582; parson's 174 and stb_image's 601
 predate it. On 2026-12-12 parson is at 158 with its types file
-(`ports/parson/safe-c/parson.c.h`, see Types files for a codebase).
+(`ports/parson/safe-c/parson.c.h`, see Types files for a codebase); the
+counts come from `ports/census.sh`, which passes each source's types file.
 
 "After" is 2026-12-03 with contracts and the prover changes above; only
 heatshrink's decoder uses contracts (see its PORT.md), the other drops come
