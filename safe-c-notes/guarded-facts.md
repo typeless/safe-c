@@ -2,15 +2,17 @@
 
 ## Problem
 Programs the prover rejects though correct, each because a join or a loop head
-loses a fact that the code itself establishes (tests in
-clang/test/Sema/safe-c-where-accept.c and safe-c-where-reject.c):
+loses a fact that the code itself establishes (tests then in
+safe-c-where-accept.c and -reject.c, deleted with `_Where`; their programs
+are now in clang/test/Sema/safe-c-guarded-facts-accept.c and -reject.c):
 - P1 (fact-terms.md P1): a flag set under a test before a loop, tested after
   it. The loop head holds one State, so "found != 0 implies n >= 4" is lost.
 - P3 (fact-terms.md P3): a counter cycling 4..7 by
   `if (j == 7) j = 4; else j++;`. Widening drops `j <= 7`: only relational
   tests give thresholds, `==` tests do not.
-- P5 (static-bounds.md, Stated facts, Limits;
-  known_gap_fact_stated_again_in_a_loop): a fact made before a loop and again
+- P5 (static-bounds.md, Stated facts, Limits, before 5b45472;
+  known_gap_fact_stated_again_in_a_loop, now flag_set_before_and_in_a_loop
+  with no `_Where`): a fact made before a loop and again
   inside it is two held facts, keyed by statement; the loop-head join keeps
   neither.
 - P6 (R2): a held fact is dropped by a write that keeps it, shifted: `i += 1`

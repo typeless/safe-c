@@ -60,8 +60,10 @@ record of the choice.
   and a goto can enter the scope; the State-held set replaces it.
 
 ## Acceptance programs
-In clang/test/Sema/safe-c-where-accept.c and safe-c-where-reject.c, each
-accepted one rejected at 44aef09:
+In clang/test/Sema/safe-c-where-accept.c and safe-c-where-reject.c (deleted
+in 5b45472; the programs that do not test `_Where` are in
+safe-c-guarded-facts-accept.c and -reject.c), each accepted one rejected
+at 44aef09:
 - P1 (flag_before_a_loop, flag_tested_after_a_loop); partner:
   flag_set_again_without_the_fact.
 - P2 (comparison_flag_in_a_loop, no _Where); partners:
