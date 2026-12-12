@@ -157,8 +157,8 @@ D7. Slice size (R4). A statement is a CFG node's outermost enclosing
 - A check followed by a write of the index (even a shift the prover
   follows) is not counted (D5).
 - The index side follows data edges only: in `while (i < b->len) { q++;
-  touch(); i++; } return *q;` the census does not connect q to i and
-  prints no line.
+  touch(); i++; } return *q;` the census does not connect q to i: the
+  line has no `lost` (`slice 6/6`).
 - `op` and `untracked` are judged on the whole statement that holds the
   definition or the site, so an operator or a global read next to the
   index counts. An operator on the index before the comparison is not on
@@ -175,7 +175,8 @@ D7. Slice size (R4). A statement is a CFG node's outermost enclosing
   condition's `&&` and `||`; the comparisons of the pointer's own position
   and of a signed size with 0 are not looked at.
 - A call with a constant size and an offset pointer (`if (i + 4 <=
-  b->len) { touch(); memcpy(d, b->data + i, 4); }`) prints no line: the
+  b->len) { touch(); memcpy(d, b->data + i, 4); }`) has no `lost`
+  (`slice 3/4`): the
   check is `4 <= upper(p) - (p + i)`, the index side is the constant, and
   the offset `i` is on the pointer side, which D4 does not take as index
   (about 28 of the 625 check conditions in the ports have this shape).
@@ -221,18 +222,20 @@ For the median port site, the slice holds 37% of its function's
 statements; a quarter of the sites have a slice of a fifth of their
 function or less, and some have all of it (N/M up to 1). The slice
 counts tracked locations only (Limits), so a site that reads a global or
-an array element depends on more than N says. The 394 or so port errors
-with no line are outside the census: a kind it does not cover, bounds
-the prover does not know, or a check with no `x <= upper(p) - p`.
+an array element depends on more than N says. 394 of the 964 port errors
+have no line at their location (each error counted: cJSON 57, inih 22 at
+19 locations, parson 44, stb_image 271). They are outside the census: a kind it does
+not cover, bounds the prover does not know, a check with no `x <=
+upper(p) - p`, or a site with no CFG node.
 
 ## Checks
 - Lit test, written first and seen failing (the option did not exist),
   revised after each attorney round and run again before the build, the
   output of each program stated before the run:
-  - `p[i]` with a parameter i and no test: no line;
+  - `p[i]` with a parameter i and no test: no `lost` (`slice 1/1`);
   - `if (i < b->len) { touch(); return b->data[i]; }`: `lost kill`;
   - a pointer from a call with unknown bounds: no line;
-  - fact_from_the_previous_iteration: no line (D5);
+  - fact_from_the_previous_iteration: no `lost` (D5; `slice 8/11`);
   - flag_also_written_from_a_call: `lost other` (only `ok = (i < n)`
     reaches `if (ok)`; the prover's loss is the flag rule, F1);
   - flag_past_the_cap_keeps_nothing: `lost join`;
@@ -240,9 +243,11 @@ the prover does not know, or a check with no `x <= upper(p) - p`.
   - `for (i = 0; i < b->len; i++) { touch(); s += b->data[i]; }`:
     `lost kill join loop`.
   - added after the corpus run: `p[i] != (unsigned long)-1` (a constant
-    wider than int64 crashed the census): no line; `&h[pick()]` after
+    wider than int64 crashed the census): no `lost` (`slice 2/3`);
+    `&h[pick()]` after
     `h = make(sizeof *h)` (the census counted the compiler's assumption
-    `n >= 0`, and `sizeof *h` as a read of h): no line. Each seen failing
+    `n >= 0`, and `sizeof *h` as a read of h): no `lost` (`slice 3/5`).
+    Each seen failing
     first.
   - added after the review: `if (k <= b->len) { touch(); read_from(b->data,
     k); }` and `if (j <= s->len) { touch(); t->len = j; t->data = s->data;
