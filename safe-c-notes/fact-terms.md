@@ -61,7 +61,7 @@ record of the choice.
 
 ## Acceptance programs
 In clang/test/Sema/safe-c-where-accept.c and safe-c-where-reject.c (deleted
-in 5b45472; the programs that do not test `_Where` are in
+in 98040ac; the programs that do not test `_Where` are in
 safe-c-guarded-facts-accept.c and -reject.c), each accepted one rejected
 at 44aef09:
 - P1 (flag_before_a_loop, flag_tested_after_a_loop); partner:

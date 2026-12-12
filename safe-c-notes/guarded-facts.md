@@ -10,7 +10,7 @@ are now in clang/test/Sema/safe-c-guarded-facts-accept.c and -reject.c):
 - P3 (fact-terms.md P3): a counter cycling 4..7 by
   `if (j == 7) j = 4; else j++;`. Widening drops `j <= 7`: only relational
   tests give thresholds, `==` tests do not.
-- P5 (static-bounds.md, Stated facts, Limits, before 5b45472;
+- P5 (static-bounds.md, Stated facts, Limits, before 98040ac;
   known_gap_fact_stated_again_in_a_loop, now flag_set_before_and_in_a_loop
   with no `_Where`): a fact made before a loop and again
   inside it is two held facts, keyed by statement; the loop-head join keeps
