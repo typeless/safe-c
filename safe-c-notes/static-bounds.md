@@ -375,6 +375,31 @@ written, which can exceed the buffer, and only "a negative value" on error.
 prover rather than in safec.h because a redeclaration there would have to
 match each libc's prototype, bounds annotations included.
 
+### Types files for a codebase
+
+A codebase states its contracts in types files under one `safe-c/`
+directory and leaves its C sources as upstream wrote them, as the compiler
+does for libc (`safe-c-libc`). Each types file is passed with
+`-include`, so it comes before the source's own code. For a header,
+`safe-c/<header>.h` includes the real header and then restates its
+functions with their contracts; a restatement after a prototype is accepted
+as long as no call or definition came before it, and the header's include
+guard makes the source's own `#include` a no-op. A shadowing header on
+`-I safe-c` with `#include_next`, as libc's types files are, does not work
+for a codebase: a source includes its own headers with quotes from the same
+directory, which the compiler searches before any `-I` path. A source
+file's own `static` functions are declared in `safe-c/<file>.c.h`, passed
+to that file's compile only; it holds each function's first declaration,
+so its contract is in place before any use (no `contract-late`). The build
+passes these flags; the driver does not look for `safe-c/`. A caller proves with the
+callee's `_Post` alone, never with its body, and the callee's body is
+proven against the `_Post` where it is compiled. What a types file cannot
+hold stays in the sources: struct field bounds and `_Invariant` (a struct
+cannot be defined twice: "redefinition") and annotations in function bodies. First use:
+parson's `num_bytes_in_utf8_sequence` returns 0 to 4, which proves the
+`string[1]` to `string[3]` reads in `verify_utf8_sequence` (parson 174 to
+158).
+
 ### Prover changes that came with contracts
 
 - A `p->f = v`, `p->f += v` or `p->f++` store gives the path `p->f` its new
@@ -714,7 +739,8 @@ has no audited function left.
 
 The 2026-12-11 column is recounted at f12cc77. The const-table range takes puff
 from 27 to 25 and stb_image from 601 to 582; parson's 174 and stb_image's 601
-predate it.
+predate it. On 2026-12-12 parson is at 158 with its types file
+(`ports/parson/safe-c/parson.c.h`, see Types files for a codebase).
 
 "After" is 2026-12-03 with contracts and the prover changes above; only
 heatshrink's decoder uses contracts (see its PORT.md), the other drops come

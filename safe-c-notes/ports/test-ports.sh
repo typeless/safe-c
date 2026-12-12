@@ -19,7 +19,7 @@ done
 ulimit -s 65520
 # cJSON.c under ownership (its tests include a test framework, so they run without).
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
-"$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
+"$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -include "$here/parson/safe-c/parson.c.h" "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
 # heatshrink and minmea build in static bounds mode (no checks at run time);
 # each run.sh tests that build against the original.
@@ -122,7 +122,7 @@ for spec in "${configs[@]}"; do
   # tests.c runs every suite in one program and exits 1 if any check failed. The
   # second build puts every key in one hash chain, as upstream's Makefile does.
   # It reads tests/ and leaves two files there (it removes them by the wrong name).
-  port=$here/parson; label=parson; lib="-DTESTS_MAIN $port/parson.c"
+  port=$here/parson; label=parson; lib="-DTESTS_MAIN -include $port/safe-c/parson.c.h $port/parson.c"
   run "$name" "$cc" "$port"/tests.c
   label=parson-collisions; lib="$lib -DPARSON_FORCE_HASH_COLLISIONS"
   run "$name" "$cc" "$port"/tests.c

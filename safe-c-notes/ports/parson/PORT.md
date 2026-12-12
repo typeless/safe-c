@@ -464,3 +464,13 @@ value always and free it on failure (**callers that free on failure now free twi
 left where it is. `json_value_get_parent` and the two `get_wrapping_value` return an `_Unchecked` pointer: to compare, not to follow,
 because the result is not inside the argument. New arrays are zeroed. Nothing else: a randomized trace of 600,000
 calls is identical to the version before (checks/fuzz.sh).
+
+## Types file (2026-12-12)
+
+`safe-c/parson.c.h` declares `num_bytes_in_utf8_sequence` with
+`_Post(return >= 0 && return <= 4)`, passed with `-include` (test-ports.sh).
+With it, the static-bounds check proves the `string[1]` to `string[3]` reads
+in `verify_utf8_sequence`: 174 unproven sites to 158, with no edit to
+parson.c. A `_Post` that says 3 is rejected at `return 4`. New contracts for
+this port go in `safe-c/`, not in parson.c (static-bounds.md, Types files
+for a codebase).
