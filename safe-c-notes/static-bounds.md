@@ -303,6 +303,53 @@ only it) holds after the call.
 Not covered: fields reached through an array element (`a[i].pos`) get the
 invariant only for the write being checked, not as facts at reads.
 
+### Guarded facts
+
+Added 2026-12-12 (design record: guarded-facts.md). Each State holds, beside
+its bounds, one bound set for each flag (a local written only with
+constants or truth values): the bounds that hold where the flag is not 0,
+or "none" where no state it covers has the flag not 0. The code makes
+every fact in them; nothing is stated.
+
+```c
+int found = 0;                 /* found's set: none */
+if (n >= 4)
+  found = 1;                   /* found's set: n >= 4 */
+for (size_t i = 0; i < m; i++) /* the loop head joins the two: n >= 4 */
+  if (found && c[i])           /* adds n >= 4 to the state */
+    s += p[3];
+```
+
+- Every step on the bounds repeats on each set: a bound learned, a
+  variable forgotten, a variable moved by a constant. So a write changes a
+  guarded fact as it changes a plain one, as if the write were a call
+  whose result is known: `f = (i + 2 < n); i += 1;` leaves `i + 1 < n`
+  under f, where i is bounded so `i += 1` does not wrap. A set that
+  becomes contradictory, or pins the flag to 0, becomes "none".
+- `f = 1` (any nonzero constant) makes f's set the state's bounds; `f = 0`
+  makes it none. `f = E`, E a truth value with no side effects, makes it
+  the state before the write with E assumed and f = 1. Any other change of
+  f (a truth value with a side effect, a declaration run again) makes it
+  the state's bounds.
+- A branch that shows f is not 0 (`if (f)`, `f != 0`, `f && ...`, `f == 0`
+  false) adds f's set to the state; a set that is none makes the branch
+  dead.
+- At a join each set is the join of the two sides' sets, none being the
+  identity; at a loop head it is widened as the bounds are, with the same
+  thresholds. A test `x == c` also gives the thresholds c, so
+  `if (j == 7) j = 4; else j++;` keeps `j <= 7`.
+- Where f is not live at a block, its set is dropped to "unknown" (no
+  facts, nothing to update) until f is written again: lz4.c checks in
+  6.2 s, against 5.4 s with no sets and 8.6 s with every set kept.
+- A state keeps at most 8 sets after a join; past that, the flags used
+  last (in order of first use) get "unknown". 40 flags live in one loop
+  check in 9.1 s, against 42 s with no cap and 0.92 s with no sets.
+- Limits: only "f is not 0" is a guard, so a flag that starts at 1 and is
+  cleared keeps nothing for "f is 0"; one flag per guard; the sets hold
+  bounds, not pointer objects or terminators; only flags have sets, so a
+  local also written from a call keeps nothing under its truth-value
+  writes.
+
 ### Stated facts: `_Where`
 
 Added 2026-12-11 (design record: fact-terms.md). `_Where(cond);` is a
@@ -335,26 +382,14 @@ for (size_t i = 0; i < m; i++)
   only what the proof used, so nothing is held. The fixed point checks
   each threshold. `_Where(j >= 4 && j <= 7)` keeps `j <= 7`
   at a loop head where `if (j == 7) j = 4; else j++;` gave no threshold.
-- With `!x ||`, the state holds the fact: a set intersected at joins and
-  loop heads, as the terminator facts are. Where a branch shows x is not 0
-  (`if (x)`, `x != 0`, `x && ...`), cond is assumed. A write to any
-  variable cond or x names drops the fact; so does a declaration of one
-  run again. A `_Where` reads the variables it names, for liveness
-  too, so a flag it names stays a key of the flag split up to it.
-- Limits. A held fact is known by the statement that holds it, so the
-  same fact held by two statements is two facts, and a join of the two
-  keeps neither: a fact stated before a loop and again after the loop
-  sets the flag does not survive the loop head
-  (known_gap_fact_stated_again_in_a_loop; keying a fact by its flag and
-  condition would keep it). And `_Where(!x || cond)` proves only where
-  the states with x == 0 and x != 0 are still apart, by the flag split or
-  a known value of x: at a loop head, or past 8 flag states at a block,
-  it is an error.
-- A write `x = E` (or `int x = E`) of a truth value (a comparison, `!`,
-  `&&`, `||`) holds the same fact, x != 0 so E, when E reads only integer
-  locals and parameters other than x, with no side effects: `int f = (i +
-  1 < n); if (f) p[i + 1]` proves with no statement. The fact ends at a
-  write to i, n or f.
+- With `!x ||`, cond is added to x's guard set (Guarded facts, above).
+  Since 2026-12-12 the code makes the facts the examples here state, so
+  each `_Where` in them can be removed. A `_Where` reads the variables it
+  names, for liveness too, so a flag it names stays a key of the flag
+  split up to it.
+- Limits. `_Where(!x || cond)` proves only where the states with x == 0
+  and x != 0 are still apart, by the flag split, a known value of x, or
+  x's guard set.
 - Proof terms are not represented: whether a condition holds in a state is
   decidable, so a term saying how adds nothing. A fact cannot be named,
   passed or stored; `_Pre`, `_Post` and `_Invariant` carry facts across
@@ -572,9 +607,9 @@ The value domain gained, for the same programs:
   block whose states would be more than 8 holds one state from then on:
   n independent flags make 2^n states, and 12 took 10.8 s and 16 more
   than 10 minutes (the accept test `many_independent_flags`, 16 flags,
-  now checks in 0.02 s). Lost: a flag set before a loop and tested in or
-  after it, whose states join at the loop head; `_Where(!found || n >= 4)`
-  before the loop keeps it (Stated facts, below). Cost:
+  now checks in 0.02 s). A flag set before a loop and tested in or after
+  it, whose states join at the loop head, keeps its facts through its
+  guard set (Guarded facts, above). Cost:
   lz4.c checks in 5.2 s instead of 2.8 s, all from `maybe_extMem`, a
   `const` truth value its loop's tests pin to 0 or 1 (2 to 3 states per
   block there); stb_image.c is unchanged at 0.35 s. The census, the

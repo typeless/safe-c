@@ -119,6 +119,82 @@ static Term negConst(Term A) {
   return Term::cst(-A.C);
 }
 
+using Bounds = llvm::DenseMap<uint64_t, int64_t>;
+static uint64_t boundKey(VarId X, VarId Y) { return (uint64_t(X) << 32) | Y; }
+static std::optional<int64_t> boundOf(const Bounds &M, VarId X, VarId Y) {
+  if (X == Y)
+    return 0;
+  auto It = M.find(boundKey(X, Y));
+  if (It == M.end())
+    return std::nullopt;
+  return It->second;
+}
+/// Adds x - y <= c to the closed set M and closes it again; false if M
+/// becomes contradictory.
+static bool addBound(Bounds &M, VarId X, VarId Y, int64_t C) {
+  if (X == Y)
+    return C >= 0;
+  if (auto Old = boundOf(M, X, Y); Old && *Old <= C)
+    return true;
+  llvm::SmallVector<std::pair<VarId, int64_t>, 8> In{{X, 0}}, Out{{Y, 0}};
+  for (auto &[K, V] : M) {
+    if (VarId(K & 0xffffffff) == X)
+      In.push_back({VarId(K >> 32), V});
+    if (VarId(K >> 32) == Y)
+      Out.push_back({VarId(K & 0xffffffff), V});
+  }
+  for (auto [U, A] : In)
+    for (auto [W, B] : Out) {
+      int64_t T, R;
+      if (addOv(A, C, T) || addOv(T, B, R))
+        continue;
+      if (U == W) {
+        if (R < 0)
+          return false;
+        continue;
+      }
+      auto [It, New] = M.try_emplace(boundKey(U, W), R);
+      if (!New)
+        It->second = std::min(It->second, R);
+    }
+  return true;
+}
+static bool closeBounds(Bounds &M) {
+  Bounds Old = std::move(M);
+  M.clear();
+  for (auto &[K, V] : Old)
+    if (!addBound(M, VarId(K >> 32), VarId(K & 0xffffffff), V))
+      return false;
+  return true;
+}
+static void eraseVar(Bounds &M, VarId X) {
+  llvm::SmallVector<uint64_t, 8> Del;
+  for (auto &[K, V] : M)
+    if (VarId(K >> 32) == X || VarId(K & 0xffffffff) == X)
+      Del.push_back(K);
+  for (uint64_t K : Del)
+    M.erase(K);
+}
+/// x becomes x + k in M; a bound that would overflow is dropped.
+static void shiftVar(Bounds &M, VarId X, int64_t K) {
+  llvm::SmallVector<std::pair<uint64_t, int64_t>, 8> New;
+  llvm::SmallVector<uint64_t, 8> Del;
+  for (auto &[Key, V] : M) {
+    VarId A = VarId(Key >> 32), B = VarId(Key & 0xffffffff);
+    int64_t R = V;
+    if ((A == X && addOv(V, K, R)) || (B == X && addOv(V, -K, R))) {
+      Del.push_back(Key);
+      continue;
+    }
+    if (A == X || B == X)
+      New.push_back({Key, R});
+  }
+  for (uint64_t Key : Del)
+    M.erase(Key);
+  for (auto [Key, R] : New)
+    M[Key] = R;
+}
+
 /// A closed set of difference constraints: D[(x, y)] = c means x - y <= c.
 struct State {
   bool Live = false;
@@ -186,83 +262,94 @@ struct State {
            llvm::is_contained(Escaped, VD);
   }
 
-  static uint64_t key(VarId X, VarId Y) { return (uint64_t(X) << 32) | Y; }
+  static uint64_t key(VarId X, VarId Y) { return boundKey(X, Y); }
   static VarId fst(uint64_t K) { return VarId(K >> 32); }
   static VarId snd(uint64_t K) { return VarId(K & 0xffffffff); }
 
   std::optional<int64_t> get(VarId X, VarId Y) const {
-    if (X == Y)
-      return 0;
-    auto It = D.find(key(X, Y));
-    if (It == D.end())
-      return std::nullopt;
-    return It->second;
+    return boundOf(D, X, Y);
+  }
+
+  /// For each flag (Analyzer::Flags, in order): what holds where the flag is
+  /// not 0. Each step on D repeats on every Bounded Guard, so each stays
+  /// true.
+  struct Guard {
+    enum Kind {
+      /// No state this one covers has the flag not 0.
+      None,
+      /// The bounds D hold where the flag is not 0.
+      Bounded,
+      /// Nothing is known: the flag is dead here, and a write sets it again
+      /// before a read.
+      Unknown,
+    };
+    VarId Flag;
+    Kind K = Bounded;
+    Bounds D;
+    bool operator==(const Guard &O) const {
+      return Flag == O.Flag && K == O.K && (K != Bounded || D == O.D);
+    }
+    void set(Kind To) {
+      K = To;
+      D.clear();
+    }
+    void add(VarId X, VarId Y, int64_t C) {
+      if (K != Bounded)
+        return;
+      if (!addBound(D, X, Y, C) ||
+          (boundOf(D, Flag, Zero) == 0 && boundOf(D, Zero, Flag) == 0))
+        set(None);
+    }
+  };
+  llvm::SmallVector<Guard, 2> Guards;
+  /// The most Bounded Guards a State keeps after a join: each step on D
+  /// repeats on each one. Past it, the Guards of the flags last in
+  /// Analyzer::Flags become Unknown.
+  static constexpr unsigned MaxBoundedGuards = 8;
+  void limitGuards() {
+    unsigned N = 0;
+    for (Guard &G : Guards)
+      if (G.K == Guard::Bounded && ++N > MaxBoundedGuards)
+        G.set(Guard::Unknown);
+  }
+  Guard *guardOf(VarId F) {
+    for (Guard &G : Guards)
+      if (G.Flag == F)
+        return &G;
+    return nullptr;
   }
 
   /// Adds x - y <= c and closes the set again.
   void addLE(VarId X, VarId Y, int64_t C) {
     if (!Live || C > Big || C < -Big)
       return;
-    if (X == Y) {
-      if (C < 0)
-        Live = false;
+    if (!addBound(D, X, Y, C)) {
+      Live = false;
       return;
     }
-    if (auto Old = get(X, Y); Old && *Old <= C)
-      return;
-    llvm::SmallVector<std::pair<VarId, int64_t>, 8> In{{X, 0}}, Out{{Y, 0}};
-    for (auto &[K, V] : D) {
-      if (snd(K) == X)
-        In.push_back({fst(K), V});
-      if (fst(K) == Y)
-        Out.push_back({snd(K), V});
-    }
-    for (auto [U, A] : In)
-      for (auto [W, B] : Out) {
-        int64_t T, R;
-        if (addOv(A, C, T) || addOv(T, B, R))
-          continue;
-        if (U == W) {
-          if (R < 0) {
-            Live = false;
-            return;
-          }
-          continue;
-        }
-        auto [It, New] = D.try_emplace(key(U, W), R);
-        if (!New)
-          It->second = std::min(It->second, R);
-      }
+    for (Guard &G : Guards)
+      G.add(X, Y, C);
   }
   void close() {
-    auto Old = std::move(D);
-    D.clear();
-    for (auto &[K, V] : Old)
-      addLE(fst(K), snd(K), V);
+    if (Live && !closeBounds(D))
+      Live = false;
+    for (Guard &G : Guards)
+      if (G.K == Guard::Bounded && !closeBounds(G.D))
+        G.set(Guard::None);
   }
-  /// Held facts (Analyzer::HeldFacts) true here, sorted: where a fact's flag
-  /// is not 0, its condition holds.
-  llvm::SmallVector<unsigned, 1> Holds;
-  /// The variables each held fact names; a change to one drops the fact.
-  const std::vector<llvm::SmallVector<VarId, 3>> *HeldNames = nullptr;
-  void dropHoldsNaming(VarId X) {
-    if (HeldNames)
-      llvm::erase_if(Holds, [&](unsigned I) {
-        return llvm::is_contained((*HeldNames)[I], X);
-      });
-  }
-  void keepHoldsOf(const State &O) {
-    llvm::erase_if(Holds,
-                   [&](unsigned I) { return !llvm::is_contained(O.Holds, I); });
+  /// A change of flag X leaves its Guard as D; Analyzer::runBlock then sets
+  /// it for a write of a pure truth value.
+  void resetGuard(VarId X) {
+    if (Guard *G = guardOf(X)) {
+      G->K = Guard::Bounded;
+      G->D = D;
+    }
   }
   void kill(VarId X) {
-    dropHoldsNaming(X);
-    llvm::SmallVector<uint64_t, 8> Del;
-    for (auto &[K, V] : D)
-      if (fst(K) == X || snd(K) == X)
-        Del.push_back(K);
-    for (uint64_t K : Del)
-      D.erase(K);
+    eraseVar(D, X);
+    for (Guard &G : Guards)
+      eraseVar(G.D, X);
+    resetGuard(X);
     if (Deps)
       if (auto It = Deps->find(X); It != Deps->end())
         for (auto [Dv, C] : It->second)
@@ -270,26 +357,10 @@ struct State {
   }
   /// x becomes x + k.
   void shift(VarId X, int64_t K) {
-    dropHoldsNaming(X);
-    llvm::SmallVector<std::pair<uint64_t, int64_t>, 8> New;
-    llvm::SmallVector<uint64_t, 8> Del;
-    for (auto &[Key, V] : D) {
-      int64_t R = V;
-      if (fst(Key) == X && addOv(V, K, R)) {
-        Del.push_back(Key);
-        continue;
-      }
-      if (snd(Key) == X && addOv(V, -K, R)) {
-        Del.push_back(Key);
-        continue;
-      }
-      if (fst(Key) == X || snd(Key) == X)
-        New.push_back({Key, R});
-    }
-    for (uint64_t Key : Del)
-      D.erase(Key);
-    for (auto [Key, R] : New)
-      D[Key] = R;
+    shiftVar(D, X, K);
+    for (Guard &G : Guards)
+      shiftVar(G.D, X, K);
+    resetGuard(X);
     if (Deps)
       if (auto It = Deps->find(X); It != Deps->end())
         for (auto [Dv, C] : It->second)
@@ -308,7 +379,7 @@ struct State {
       return true;
     return D == O.D && Unit == O.Unit && NonTerm == O.NonTerm &&
            TermPaths == O.TermPaths && Objs == O.Objs &&
-           Escaped == O.Escaped && Holds == O.Holds;
+           Escaped == O.Escaped && Guards == O.Guards;
   }
 };
 
@@ -318,6 +389,7 @@ static void joinInto(State &A, const State &B) {
     return;
   if (!A.Live) {
     A = B;
+    A.limitGuards();
     return;
   }
   llvm::SmallVector<uint64_t, 8> Del;
@@ -351,7 +423,27 @@ static void joinInto(State &A, const State &B) {
   for (const VarDecl *VD : B.Escaped)
     A.escape(VD);
   A.keepNonTermOf(B);
-  A.keepHoldsOf(B);
+  for (unsigned I = 0; I < A.Guards.size(); ++I) {
+    State::Guard &GA = A.Guards[I];
+    const State::Guard &GB = B.Guards[I];
+    if (GB.K == State::Guard::None || GA.K == State::Guard::Unknown)
+      continue;
+    if (GA.K == State::Guard::None || GB.K == State::Guard::Unknown) {
+      GA = GB;
+      continue;
+    }
+    llvm::SmallVector<uint64_t, 8> DelG;
+    for (auto &[K, V] : GA.D) {
+      auto It = GB.D.find(K);
+      if (It == GB.D.end())
+        DelG.push_back(K);
+      else
+        V = std::max(V, It->second);
+    }
+    for (uint64_t K : DelG)
+      GA.D.erase(K);
+  }
+  A.limitGuards();
 }
 
 using Thresholds = llvm::DenseMap<uint64_t, llvm::SmallVector<int64_t, 4>>;
@@ -360,13 +452,12 @@ using Thresholds = llvm::DenseMap<uint64_t, llvm::SmallVector<int64_t, 4>>;
 /// at a loop head are the ones the back edge preserves. A weakened bound
 /// rises to the next bound a branch condition states for the same pair
 /// instead, if there is one.
-static void widen(State &New, const State &Old, const Thresholds &Cands) {
-  if (!Old.Live || !New.Live)
-    return;
+static void widenBounds(Bounds &New, const Bounds &Old,
+                        const Thresholds &Cands) {
   llvm::SmallVector<uint64_t, 8> Del;
-  for (auto &[K, V] : New.D) {
-    auto It = Old.D.find(K);
-    if (It != Old.D.end() && V <= It->second)
+  for (auto &[K, V] : New) {
+    auto It = Old.find(K);
+    if (It != Old.end() && V <= It->second)
       continue;
     std::optional<int64_t> Next;
     if (auto C = Cands.find(K); C != Cands.end())
@@ -379,9 +470,17 @@ static void widen(State &New, const State &Old, const Thresholds &Cands) {
       Del.push_back(K);
   }
   for (uint64_t K : Del)
-    New.D.erase(K);
+    New.erase(K);
+}
+static void widen(State &New, const State &Old, const Thresholds &Cands) {
+  if (!Old.Live || !New.Live)
+    return;
+  widenBounds(New.D, Old.D, Cands);
   New.keepNonTermOf(Old);
-  New.keepHoldsOf(Old);
+  for (unsigned I = 0; I < New.Guards.size(); ++I)
+    if (New.Guards[I].K == State::Guard::Bounded &&
+        Old.Guards[I].K == State::Guard::Bounded)
+      widenBounds(New.Guards[I].D, Old.Guards[I].D, Cands);
 }
 
 //===--- Contracts
@@ -4084,7 +4183,8 @@ private:
   void assume(const Expr *E, bool Truth) {
     E = E->IgnoreParens();
     if (const VarDecl *Flag = flagShownNonZero(E, Truth))
-      releaseHolds(Flag);
+      if (auto X = intVar(Flag))
+        meetGuard(*X);
     if (const auto *CE = dyn_cast<ImplicitCastExpr>(E);
         CE &&
         (CE->getCastKind() == CK_IntegralToBoolean ||
@@ -5906,12 +6006,30 @@ private:
           checkRestrict(CE);
       }
       if (St->Live) {
+        auto [Written, Truth] = truthWrite(Elt);
+        std::optional<State> Before;
+        if (Written)
+          Before = *St;
         transfer(Elt);
         if (const auto *AS = dyn_cast<AttributedStmt>(Elt);
             AS && hasSpecificAttr<SafeCWhereAttr>(AS->getAttrs()))
           transferWhere(AS);
-        else
-          holdWritten(Elt);
+        if (Before && St->Live) {
+          VarId X = *intVar(Written);
+          State::Guard G = guardWith(*Before, X, Truth);
+          State Set;
+          Set.Live = G.K == State::Guard::Bounded;
+          Set.Deps = St->Deps;
+          Set.D = std::move(G.D);
+          Set.kill(X);
+          Set.addLE(X, Zero, 1);
+          Set.addLE(Zero, X, -1);
+          if (Set.Live)
+            G.D = std::move(Set.D);
+          else
+            G.set(State::Guard::None);
+          *St->guardOf(X) = std::move(G);
+        }
         armDone(Elt);
         nonTermAfter(Elt);
         snprintfAfter(Elt);
@@ -6106,92 +6224,33 @@ private:
     }
   }
 
-  /// A held fact: where X is not 0, Then is true. A _Where(!X || Then)
-  /// holds one, and so does a write 'X = Then' of a truth value.
-  struct HeldFact {
-    const VarDecl *X;
-    const Expr *Then;
-  };
-  /// Indexed as State::Holds, with HeldNames.
-  std::vector<HeldFact> HeldFacts;
-  std::vector<llvm::SmallVector<VarId, 3>> HeldNames;
-  /// By the statement or declaration that holds it.
-  llvm::DenseMap<const void *, std::optional<unsigned>> HeldIds;
-  unsigned Releasing = 0;
-  std::optional<unsigned> heldFact(const void *Key, const VarDecl *X,
-                                   const Expr *Then) {
-    auto [It, New] = HeldIds.try_emplace(Key);
-    if (!New)
-      return It->second;
-    auto XV = intVar(X);
-    if (!XV)
-      return std::nullopt;
-    llvm::SmallVector<VarId, 3> Names{*XV};
-    bool Pure = true;
-    std::function<void(const Expr *)> Walk = [&](const Expr *E) {
-      E = E->IgnoreParens();
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
-        if (isa<EnumConstantDecl>(DRE->getDecl()))
-          return;
-        const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
-        auto V = VD && VD != X ? intVar(VD) : std::nullopt;
-        if (!V || VD->getType().isVolatileQualified())
-          Pure = false;
-        else
-          Names.push_back(*V);
-        return;
-      }
-      if (const auto *CE = dyn_cast<CastExpr>(E)) {
-        if (!isa<ImplicitCastExpr>(CE) ||
-            !CE->getType()->isIntegralOrEnumerationType())
-          Pure = false;
-        else
-          Walk(CE->getSubExpr());
-        return;
-      }
-      if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
-        if (UO->getOpcode() != UO_LNot && UO->getOpcode() != UO_Minus)
-          Pure = false;
-        else
-          Walk(UO->getSubExpr());
-        return;
-      }
-      if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
-        if (BO->isAssignmentOp() || BO->getOpcode() == BO_Comma ||
-            !BO->getLHS()->getType()->isIntegralOrEnumerationType() ||
-            !BO->getRHS()->getType()->isIntegralOrEnumerationType())
-          Pure = false;
-        else {
-          Walk(BO->getLHS());
-          Walk(BO->getRHS());
-        }
-        return;
-      }
-      if (!isa<IntegerLiteral, CharacterLiteral, UnaryExprOrTypeTraitExpr>(E))
-        Pure = false;
-    };
-    Walk(Then);
-    if (!Pure)
-      return std::nullopt;
-    It->second = HeldFacts.size();
-    HeldFacts.push_back({X, Then});
-    HeldNames.push_back(std::move(Names));
-    return It->second;
-  }
-  void hold(unsigned Id) {
-    auto Pos = llvm::lower_bound(St->Holds, Id);
-    if (Pos == St->Holds.end() || *Pos != Id)
-      St->Holds.insert(Pos, Id);
-  }
-  void releaseHolds(const VarDecl *Flag) {
-    if (Releasing > 2)
+  /// Adds to the State what holds where flag X is not 0.
+  void meetGuard(VarId X) {
+    const State::Guard *G = St->guardOf(X);
+    if (!G || G->K == State::Guard::Unknown)
       return;
-    ++Releasing;
-    llvm::SmallVector<unsigned, 1> Ids(St->Holds);
-    for (unsigned Id : Ids)
-      if (HeldFacts[Id].X == Flag)
-        assume(HeldFacts[Id].Then, true);
-    --Releasing;
+    if (G->K == State::Guard::None) {
+      St->Live = false;
+      return;
+    }
+    Bounds Under = G->D;
+    for (auto &[K, V] : Under)
+      St->addLE(State::fst(K), State::snd(K), V);
+  }
+  /// The bounds of Base with E assumed true, as a Guard of flag X.
+  State::Guard guardWith(const State &Base, VarId X, const Expr *E) {
+    State Under = Base;
+    State *Saved = St;
+    St = &Under;
+    size_t NTemps = UsedTemps.size();
+    assume(E, true);
+    for (size_t I = NTemps; I < UsedTemps.size(); ++I)
+      killVar(UsedTemps[I]);
+    UsedTemps.resize(NTemps);
+    St = Saved;
+    if (!Under.Live)
+      return {X, State::Guard::None, {}};
+    return {X, State::Guard::Bounded, std::move(Under.D)};
   }
   /// The flag and the condition of a _Where(!x || cond), or none.
   static std::pair<const VarDecl *, const Expr *> whereGuard(const Expr *Cond) {
@@ -6221,14 +6280,19 @@ private:
     auto [Flag, Then] = whereGuard(Cond);
     if (!Flag)
       return assume(Then, true);
-    if (auto Id = heldFact(AS, Flag, Then))
-      hold(*Id);
+    auto X = intVar(Flag);
+    State::Guard *G = X ? St->guardOf(*X) : nullptr;
+    if (!G || G->K == State::Guard::None)
+      return;
+    State Under = *St;
+    Under.D = G->K == State::Guard::Bounded ? G->D : Bounds();
+    *G = guardWith(Under, *X, Then);
   }
-  /// A write 'x = E' of a truth value holds "x != 0, so E".
-  void holdWritten(const Stmt *Elt) {
+  /// The flag and the truth value of a write 'f = E' (or 'int f = E') of a
+  /// pure truth value E to a flag f, or none.
+  std::pair<const VarDecl *, const Expr *> truthWrite(const Stmt *Elt) const {
     const VarDecl *X = nullptr;
     const Expr *E = nullptr;
-    const void *Key = Elt;
     if (const auto *BO = dyn_cast<BinaryOperator>(Elt);
         BO && BO->getOpcode() == BO_Assign) {
       if (const auto *DRE =
@@ -6239,12 +6303,11 @@ private:
                DS && DS->isSingleDecl()) {
       X = dyn_cast<VarDecl>(DS->getSingleDecl());
       E = X ? X->getInit() : nullptr;
-      Key = X;
     }
-    if (!X || !E || !truthValued(E) || E->HasSideEffects(Ctx))
-      return;
-    if (auto Id = heldFact(Key, X, E))
-      hold(*Id);
+    if (!X || !E || !truthValued(E) || E->HasSideEffects(Ctx) ||
+        llvm::none_of(Flags, [&](const Flag &F) { return F.VD == X; }))
+      return {nullptr, nullptr};
+    return {X, E};
   }
 
   void report(const Obligation &O, const Failure &F);
@@ -6340,9 +6403,11 @@ void Analyzer::run() {
   State Entry;
   Entry.Live = true;
   Entry.Deps = &Deps;
-  Entry.HeldNames = &HeldNames;
   St = &Entry;
   entryFacts();
+  for (const Flag &F : Flags)
+    Entry.Guards.push_back({F.X, State::Guard::Bounded, Entry.D});
+  Entry.limitGuards();
   In[&G->getEntry()].push_back(Entry);
 
   Thresholds Cands;
@@ -6395,7 +6460,7 @@ void Analyzer::run() {
         Collect(BO->getRHS());
         return;
       }
-      if (!BO->isRelationalOp())
+      if (!BO->isRelationalOp() && BO->getOpcode() != BO_EQ)
         return;
       auto HeadValue = [&](const Expr *E) -> std::optional<Term> {
         E = Bare(E);
@@ -6468,6 +6533,10 @@ void Analyzer::run() {
       if (!HL || !HR)
         return;
       Term TL = *HL, TR = *HR;
+      if (BO->getOpcode() == BO_EQ) {
+        Record(TL, TR, 0);
+        return Record(TR, TL, 0);
+      }
       bool Strict = BO->getOpcode() == BO_LT || BO->getOpcode() == BO_GT;
       if (BO->getOpcode() == BO_GT || BO->getOpcode() == BO_GE)
         std::swap(TL, TR);
@@ -6522,6 +6591,10 @@ void Analyzer::run() {
         dropTemps();
         if (!Out.Live)
           continue;
+        if (auto Live = FlagLiveIn.find(Succ); Live != FlagLiveIn.end())
+          for (unsigned I = 0; I < Flags.size(); ++I)
+            if (!Live->second[I])
+              Out.Guards[I].set(State::Guard::Unknown);
         FlagKey K = keyOf(Out, Succ);
         llvm::SmallVector<State, 1> &List = In[Succ];
         auto Same = llvm::find_if(

@@ -121,22 +121,6 @@ int fact_from_the_previous_iteration(const unsigned char *__counted_by(n) p,
   return s;
 }
 
-int known_gap_fact_stated_again_in_a_loop(const unsigned char *__counted_by(n) p,
-                                          unsigned long n,
-                                          const int *__counted_by(m) c,
-                                          unsigned long m) {
-  int found = 0;
-  _Where(!found || n >= 4);
-  for (unsigned long i = 0; i < m; i++)
-    if (c[i] && n >= 4) {
-      found = 1;
-      _Where(!found || n >= 4);
-    }
-  if (found)
-    return p[3]; // expected-error {{Safe C cannot prove}} expected-note {{}}
-  return 0;
-}
-
 int volatile_flag_holds_nothing(const unsigned char *__counted_by(n) p,
                                 unsigned long n, unsigned long i) {
   volatile int f = (i < n);

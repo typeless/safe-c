@@ -65,3 +65,19 @@ int fact_proven_from_a_check(const unsigned char *__counted_by(n) p,
   _Where(n >= 2);
   return p[1];
 }
+
+int fact_stated_again_in_a_loop(const unsigned char *__counted_by(n) p,
+                                unsigned long n,
+                                const int *__counted_by(m) c,
+                                unsigned long m) {
+  int found = 0;
+  _Where(!found || n >= 4);
+  for (unsigned long i = 0; i < m; i++)
+    if (c[i] && n >= 4) {
+      found = 1;
+      _Where(!found || n >= 4);
+    }
+  if (found)
+    return p[3];
+  return 0;
+}
