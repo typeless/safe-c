@@ -3,10 +3,11 @@
 Source: [nothings/stb](https://github.com/nothings/stb) `6b5799b` (2026-11-19), `stb_image.h` v2.34, 7,812 lines. The pristine
 copy is the first commit of this directory, and `orig/` keeps it for the tests. Ported by an agent.
 
-Result: `stb_image.c` (the implementation, 11 lines of configuration around `stb_image.h`) compiles under `-fsafe-c` with
+Result: `stb_image.c` (the implementation, 11 lines of configuration around `stb_image.h`) compiles under `-fsafe-c`, with
+`-include safe-c/stb_image.c.h` (its types file, which the build must pass), with
 **ownership checking on** and no errors or warnings. There is one `__unsafe` function in the port. Every
-pixel and every failure reason is the same as the original's on 109 valid images and 90,000 damaged ones. Speed is 0.66x the
-original (0.62x the original with its NEON kernels).
+pixel and every failure reason is the same as the original's on 109 valid images and 90,000 damaged ones. Speed is 0.85x the
+original (0.79x the original with its NEON kernels), measured 2026-12-14 (Cost).
 
 ## Scope
 
@@ -70,6 +71,8 @@ Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, al
 | all | 0.66x |
 | all, against the original with its NEON kernels | 0.62x |
 | the port's sources built without Safe C (`CONFIG=system`) | 0.97x |
+
+The Static bounds edits (2026-12-14) change no speed: the same bench gives 0.85x for all images against the original without SIMD both at 7e72ccc, before them, and after them (0.80x and 0.79x against NEON). The table above is older than both.
 
 Hot functions without run-time checks (`__unsafe _No_bounds_checks`, the escape Safe C has for an audited hot loop,
 like Rust's `get_unchecked`), same bench, output still identical on all 109 images. Not applied in the port; measured on
@@ -157,8 +160,8 @@ around it: `stbi__png.idata` carries a count instead of bounds. Not fixed here (
 
 ## Static bounds (2026-12-14)
 
-stb_image still builds with runtime bounds: 569 sites are unproven (`../census.sh`), 582 before. The edit and the sites it
-leaves follow port-specification.md.
+stb_image still builds with runtime bounds: 553 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
+leave follow port-specification.md; the contracts are in `stb_image.h`, since the types-file form fails for this port (port-specification.md, Prerequisites by port).
 
 | | |
 |---|---|
@@ -167,5 +170,24 @@ leaves follow port-specification.md.
 | Closes | 15: 3464:29, 3464:42, 3476:25, 3483:17, 3484:33, 3485:33, 3650:24 (input reads); 3504, 3505, 3507 (2), 3515 (2) (`hv_2`'s input slices); 3957, 3958 (the call's rows of `plane` moved below their start) |
 | Opens | 2: the call at 3956, where the two rows of `plane` must hold `w_lores` bytes (they do: `w_lores` is the component's `x`, and a row is `w2 >= x` bytes) |
 | Tried, not made | `out` as `__counted_by(w * hs)`: with the inputs counted, it closes one site at the call and opens one, so the count stays 569. The 10 writes to `out` (3464, 3476 (2), 3480, 3481, 3484, 3485, 3487, 3488, 3650) say the prover does not know `out`'s bounds; with the count they would need `i < w * hs`, a product the prover does not keep. The call's `linebuf` (3956:28, moved below its start) stays unproven with `out` |
-| Left, a local alias | 6 reads through `h_2`'s `input = in_near` (3480, 3481 (2), 3487 (2), 3488) now say the prover does not know where `input` points in its bounds |
-| Not examined | the 9 other errors in `hv_2`'s slices (`out_n`, `in_near_n`, `in_far_n`: 3503, 3507 (2), 3511 (2), 3512, 3516, 3517, 3519) were there before and the edit does not touch them |
+| Left, a local alias | 6 reads through `h_2`'s `input = in_near` (3480, 3481 (2), 3487 (2), 3488) now say the prover does not know where `input` points in its bounds; the third edit closes them |
+| Not examined | 9 other errors in `hv_2`'s slices (`out_n`, `in_near_n`, `in_far_n`) were there before and the edit does not touch them; the third edit closes 3511 (2), and 7 remain (3503, 3507 (2), 3512, 3516, 3517, 3519) |
+
+Second edit, 569 to 560: contracts in `stb_image.h`. Without any one of them the count is higher: without `extend_receive`'s 563, `get_bits`'s 562, `out_row`'s 562, `decode_block`'s 561, `prog_dc`'s 561.
+
+| | |
+|---|---|
+| Edit | `_Pre(0 <= n && n < 16)` on `stbi__extend_receive`, `_Pre(0 <= n && n < 17)` on `stbi__jpeg_get_bits`, `_Pre(0 <= k && k < 4)` on `stbi__jpeg_out_row`, `_Pre(0 <= b && b < 4)` on `stbi__jpeg_decode_block` and `stbi__jpeg_decode_block_prog_dc` |
+| Cause | each indexes a table (`stbi__bmask`, `stbi__jbias`, `img_comp`, `dc_pred`) with a parameter its callers bound |
+| Closes | 2147, 2148, 2150 (`extend_receive`); 2160, 2161 (`get_bits`); 3875 (2) (`out_row`); 2208, 2209, 2210 (`decode_block`); 2264, 2265, 2266 (`prog_dc`) |
+| Opens | 4: the calls at 2955 and 2986 (`decode_block`) and 3024 and 3058 (`prog_dc`), whose `n` is a component index read from `z->order[]`, an array element the prover does not track. Gap row: untracked memory (closing-fact-gaps.md, facts on array contents); left unproven for Phase 2 |
+| Tried, not made | `_Post(return >= 0)` on `stbi__bit_reverse` (for `z->fast[j]` at 4192): its return, a shift of `stbi__bitreverse16(v)`, is not proven non-negative; 569 to 570 |
+
+Third edit, 560 to 553: the resampler pointer promises its width.
+
+| | |
+|---|---|
+| Edit | `resample_row_func` is declared at the kernel type (1941) as a pointer to a function with `_Pre(0 < w)`, the `resample_row_hv_2_kernel` field takes that type, and each of the four kernels has `_Pre(0 < w)` in `safe-c/stb_image.c.h`, the port's types file, which restates `stbi_uc`. One change: a kernel without the `_Pre` does not convert to the pointer (`a call through the converted pointer would not prove` it), and `_Pre` cannot go on the function type itself (`_Pre and _Post apply to a function or a pointer to a function`) |
+| Cause | `h_2` and `hv_2` read their first one or two inputs before any test of `w`; `w` is `w_lores`, at least 1 |
+| Closes | 8: the 6 `input` reads in `h_2` (3480, 3481 (2), 3487 (2), 3488); 3511 (2), `hv_2`'s first input reads |
+| Opens | 1: the call at 3956, `0 < r->w_lores`; `w_lores` is `(img_x + hs - 1) / hs` (3928) with `img_x >= 1`, a quotient the prover does not bound below. Gap row: transfer (division); the source has the fact, so the site stays unproven for Phase 2 (port-specification.md) |

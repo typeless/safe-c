@@ -1,6 +1,6 @@
 # Port specification: Phase 1 of closing the fact gaps (design, 2026-12-14)
 
-Status: a design; built on puff and cJSON (their PORT.md, Static bounds), lwrb examined. Phase 1 of
+Status: a design; built on puff, cJSON, inih and stb_image (their PORT.md, Static bounds), lwrb and parson examined. Phase 1 of
 closing-fact-gaps.md. Line numbers are before the Phase 1 edits.
 
 ## Problem
@@ -38,10 +38,14 @@ All in closing-fact-gaps.md unless named.
 ## Edit classes
 
 1. `_Pre`, `_Post`, `_Writes` in the port's types files, `_Invariant` in
-   its source (R2).
+   its source (R2); a `_Pre` on a pointer-to-function type goes where the
+   type is declared, and each function converted to it carries the same
+   `_Pre` (static-bounds.md, Contracts).
 2. `__counted_by` (`__counted_by_or_null` for a nullable pointer) on a parameter, a field, a local or a function's
    result, in place of `__indexable`, `__bidi_indexable` or no attribute
-   (R3). A contract cannot give a pointer bounds (static-bounds.md,
+   (R3); `__single` on a local that only ever holds one object (cJSON's
+   `tail`: `__counted_by_or_null(1)` closes 5 of its 10 sites and opens 10,
+   136 against 121). A contract cannot give a pointer bounds (static-bounds.md,
    Contracts: "Anything else is an error at the annotation (... a
    pointer)"), and `__counted_by` gives the count (static-bounds.md,
    Prover (phase 1), Sources). Sites of each kind: parameter `out`, stb_image.h
@@ -103,10 +107,21 @@ row (R5). A site not examined stays in the Phase 0 table.
 - Every port's first types file: `ports/census.sh` passes
   `safe-c/<source>.h`, but `test-ports.sh` passes one types file by name
   (parson's), so each new types file needs a line in the gate.
-- stb_image (582 sites): the header types-file form is not yet tried for
-  a source that defines macros before its first `#include`
-  (static-bounds.md, Types files for a codebase), and neither script
-  passes a header's types file.
+- stb_image (582 sites): its types file `safe-c/stb_image.c.h` restates
+  `stbi_uc` and holds contracts on functions whose parameters name only
+  it; the gate's builds and `test/run.sh` and `test/cve.sh` pass it. A
+  contract on a function whose parameters name a struct type the header
+  defines is written in `stb_image.h`, as lz4's are in `lz4.c`
+  (ports/lz4/PORT.md, Static bounds). Measured 2026-12-14 with one `_Pre`
+  on `stbi__extend_receive`: a types file read before the header cannot
+  name `stbi__context` or `stbi__jpeg_scan`, which are typedefs of
+  unnamed structs defined in the header (209 other errors, from `typedef
+  redefinition with different types`); a types file that defines the
+  macros and includes the header puts the contract after the function's
+  definition (`gets a contract after it is used or defined`) and defines
+  the implementation twice (190 other errors).
+- inih: its types file is `safe-c/ini.c.h`, and `test-ports.sh` passes it
+  to each inih build.
 
 ## Pilot: puff (measured on a copy)
 

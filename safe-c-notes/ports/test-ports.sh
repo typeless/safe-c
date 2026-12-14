@@ -20,7 +20,7 @@ ulimit -s 65520
 # cJSON.c under ownership (its tests include a test framework, so they run without).
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -include "$here/parson/safe-c/parson.c.h" "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
-"$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
+"$safec" -fsafe-c -fsafe-c-bounds=runtime -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -include "$here/stb_image/safe-c/stb_image.c.h" "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
 # heatshrink and minmea build in static bounds mode (no checks at run time);
 # each run.sh tests that build against the original.
 for f in heatshrink_decoder heatshrink_encoder; do
@@ -69,7 +69,7 @@ run_inih() { # name, compiler command
     total=$((total + 1))
     local exe=$out/$name-inih-$base
     # shellcheck disable=SC2086
-    if $cc $flags -o "$exe" "$port/ini.c" "$port/tests/$src" 2>"$exe.log" &&
+    if $cc $flags -o "$exe" -include "$port/safe-c/ini.c.h" "$port/ini.c" "$port/tests/$src" 2>"$exe.log" &&
       (cd "$port/tests" && perl -e 'alarm 60; exec @ARGV' "$exe" </dev/null >"$exe.out" 2>&1) &&
       cmp -s "$port/tests/baseline_$base.txt" "$exe.out"; then
       pass=$((pass + 1))

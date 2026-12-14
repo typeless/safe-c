@@ -133,7 +133,7 @@ must.
 
 | Census line | Sites | Gap row or next step | Decided |
 |---|---|---|---|
-| `skip bounds` | 305 | modeling: a pointer whose bounds the prover does not know; Phase 1 annotation | yes (no function gave up or had no CFG) |
+| `skip bounds` | 305 | modeling: a pointer whose bounds the prover does not know; Phase 1 annotation, which closes only some (Phase 1 result) | yes (no function gave up or had no CFG) |
 | `skip kind` | 89 | census extension: 44 terminator steps, 35 indexable arithmetic, 10 terminator searches | yes |
 | `skip form`, `skip node` | 0 | | |
 | `carried` | 128 | the loop's own write breaks the fact on the next pass, found without widening: transfer or domain, or no check in the source | hand read |
@@ -172,6 +172,40 @@ harnesses, which must still build. A `_Pre` the callers cannot prove
 marks a site with no check in the source: the check goes in the callee or
 the callers.
 
+### Phase 1 result (2026-12-14)
+
+Each port's edits, the sites they close and open, and the sites examined
+and left are in its PORT.md, Static bounds; the classes are
+port-specification.md's.
+
+| Port | Before | After | Edits |
+|---|---|---|---|
+| puff | 25 | 21 | an `_Invariant`, an initializer, a test rewritten so it cannot wrap |
+| cJSON | 146 | 121 | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
+| inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
+| stb_image | 582 | 553 | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer |
+| lwrb | 17 | 17 | none (6 `other` errors, before and after) |
+| parson | 158 | 158 | none: the invariant tried raised the count |
+| total | 964 | 903 | |
+
+Sites left by a gap the existing annotations cannot state, read at the
+site or at the pointer's declaration:
+
+| Gap | Sites | Where |
+|---|---|---|
+| Products, of two variables or by a constant | 11 read at the site; 118 more by the count their pointer would need, read at the declaration only | stb_image: the 10 `out` writes in the resample kernels (`i < w * hs`); cJSON: `ensure`'s last return (`total * 2`). By declaration: stb_image `dest` 36 and `src` 30 (`stbi__convert_format`, rows at `j * x * img_n`), `p` 31 (`z->out`, `img_x * img_y * out_n` bytes), `cur` 21 (`filter_buf + (j & 1) * img_width_bytes`) |
+| A result that points into an argument | 11 | inih `start` and `end`, set from three functions that return a pointer into their argument found by a terminator scan |
+| Facts on array contents | 4 | stb_image 2955, 2986, 3024, 3058: a `_Pre` call whose argument is read from `z->order[]` |
+| Division | 1 | stb_image 3956: `w_lores = (img_x + hs - 1) / hs`, at least 1 |
+| A C library function's result bound | 1 | inih 215: `strlen(abyss)` below the buffer's size |
+
+The error text "does not know where Q points in its bounds" (101 sites
+now) is not a prover defect by itself: in a reduced probe, a local set
+from a counted parameter at offset 0 proves `a[0]` once the count is
+known to be above 0; without that fact the error has this text, though
+the offset is known and the count is not. In stb_image's `h_2` such reads
+had no fact that `w >= 1`, which a `_Pre` gave.
+
 ## Phase 2 onward: one element per phase, in the order of the Phase 0 counts
 
 An element is built when Phase 0 counts port sites it would close; its
@@ -196,6 +230,8 @@ corpus sign-off rule).
 | Global and module invariants | untracked memory | none counted |
 | Facts on array contents (every `a[k]` below n), as a domain or an annotation form, chosen in its design note | untracked memory | stb_image 2955, 2986 (`n = z->order[0]` or `z->order[k]`, and `ha`, read from array elements; the lines hold other unproven accesses too); `a[i].pos` gets an invariant only for the write checked (static-bounds.md, Invariants) |
 | Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, a `_Pre` |
+| Products of two variables and by a constant | domain | 11 sites read, 118 by declaration (Phase 1 result) |
+| An annotation that a result points into an argument's bounds, as a new form chosen in its design note | modeling | inih 11 (Phase 1 result) |
 | Wrapped intervals | transfer | none counted |
 | Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |
 | Widening: thresholds exist; delayed widening, narrowing after the widened fixpoint, and lookahead widening are new | widening | none counted. The widened heads stb_image 2109 and 4269 have no test on the index in the loop, so they are sites with no check in the source |

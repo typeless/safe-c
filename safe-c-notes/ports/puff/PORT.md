@@ -43,6 +43,8 @@ other memory.
 | the port built without Safe C (no checks) | 341 | 0.99x |
 | zlib's inflate | 1,912 to 1,967 | 5.6x to 5.75x |
 
+The Static bounds edits (2026-12-14) change no measured speed: on the first 40 of clang's `clang/lib/Sema/*.cpp` files in `ls` order (5,467,105 bytes), best of 7, the port at 7e72ccc ran at 0.98x the original and the port after them at 1.01x; a second reviewer, on all of them (14.4 MB), measured 0.97x for both.
+
 All of the 14% was the checks in one loop, and checking each copy's slices once took all of it back. With the distance check deleted,
 the slice version still traps, at the slice.
 

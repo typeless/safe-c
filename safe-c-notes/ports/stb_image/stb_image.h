@@ -1938,7 +1938,7 @@ typedef struct
 
 typedef void stbi__idct_kernel(stbi_uc *__indexable out, int out_stride, short data[64]);
 typedef void stbi__ycbcr_kernel(stbi_uc *__indexable out, const stbi_uc *__indexable y, const stbi_uc *__indexable pcb, const stbi_uc *__indexable pcr, int count, int step);
-typedef void stbi__resample_kernel(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs);
+typedef void stbi__resample_kernel(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs); typedef void (*resample_row_func)(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs) _Pre(0 < w);
 
 typedef struct
 {
@@ -1982,7 +1982,7 @@ typedef struct
 // kernels
    stbi__idct_kernel *idct_block_kernel;
    stbi__ycbcr_kernel *YCbCr_to_RGB_kernel;
-   stbi__resample_kernel *resample_row_hv_2_kernel;
+   resample_row_func resample_row_hv_2_kernel;
 } stbi__jpeg;
 
 static int stbi__build_huffman(stbi__huffman *h, const int *__counted_by(16) count)
@@ -2135,7 +2135,7 @@ static const int stbi__jbias[16] = {0,-1,-3,-7,-15,-31,-63,-127,-255,-511,-1023,
 
 // combined JPEG 'receive' and JPEG 'extend', since baseline
 // always extends everything it receives.
-stbi_inline static int stbi__extend_receive(stbi__context *ctx, stbi__jpeg_scan *j, int n)
+stbi_inline static int stbi__extend_receive(stbi__context *ctx, stbi__jpeg_scan *j, int n) _Pre(0 <= n && n < 16)
 {
    unsigned int k;
    int sgn;
@@ -2151,7 +2151,7 @@ stbi_inline static int stbi__extend_receive(stbi__context *ctx, stbi__jpeg_scan 
 }
 
 // get some unsigned bits
-stbi_inline static int stbi__jpeg_get_bits(stbi__context *ctx, stbi__jpeg_scan *j, int n)
+stbi_inline static int stbi__jpeg_get_bits(stbi__context *ctx, stbi__jpeg_scan *j, int n) _Pre(0 <= n && n < 17)
 {
    unsigned int k;
    if (j->code_bits < n) stbi__grow_buffer_unsafe(ctx, j);
@@ -2192,7 +2192,7 @@ static const stbi_uc stbi__jpeg_dezigzag[64+15] =
 };
 
 // decode one 64-entry block--
-static int stbi__jpeg_decode_block(stbi__context *ctx, stbi__jpeg_scan *j, short *__counted_by(64) data, const stbi__huffman *hdc, const stbi__huffman *hac, const stbi__int16 *__counted_by(1 << FAST_BITS) fac, int b, const stbi__uint16 *__counted_by(64) dequant)
+static int stbi__jpeg_decode_block(stbi__context *ctx, stbi__jpeg_scan *j, short *__counted_by(64) data, const stbi__huffman *hdc, const stbi__huffman *hac, const stbi__int16 *__counted_by(1 << FAST_BITS) fac, int b, const stbi__uint16 *__counted_by(64) dequant) _Pre(0 <= b && b < 4)
 {
    int diff,dc,k;
    int t;
@@ -2247,7 +2247,7 @@ static int stbi__jpeg_decode_block(stbi__context *ctx, stbi__jpeg_scan *j, short
    return 1;
 }
 
-static int stbi__jpeg_decode_block_prog_dc(stbi__context *ctx, stbi__jpeg_scan *j, short *__counted_by(64) data, const stbi__huffman *hdc, int b)
+static int stbi__jpeg_decode_block_prog_dc(stbi__context *ctx, stbi__jpeg_scan *j, short *__counted_by(64) data, const stbi__huffman *hdc, int b) _Pre(0 <= b && b < 4)
 {
    int diff,dc;
    int t;
@@ -3451,7 +3451,7 @@ static int stbi__decode_jpeg_image(stbi__context *s, stbi__jpeg *j)
 // Safe C port: a resampler writes its row into out and returns nothing
 // (returning in_near or out was a pointer that could be either); a component
 // that needs no resampling has none, and its row is read from its plane
-typedef stbi__resample_kernel *resample_row_func;
+
 
 #define stbi__div4(x) ((stbi_uc) ((x) >> 2))
 
@@ -3870,7 +3870,7 @@ static const stbi_uc stbi__no_row[1] = { 0 };
 // Safe C port: the row component k produced this time: its line buffer, or,
 // when it is not resampled, the row of its plane at off (stb_image kept the
 // pointer the resampler returned)
-static const stbi_uc *__indexable stbi__jpeg_out_row(const stbi__jpeg *z, int k, const stbi__resample *r, int off)
+static const stbi_uc *__indexable stbi__jpeg_out_row(const stbi__jpeg *z, int k, const stbi__resample *r, int off) _Pre(0 <= k && k < 4)
 {
    const stbi_uc *_Nullable p = r->resample ? z->img_comp[k].linebuf : z->img_comp[k].data;
    if (!p) return stbi__no_row; // never: both are made before the rows are

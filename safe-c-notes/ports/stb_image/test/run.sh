@@ -32,7 +32,7 @@ trap 'rm -rf "$out"' EXIT
 cap=-DSTBI_MAX_DIMENSIONS=4096
 w="-O2 -w -Wno-nullability-completeness $cap"
 # shellcheck disable=SC2086
-$port $w -c stb_image.c -o "$out/port.o"
+$port $w -include safe-c/stb_image.c.h -c stb_image.c -o "$out/port.o"
 # shellcheck disable=SC2086
 /usr/bin/clang $w -c test/orig.c -o "$out/orig.o"
 # shellcheck disable=SC2086
@@ -59,7 +59,7 @@ fi
 # shellcheck disable=SC2086
 $asan $w -c test/orig.c -o "$out/orig-asan.o"
 # shellcheck disable=SC2086
-$asan $w -c stb_image.c -o "$out/port-asan.o"
+$asan $w -include safe-c/stb_image.c.h -c stb_image.c -o "$out/port-asan.o"
 # shellcheck disable=SC2086
 $asan $w test/diff.c "$out/port-asan.o" "$out/orig-asan.o" -o "$out/judge"
 n=${1:-5000}; seed=${SEED:-1}; start=0; traps=0

@@ -2910,7 +2910,7 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_CreateIntArray(const int *_Nullable 
     size_t i = 0;
     cJSON *_Nullable _Owned n = NULL;
     cJSON *_Nullable _Owned a = NULL;
-    cJSON *_Nullable tail = NULL;
+    cJSON *__single _Nullable tail = NULL;
 
     if ((count < 0) || (numbers == NULL))
     {
@@ -2951,7 +2951,7 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_CreateFloatArray(const float *_Nulla
     size_t i = 0;
     cJSON *_Nullable _Owned n = NULL;
     cJSON *_Nullable _Owned a = NULL;
-    cJSON *_Nullable tail = NULL;
+    cJSON *__single _Nullable tail = NULL;
 
     if ((count < 0) || (numbers == NULL))
     {
@@ -2992,7 +2992,7 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_CreateDoubleArray(const double *_Nul
     size_t i = 0;
     cJSON *_Nullable _Owned n = NULL;
     cJSON *_Nullable _Owned a = NULL;
-    cJSON *_Nullable tail = NULL;
+    cJSON *__single _Nullable tail = NULL;
 
     if ((count < 0) || (numbers == NULL))
     {
@@ -3040,7 +3040,7 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_CreateStringArray(const char *_Unche
     size_t i = 0;
     cJSON *_Nullable _Owned n = NULL;
     cJSON *_Nullable _Owned a = NULL;
-    cJSON *_Nullable tail = NULL;
+    cJSON *__single _Nullable tail = NULL;
 
     if ((count < 0) || (strings == NULL))
     {
@@ -3087,7 +3087,7 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_Duplicate(const cJSON *item, cJSON_b
  cJSON *_Owned _Nullable cJSON_Duplicate_rec(const cJSON *_Nullable item, size_t depth, cJSON_bool recurse)
 {
     cJSON *_Nullable _Owned newitem = NULL;
-    cJSON *_Nullable tail = NULL;
+    cJSON *__single _Nullable tail = NULL;
     const cJSON *_Nullable child = NULL;
 
     /* Bail on bad ptr */

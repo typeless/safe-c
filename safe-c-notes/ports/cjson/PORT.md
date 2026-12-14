@@ -184,8 +184,8 @@ an item that is not a child; Duplicate copies a constant key.
 
 ## Static bounds (2026-12-14)
 
-cJSON still builds with runtime bounds: 131 sites are unproven (`../census.sh`), 146 before. The edit and the sites it
-leaves follow port-specification.md.
+cJSON still builds with runtime bounds: 121 sites are unproven (`../census.sh`), 146 before. The edits and the sites they
+leave follow port-specification.md.
 
 | | |
 |---|---|
@@ -197,3 +197,13 @@ leaves follow port-specification.md.
 | Left, domain | the last return of `ensure`: `length` is `total * 2` or `INT_MAX`, with `total = needed + offset + 1 <= INT_MAX`, so `needed` bytes are there, but the prover keeps no product by a constant and no sum of two variables. A test that never fails would close it; the design review sent it to a prover change instead (closing-fact-gaps.md, Problem: an abstraction gap) |
 | Left, bounds now known | 24 of the 36 keep an error that names the offset, not the bounds: 15 end `carried` (a loop's own write), 8 `never`, 1 `call+kill`; among them `print_string_ptr`'s `output`, set from `ensure` in two places |
 | Against upstream's tests | 18 of 18 under Safe C, the system compiler and ASan |
+
+Second edit, 131 to 121.
+
+| | |
+|---|---|
+| Edit | the five `tail` locals, in `cJSON_CreateIntArray`, `cJSON_CreateFloatArray`, `cJSON_CreateDoubleArray`, `cJSON_CreateStringArray` and `cJSON_Duplicate`, are `cJSON *__single _Nullable` |
+| Cause | `tail` holds `a->child` or `append_after`'s result, one item each, and is passed to `append_after` and `set_tail`, whose parameters are single pointers; as a `__bidi_indexable` local its bounds were not known there (`skip bounds`) |
+| Closes | 10: 2938, 2943, 2979, 2984, 3020, 3025, 3068, 3073, 3150, 3154 |
+| Opens | none |
+| Tried, not made | `__counted_by_or_null(1)` on the same locals: 136; it closes 5 of the 10 and opens 10 (`a->child`'s bounds unknown, and `n` and `newchild` not shown to point to a whole element) |

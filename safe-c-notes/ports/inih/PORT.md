@@ -247,3 +247,23 @@ reader struct is a `_View`, `line`, `new_line` and `file` are `_Owned`, and `rea
 (it takes `line` even when it fails, so out of memory leaks the line buffer; upstream frees it). One function in each of two tests is
 `__unsafe` (`void *` back to `int *`). Five planted bugs (double close, use after close, use after free, a pointer kept
 across realloc, a changed view pointer) are rejected.
+
+## Static bounds (2026-12-14)
+
+inih still builds with runtime bounds: 33 sites are unproven (`../census.sh`), 36 before. The edits and the sites they
+leave follow port-specification.md.
+
+| | |
+|---|---|
+| Edit 1 | `_Invariant(offset <= length)` on `ini_source` |
+| Cause | the string reader tests `src->offset != src->length` before `src->string[src->offset++]`; with the invariant that test gives `offset < length` |
+| Closes | 131 |
+| Edit 2 | `_Pre(0 < size)` on `ini_strncpy0`, in `safe-c/ini.c.h`, which `test-ports.sh` now passes to each inih build |
+| Cause | `ini_strncpy0` writes `dest[i]` with `i < size - 1`, and `dest[i]` after the loop: both need `size >= 1`; its three callers pass `sizeof` of an array |
+| Closes | 107, 108 (`dest[i]`) |
+| Opens | none: the three callers pass `sizeof` of an array |
+| Tried, not made | `i + 1 < size` in place of `i < size - 1`: with the `_Pre` it closes nothing more |
+| Left, results of string scans | 11 at `start` and `end` (230-274): they are set from `ini_lskip`, `ini_rstrip` and `ini_find_chars_or_comment`, which return a pointer into their argument found by a terminator scan; no existing annotation says a result points into an argument's bounds. Gap row: modeling |
+| Left, terminator scans | 8 in the scan helpers (64-87: the pointer may be outside its bounds after a step), 8 terminator searches (187, 214, 242 (3), 283 (3)), 3 moves below the start (242, 283 (2)), 2 reads of `src` in `ini_strncpy0` (106, 107). Gap row: the `skip kind` terminator rows (closing-fact-gaps.md, Phase 0 result) |
+| Left, string length | 215: `abyss[abyss_len - 1]` with `abyss_len = strlen(abyss)`; the prover does not bound `strlen`'s result by the buffer. Gap row: call effect (a result bound on a C library function) |
+

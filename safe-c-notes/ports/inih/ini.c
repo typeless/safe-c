@@ -54,7 +54,7 @@ typedef struct _View {
     const char* _Nullable __counted_by_or_null(length) string; /* INI_SOURCE_STRING */
     size_t length;
     size_t offset;                        /* bytes of string already read */
-} ini_source;
+} _Invariant(offset <= length) ini_source;
 
 /* Strip whitespace chars off end of given string, in place. end must be a
    pointer to the NUL terminator at the end of the string. Return s. */

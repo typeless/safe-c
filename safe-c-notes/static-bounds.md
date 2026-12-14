@@ -391,16 +391,20 @@ as long as no call or definition came before it, and the header's include
 guard makes the source's own `#include` a no-op. The header form is
 tested only on two-file probes. A header whose inline function calls the
 function before the restatement fails: the inline call is unproven and
-the restatement is `contract-late`. Not yet tried: a source that defines
-macros before its first `#include` (such as stb_image's
-`STB_IMAGE_IMPLEMENTATION`; `-include` reads the header before them), and
-the relative path a types file named like its header must use to include
-it. A shadowing header on
+the restatement is `contract-late`. A source that defines macros before
+its first `#include` (stb_image's `STB_IMAGE_IMPLEMENTATION`; `-include`
+reads the types file before them) works for functions whose parameters
+name types the types file can restate, and fails for a type the header
+defines as an unnamed struct (`typedef redefinition with different
+types`); a types file that includes the header itself puts the contract
+after the definition (`contract-late`) (port-specification.md,
+Prerequisites by port). Not yet tried: the relative path a types file
+named like its header must use to include it. A shadowing header on
 `-I safe-c` with `#include_next`, as libc's types files are, does not work
 for a codebase: a source includes its own headers with quotes from the same
 directory, which the compiler searches before any `-I` path. A source
 file's own `static` functions are declared in `safe-c/<file>.c.h`, passed
-to that file's compile only; it holds each function's first declaration,
+to that file's compile (a gate line that builds the file and its tests in one command, as parson's and inih's do, passes it to the tests too, which declare the `static` function and do not use it); it holds each function's first declaration,
 so its contract is in place before any use (no `contract-late`). The build
 passes these flags; the driver does not look for `safe-c/`. A caller proves with the
 callee's `_Post` alone, never with its body, and the callee's body is

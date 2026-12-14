@@ -22,7 +22,7 @@ fail=0; repro=0; asan_n=0; traps=0; rejects=0; mutants=0
 build_orig() { $asan -DSTB_H="\"$2\"" -c test/impl.c -o "$out/$1.o" && $asan test/cve.c "$out/$1.o" -o "$out/$1"; }
 # build_port NAME DIR: the cve driver around the port in DIR, under Safe C
 build_port() {
-  $safec -O2 -w -c "$2/stb_image.c" -o "$out/$1.o" 2>"$out/$1.log" &&
+  $safec -O2 -w -include "$2/safe-c/stb_image.c.h" -c "$2/stb_image.c" -o "$out/$1.o" 2>"$out/$1.log" &&
     /usr/bin/clang -O2 -w test/cve.c "$out/$1.o" -o "$out/$1"
 }
 outcome() { # BIN ARGS...: one line saying what happened
@@ -66,6 +66,7 @@ EOF
 mutate() {
   mkdir -p "$out/$1"
   cp stb_image.c safec.h "$out/$1/"
+  mkdir -p "$out/$1/safe-c" && cp safe-c/stb_image.c.h "$out/$1/safe-c/"
   cp "$2" "$out/$1/stb_image.h"
   perl -0pi -e "$3" "$out/$1/stb_image.h"
   if cmp -s "$2" "$out/$1/stb_image.h"; then echo "  FAIL: mutant $1 no longer applies"; fail=1; return 1; fi
