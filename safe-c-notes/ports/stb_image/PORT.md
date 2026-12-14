@@ -160,7 +160,7 @@ around it: `stbi__png.idata` carries a count instead of bounds. Not fixed here (
 
 ## Static bounds (2026-12-14)
 
-stb_image still builds with runtime bounds: 553 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
+stb_image still builds with runtime bounds: 551 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
 leave follow port-specification.md; the contracts are in `stb_image.h`, since the types-file form fails for this port (port-specification.md, Prerequisites by port).
 
 | | |
@@ -191,3 +191,16 @@ Third edit, 560 to 553: the resampler pointer promises its width.
 | Cause | `h_2` and `hv_2` read their first one or two inputs before any test of `w`; `w` is `w_lores`, at least 1 |
 | Closes | 8: the 6 `input` reads in `h_2` (3480, 3481 (2), 3487 (2), 3488); 3511 (2), `hv_2`'s first input reads |
 | Opens | 1: the call at 3956, `0 < r->w_lores`; `w_lores` is `(img_x + hs - 1) / hs` (3928) with `img_x >= 1`, a quotient the prover does not bound below. Gap row: transfer (division); the source has the fact, so the site stays unproven for Phase 2 (port-specification.md) |
+
+Fourth edit, 553 to 551, and the other contracts the errors suggest (each tried over the 553 of the third edit).
+
+| | |
+|---|---|
+| Edit | `_Invariant(bgindex < 256)` on `stbi__gif` |
+| Cause | `bgindex` is `stbi__get8`'s result or -1, and the two `pal[g->bgindex]` reads follow `bgindex >= 0` |
+| Closes | 6631, 6692 |
+| Opens | none |
+| Tried, not made | `_Pre(depth >= 0)` on `stbi__create_png_image_raw`: closes 4833 and opens its two calls (4911, 4928), 554 |
+| Tried, not made | `_Post(return <= 255)` on `stbi__get8`, for `pal[v]` at 5712-5714: closes nothing, 553; the cause is not traced |
+| Tried, not made | `_Invariant(0 <= tq && tq < 4)` on `struct stbi__jpeg_comp`, for `dequant[tq]` at 2955, 2986, 3098: closes nothing and opens the write at 3288, which stores `stbi__get8(s)` before testing it, 554 |
+| Not made | `_Invariant(0 <= depth && depth < 9)` on `stbi__png`, for 5221: false, since `depth` is 16 for a 16-bit PNG; 5221 is on the path where `depth` is not 16, a fact on a field tested at 5163 before calls |

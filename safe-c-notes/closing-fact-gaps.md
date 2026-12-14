@@ -183,21 +183,43 @@ port-specification.md's.
 | puff | 25 | 21 | an `_Invariant`, an initializer, a test rewritten so it cannot wrap |
 | cJSON | 146 | 121 | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
 | inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
-| stb_image | 582 | 553 | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer |
+| stb_image | 582 | 551 | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
 | lwrb | 17 | 17 | none (6 `other` errors, before and after) |
 | parson | 158 | 158 | none: the invariant tried raised the count |
-| total | 964 | 903 | |
+| total | 964 | 901 | |
 
 Sites left by a gap the existing annotations cannot state, read at the
 site or at the pointer's declaration:
 
 | Gap | Sites | Where |
 |---|---|---|
-| Products, of two variables or by a constant | 11 read at the site; 118 more by the count their pointer would need, read at the declaration only | stb_image: the 10 `out` writes in the resample kernels (`i < w * hs`); cJSON: `ensure`'s last return (`total * 2`). By declaration: stb_image `dest` 36 and `src` 30 (`stbi__convert_format`, rows at `j * x * img_n`), `p` 31 (`z->out`, `img_x * img_y * out_n` bytes), `cur` 21 (`filter_buf + (j & 1) * img_width_bytes`) |
+| Products, of two variables or by a constant | 11 | stb_image: the 10 `out` writes in the resample kernels (`i < w * hs`); cJSON: `ensure`'s last return (`total * 2`) |
 | A result that points into an argument | 11 | inih `start` and `end`, set from three functions that return a pointer into their argument found by a terminator scan |
 | Facts on array contents | 4 | stb_image 2955, 2986, 3024, 3058: a `_Pre` call whose argument is read from `z->order[]` |
 | Division | 1 | stb_image 3956: `w_lores = (img_x + hs - 1) / hs`, at least 1 |
 | A C library function's result bound | 1 | inih 215: `strlen(abyss)` below the buffer's size |
+| A result bound through a parameter's field, on some returns | 2 | parson 688 and 716: `json_object_get_cell_ix` returns an index below `object->cell_capacity`, or `OBJECT_INVALID_IX` with `*out_found` false; 742 and 746 (`cells[i]`, from `i = cell`) also need it |
+
+Not examined: 118 stb_image sites whose pointers would need a product as
+their count (`dest` 36 and `src` 30 in `stbi__convert_format`, `p` 31 from
+`z->out`, `cur` 21 from `filter_buf`), read at the declaration only; `cur`
+cannot take a count without a rewrite, since its count must be declared
+in its own scope. The other `out` sites in stb_image (53); 70 sites with
+"the buffer passed to the C library function" in four ports (lwrb's 12
+`?:` sites among them); and the rows other ports' PORT.md leave (lwrb: 5 atomic-index sites;
+cJSON: 24 accesses whose bounds are now known and whose offset is not).
+
+A count `n + 1` on `size_t n`: in a reduced probe, `s[n]` after
+`s = get(n + 1)` is unproven and `s[n - 1]` after `get(n)` with `n > 0`
+proves; `n + 1` can wrap to 0. cJSON's `number_c_string` (482-491) has
+this shape.
+
+The census rows at Phase 0 and now (same flags; a site moves between
+rows when an edit changes what the prover knows of it): `skip bounds` 305
+to 246; `skip kind` 89 to 94; `carried` 128 to 144; `unbounded` 18 to 18;
+`merge` 8 to 8; `call` 2 to 3; `never` with a `gone` at a node 69 to 74,
+`gone` only before 105 to 106; `element` or `global` root 99 to 93; other
+roots (the Phase 1 row) 141 to 115. Total 964 to 901.
 
 The error text "does not know where Q points in its bounds" (101 sites
 now) is not a prover defect by itself: in a reduced probe, a local set
@@ -229,9 +251,9 @@ corpus sign-off rule).
 | `callEffect` uses `_Writes` for path facts: a call kills only the paths whose objects meet the listed arguments' objects (`callWrites` feeds only `killNulsMeeting` today; `checkWrites` checks the callee's body); then `_Writes` names fields and globals | call effect | parson 2136: `array->items[ix]` is counted by `capacity` and the code compares `ix` with `count`. With `_Invariant(count <= capacity)` a reduced copy proves the access before the call `json_value_free(...)` and not after it (`drop call@` at the call): the call kills the path fact `ix < count`. Its callee would need a `_Writes` its body passes. The 5 port `call` lines are not evidence: 3 are lz4 lines in `__unsafe` code, and cJSON 260 and parson 1529 lose a terminator fact (`killNulsMeeting`), which `_Writes` already frames |
 | Global and module invariants | untracked memory | none counted |
 | Facts on array contents (every `a[k]` below n), as a domain or an annotation form, chosen in its design note | untracked memory | stb_image 2955, 2986 (`n = z->order[0]` or `z->order[k]`, and `ha`, read from array elements; the lines hold other unproven accesses too); `a[i].pos` gets an invariant only for the write checked (static-bounds.md, Invariants) |
-| Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, a `_Pre` |
-| Products of two variables and by a constant | domain | 11 sites read, 118 by declaration (Phase 1 result) |
-| An annotation that a result points into an argument's bounds, as a new form chosen in its design note | modeling | inih 11 (Phase 1 result) |
+| Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, which holds only when `json_object_get_cell_ix` sets `*out_found` (Phase 1 result) |
+| Products of two variables and by a constant | domain | 11 sites (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
+| An annotation that a result points into an argument's bounds, as a new form chosen in its design note | modeling | inih 11 (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
 | Wrapped intervals | transfer | none counted |
 | Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |
 | Widening: thresholds exist; delayed widening, narrowing after the widened fixpoint, and lookahead widening are new | widening | none counted. The widened heads stb_image 2109 and 4269 have no test on the index in the loop, so they are sites with no check in the source |

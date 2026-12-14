@@ -6368,7 +6368,7 @@ typedef struct
    stbi__uint16 prefix[4096 + 1]; // one extra slot as sentinel
    stbi_uc  pal[256][3];
    stbi_uc lpal[256][3];
-} stbi__gif;
+} _Invariant(bgindex < 256) stbi__gif;
 
 static int stbi__gif_test_raw(stbi__context *s)
 {
