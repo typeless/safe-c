@@ -140,7 +140,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (159; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (160; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -180,8 +180,9 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `const-end` | %0 would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number ends |
 | `constructor-needs-unsafe` | a '%0' function runs before or after 'main', in an order the linker picks, so it can run before the program's startup checks (that every struct the files pass between them has one definition); mark it '__unsafe', or call it from 'main' |
 | `contract-big` | '%0' is too large for a contract |
-| `contract-cond` | '%0' cannot be in a %select{_Pre\|_Post\|_Invariant}1 condition, which compares %select{parameters\|parameters and 'return'\|fields of the struct}1, integer constants and 'sizeof', added and subtracted, joined by '&&' |
-| `contract-field` | '%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads}1 |
+| `contract-cond` | '%0' cannot be in %select{a _Pre\|a _Post\|an _Invariant}1 condition, which compares %select{parameters\|parameters and 'return'\|fields of the struct}1, integer constants and 'sizeof', added and subtracted, joined by '&&' |
+| `contract-each` | '%0' bounds every element of '%1', so it may be compared only with integer constants |
+| `contract-field` | '%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads\|it is a flexible array member, whose length the struct does not fix}1 |
 | `contract-late` | %0 gets a contract after it is used or defined; what was checked before here did not use it; put it on a declaration before the first use |
 | `contract-main` | main is called by the system, which proves no _Pre |
 | `contract-post` | Safe C cannot prove '%0' at this return from %1 |

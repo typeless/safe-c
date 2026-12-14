@@ -1,8 +1,9 @@
 # Array contents: a bound on every element (design note, 2026-12-14)
 
-Status: reviewed 2026-12-14 (design attorney: OVER-BUILT). Nothing is
-built. Decision: E1a with constant bounds only; E1b dropped; E2 dropped
-and replaced by its own row with the probed cause (below).
+Status: built 2026-12-14; stb_image 452 to 418, as predicted (design
+attorney: OVER-BUILT, then cut to E1a). Decision: E1a with constant
+bounds only; E1b dropped; E2 dropped and replaced by its own row with
+the probed cause (below).
 
 ## Review result
 
@@ -72,8 +73,10 @@ The tests the element must pass, from the same comparison:
   nothing (`reportContract`, `!C[I].Src` returns no location), and a
   condition whose atoms do not use the stored leaf is skipped
   (`proveCond`'s `Only`).
-- Reads: `n = z->order[k]` adds the bound with no path, so `a[j].order[i]`
-  gets it too.
+- Reads: `n = z->order[k]` adds the bound with no path. Reads through
+  an element of another array (`a[j].order[i]`) get no fact, as for
+  scalar fields (static-bounds.md, Invariants); no counted site needs
+  them.
 - Address (rule 5 for arrays): `&z->order[i]`, `&z->order`, and the
   array's decay (argument, assignment, arithmetic, `memset`, `memcpy`)
   are refused; today only `&s.field` is.
@@ -100,8 +103,9 @@ The tests the element must pass, from the same comparison:
 Measured before the build, on stb_image at 452: the element alone gives
 418 (it closes the 35 and opens the store at 3226, `which < 4`); with the
 field's invariant in the state before the search loop (its own row) it
-gives 413; `other` stays 0 on every port, since a refused decay is a Sema
-error on a line the census already counts or a new error, never a crash.
+gives 413; `other` stays 0, because only stb_image's `order` will carry an
+element bound and the port never uses it as a pointer, so no port meets
+the new address refusal.
 
 ## Problem
 

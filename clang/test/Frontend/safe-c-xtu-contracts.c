@@ -20,6 +20,7 @@
 // CHECK-DAG: ! {{.*}}_safe_c.lit.
 // CHECK-DAG: ! {{.*}}_safe_c.rec.
 // CHECK-DAG: ! {{.*}}_safe_c.inv.struct.I.
+// CHECK-DAG: ! {{.*}}_safe_c.invel.struct.J.
 // CHECK-DAG: ! {{.*}}_safe_c.esz.
 // CHECK-DAG: ! {{.*}}_safe_c.al.
 // CHECK-DAG: ! {{.*}}_safe_c.atz.
@@ -51,6 +52,8 @@ struct R { int (*cb)(struct R r, int n) _Pre(n >= 1); };
 int rec(struct R r) { return 0; }
 struct I { int len; } _Invariant(len >= 1);
 int inv(const struct I *p) { return 0; }
+struct J { int o[2]; } _Invariant(0 <= o[] && o[] < 4);
+int invel(const struct J *p) { return 0; }
 enum E : long { EA };
 int esz(unsigned long n) _Pre(n >= sizeof(enum E)) { return 0; }
 struct A { long a; };
@@ -89,6 +92,8 @@ struct R { int (*cb)(struct R q, int k) _Pre(k >= 1); };
 int rec(struct R r);
 struct I { int len; } _Invariant(len >= 1);
 int inv(const struct I *p);
+struct J { int o[2]; } _Invariant(0 <= o[] && o[] < 4);
+int invel(const struct J *p);
 enum E : long { EA };
 int esz(unsigned long m) _Pre(m >= sizeof(enum E));
 
@@ -109,9 +114,11 @@ struct ue {
 };
 int uef(const struct ue *u);
 int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a,
-        const struct at *t, const struct au *u, const struct ue *ue) {
+        const struct at *t, const struct au *u, const struct ue *ue,
+        const struct J *j) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(5) + big(4294967295) + arr(o) + deep(s) + sz(11) +
-         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8) + atn(t) + atu(u) + uef(ue);
+         str(11) + lit(1) + al(8) + atz(32) + anp(a) + anon(8) + atn(t) + atu(u) + uef(ue) +
+         invel(j);
 }
 //--- plain.c
 int f(int n);
@@ -136,6 +143,8 @@ struct R { int (*cb)(struct R r, int n); };
 int rec(struct R r);
 struct I { int len; } _Invariant(len >= 0);
 int inv(const struct I *p);
+struct J { int o[2]; } _Invariant(0 <= o[] && o[] < 3);
+int invel(const struct J *p);
 enum E : char { EA };
 int esz(unsigned long n) _Pre(n >= sizeof(enum E));
 struct A { char a[8]; };
@@ -152,7 +161,9 @@ int atu(const struct au *a);
 struct ue { enum : long { UA } *_Owned _Nullable e; };
 int uef(const struct ue *u);
 int use(struct ops *o, struct s0 s, struct R r, const struct I *i, const struct an *a,
-        const struct at *t, const struct au *u, const struct ue *ue) {
+        const struct at *t, const struct au *u, const struct ue *ue,
+        const struct J *j) {
   return esz(8) + inv(i) + rec(r) + f(1) + g(0) + e(1) + big(0) + arr(o) + deep(s) + sz(3) + str(3) +
-         lit(1) + al(1) + atz(1) + anp(a) + anon(4) + atn(t) + atu(u) + uef(ue);
+         lit(1) + al(1) + atz(1) + anp(a) + anon(4) + atn(t) + atu(u) + uef(ue) +
+         invel(j);
 }

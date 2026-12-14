@@ -1983,7 +1983,7 @@ typedef struct
    stbi__idct_kernel *idct_block_kernel;
    stbi__ycbcr_kernel *YCbCr_to_RGB_kernel;
    resample_row_func resample_row_hv_2_kernel;
-} _Invariant(0 <= scan_n && scan_n <= 4) stbi__jpeg;
+} _Invariant(0 <= scan_n && scan_n <= 4 && 0 <= order[] && order[] < 4) stbi__jpeg;
 
 static int stbi__build_huffman(stbi__huffman *h, const int *__counted_by(16) count)
 {

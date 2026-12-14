@@ -170,6 +170,14 @@ leaves or nothing; one that relates more than two values, or a value twice
 with coefficient other than 1 after cancelling (`a + b < n`, `2 * n`), is an
 error, and so is one that names no parameter, `return` or field.
 
+In an `_Invariant`, `f[]` names every element of an array field `f` of
+constant length with integer elements: `int order[4]` with
+`_Invariant(0 <= order[] && order[] < 4)` bounds each of the four. An
+element is compared only with integer constants (`order[] < n` and
+`a[] < b[]` are errors), so the bound holds for each element alone. An
+array of structs, a 2-D array, a flexible array member and a volatile
+element are errors. `f[]` does not parse in `_Pre` or `_Post`.
+
 Integers are mathematical: implicit conversions in the condition are ignored,
 constants are their own values, `+` and `-` do not wrap. `off + 4 <= n` with
 `size_t off` near `SIZE_MAX` is false, as it should be. A caller proves the
@@ -291,7 +299,13 @@ change keeps it:
    with 0, no `read`, `fread` or `recv` into it. A union with more than one
    member may not hold it at all, tagged or not: a write to another member
    would change its fields unchecked.
-5. A named field's address is never taken, so no pointer writes it.
+5. A named field's address is never taken, so no pointer writes it. For
+   an array field `f[]` names, neither is an element's (`&s->f[i]`), and
+   `s->f` never decays to a pointer (an argument, an initializer,
+   `s->f + 1`, `memset(s->f, ...)`); `s->f[i]` and `sizeof s->f` are
+   allowed. A store to `s->f[i]` is a store under rule 1, proven for the
+   element comparisons; an initializer proves each listed element and
+   the zeros of the rest.
 
 The prover uses it lazily: reading a field of an object it tracks by path (a
 local or parameter, `p->` for a local pointer) adds the invariant over that
@@ -300,8 +314,12 @@ before; the next read adds the invariant back and nothing more. A call can
 change the struct only through code held to rule 1, so the invariant (and
 only it) holds after the call.
 
-Not covered: fields reached through an array element (`a[i].pos`) get the
-invariant only for the write being checked, not as facts at reads.
+Reading an element `p->f[k]` of a field `f[]` names gives the value read
+the element comparisons, with no path for the element.
+
+Not covered: fields reached through an array element (`a[i].pos`, and
+`a[i].f[k]`) get the invariant only for the write being checked, not as
+facts at reads.
 
 ### Guarded facts
 

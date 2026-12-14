@@ -604,10 +604,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
     // Contracts (SemaSafeCBounds.cpp): _Pre, _Post and _Invariant.
     {"contract-cond", SafeCError,
-     "'%0' cannot be in a %select{_Pre|_Post|_Invariant}1 condition, which "
-     "compares %select{parameters|parameters and 'return'|fields of the "
-     "struct}1, integer constants and 'sizeof', added and subtracted, joined "
-     "by '&&'"},
+     "'%0' cannot be in %select{a _Pre|a _Post|an _Invariant}1 condition, "
+     "which compares %select{parameters|parameters and 'return'|fields of "
+     "the struct}1, integer constants and 'sizeof', added and subtracted, "
+     "joined by '&&'"},
     {"contract-shape", SafeCError,
      "each comparison in a %select{_Pre|_Post|_Invariant}0 may relate at most "
      "two values, each used once, and constants (as in 'off + 4 <= n')"},
@@ -630,7 +630,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"contract-field", SafeCError,
      "'%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps "
      "when written|it is volatile or atomic, so it can change between "
-     "reads}1"},
+     "reads|it is a flexible array member, whose length the struct does not "
+     "fix}1"},
+    {"contract-each", SafeCError,
+     "'%0' bounds every element of '%1', so it may be compared only with "
+     "integer constants"},
     {"contract-big", SafeCError, "'%0' is too large for a contract"},
     {"contract-unused", SafeCError,
      "this comparison names no %select{parameter|parameter or 'return'|field}0"
@@ -2269,13 +2273,16 @@ public:
     if (UO->getOpcode() == UO_AddrOf)
       checkNestedCount(UO->getSubExpr(), /*Address=*/true);
     // A field an invariant names changes only by a checked write.
-    if (UO->getOpcode() == UO_AddrOf)
-      if (const auto *ME =
-              dyn_cast<MemberExpr>(UO->getSubExpr()->IgnoreParens()))
+    if (UO->getOpcode() == UO_AddrOf) {
+      const Expr *Target = UO->getSubExpr()->IgnoreParens();
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(Target))
+        Target = ASE->getBase()->IgnoreParenImpCasts();
+      if (const auto *ME = dyn_cast<MemberExpr>(Target))
         if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
             FD && safeCIsInvariantField(S.Context, FD))
           S.SafeCDiag(UO->getOperatorLoc(), "invariant-address")
               << FD->getName();
+    }
     if (UO->isIncrementDecrementOp())
       checkNestedCount(UO->getSubExpr());
     if (UO->getOpcode() == UO_AddrOf || UO->isIncrementDecrementOp())
@@ -2925,6 +2932,12 @@ public:
       if (const ValueDecl *D = guardedRoot(ICE->getSubExpr());
           D && !IndexedDecay.contains(ICE) && !VoidOk.contains(ICE))
         S.SafeCDiag(ICE->getExprLoc(), "guarded-address") << D->getName();
+      if (const auto *ME =
+              dyn_cast<MemberExpr>(ICE->getSubExpr()->IgnoreParens()))
+        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+            FD && !IndexedDecay.contains(ICE) &&
+            safeCIsInvariantField(S.Context, FD))
+          S.SafeCDiag(ICE->getExprLoc(), "invariant-address") << FD->getName();
       StringRef Tag;
       if (const FieldDecl *M = pointerUnionMember(S.Context, ICE->getSubExpr(), Tag))
         S.SafeCDiag(ICE->getExprLoc(), "tagged-member-address")

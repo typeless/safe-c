@@ -160,7 +160,7 @@ around it: `stbi__png.idata` carries a count instead of bounds. Not fixed here (
 
 ## Static bounds (2026-12-14)
 
-stb_image still builds with runtime bounds: 452 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
+stb_image still builds with runtime bounds: 418 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
 leave follow port-specification.md; the contracts are in `stb_image.h`, since the types-file form fails for this port (port-specification.md, Prerequisites by port).
 
 | | |
@@ -214,3 +214,13 @@ Fifth edit, 551 to 452: bounds the decoder's component counts. Without the `img_
 | Cause | loops over the components (`k < decode_n`, `i < s->img_n`, `k < z->scan_n`) index 4-element arrays with no bound on the count; the census files most of them as `carried` (closing-fact-gaps.md, Phase 2 step 1) |
 | Closes | 106: 100 census lines from the drop points 3089, 3280, 3295, 3302, 3316, 3914, 3947 and 3220 (`img_n`); 2977, 3047, 3226 (`scan_n`); 6394, 6395, 6396 (`num_entries`) |
 | Opens | 7. 5234 and 5292 write `pal_img_n`, which the chunk loop sets to 0, 3 or 4, and the prover loses at the loop head; 5215 needs `img_n <= 3` from `img_n & 1`; 5301 needs `has_trans` to carry `img_n <= 3` across the loop head; 3214 writes `stbi__get8(s)` to `scan_n` before testing it (on failure the field keeps the bad value, and no reader runs after: the decoders run only after `stbi__process_scan_header` succeeds, 3424); 6428 and 6680 pass `2 << (flags & 7)`. Each holds in the source. Gap rows: widening at a loop head, bit-field transfers, shifts (closing-fact-gaps.md) |
+
+Sixth edit, 452 to 418: bounds each element of the scan's component order, with the element bound Phase 2 added (static-bounds.md, Conditions). The speed is not measured after it.
+
+| | |
+|---|---|
+| Edit | `0 <= order[] && order[] < 4` added to `stbi__jpeg`'s `_Invariant` |
+| Cause | `n = z->order[k]` indexes `img_comp[n]` and is passed to `stbi__jpeg_decode_block` and `stbi__jpeg_decode_block_prog_dc`, whose `_Pre` needs it below 4; no annotation could bound an array's elements |
+| Closes | 35: 31 `img_comp[n]` subscripts in the four block decoders (2949 to 3058) and the 4 calls at 2955, 2986, 3024, 3058 |
+| Opens | 1. 3226 stores `which` to `z->order[i]`; `which < 4` holds after the search loop at 3220 (`which <= s->img_n` from the loop, `which != s->img_n` from the test at 3223, and `img_n <= 4`), but the field's invariant is not in the state before the loop, whose first read of `s->img_n` is its own test (array-contents-element.md) |
+| Not reached | 12 errors on lines 2955 to 3058 need bounds on `ha`, `hd` and `tq`, fields of an `img_comp[]` element, stored before they are tested (3224, 3225, 3288) |
