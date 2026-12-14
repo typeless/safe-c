@@ -1938,7 +1938,7 @@ typedef struct
 
 typedef void stbi__idct_kernel(stbi_uc *__indexable out, int out_stride, short data[64]);
 typedef void stbi__ycbcr_kernel(stbi_uc *__indexable out, const stbi_uc *__indexable y, const stbi_uc *__indexable pcb, const stbi_uc *__indexable pcr, int count, int step);
-typedef void stbi__resample_kernel(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs);
+typedef void stbi__resample_kernel(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs);
 
 typedef struct
 {
@@ -3455,7 +3455,7 @@ typedef stbi__resample_kernel *resample_row_func;
 
 #define stbi__div4(x) ((stbi_uc) ((x) >> 2))
 
-static void stbi__resample_row_v_2(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_v_2(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
 {
    // need to generate two samples vertically for every one in input
    int i;
@@ -3465,7 +3465,7 @@ static void stbi__resample_row_v_2(stbi_uc *__indexable out, const stbi_uc *__in
    return;
 }
 
-static void stbi__resample_row_h_2(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_h_2(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
 {
    // need to generate two samples horizontally for every one in input
    int i;
@@ -3495,7 +3495,7 @@ static void stbi__resample_row_h_2(stbi_uc *__indexable out, const stbi_uc *__in
 
 #define stbi__div16(x) ((stbi_uc) ((x) >> 4))
 
-static void stbi__resample_row_hv_2(stbi_uc *__indexable out_row, const stbi_uc *__indexable near_row, const stbi_uc *__indexable far_row, int w, int hs)
+static void stbi__resample_row_hv_2(stbi_uc *__indexable out_row, const stbi_uc *__counted_by(w) near_row, const stbi_uc *__counted_by(w) far_row, int w, int hs)
 {
    // need to generate 2x2 samples for every one in input
    int i,t0,t1;
@@ -3640,7 +3640,7 @@ static stbi_uc *stbi__resample_row_hv_2_simd(stbi_uc *out, stbi_uc *in_near, stb
 }
 #endif
 
-static void stbi__resample_row_generic(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_generic(stbi_uc *__indexable out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
 {
    // resample with nearest-neighbor
    int i,j;

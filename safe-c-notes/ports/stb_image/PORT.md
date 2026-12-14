@@ -154,3 +154,18 @@ around it: `stbi__png.idata` carries a count instead of bounds. Not fixed here (
 | `test/diff.c`, `test/orig.c` | the differential driver, and the original behind `orig_*` names |
 | `test/cve.sh`, `test/cve.c`, `test/impl.c`, `test/cve/` | the CVE checks and reproducers |
 | `test/gen.sh`, `test/gen.c`, `test/images/` | the valid images and how they were made |
+
+## Static bounds (2026-12-14)
+
+stb_image still builds with runtime bounds: 569 sites are unproven (`../census.sh`), 582 before. The edit and the sites it
+leaves follow port-specification.md.
+
+| | |
+|---|---|
+| Edit | the resample kernel type `stbi__resample_kernel` and its four kernels (`v_2`, `h_2`, `hv_2`, `generic`) take `in_near` and `in_far` as `__counted_by(w)` instead of `__indexable`. One change: a kernel left `__indexable` no longer converts to the type (2 other errors) |
+| Cause | the kernels read the input rows with bounds the prover did not know (`skip bounds`) |
+| Closes | 15: 3464:29, 3464:42, 3476:25, 3483:17, 3484:33, 3485:33, 3650:24 (input reads); 3504, 3505, 3507 (2), 3515 (2) (`hv_2`'s input slices); 3957, 3958 (the call's rows of `plane` moved below their start) |
+| Opens | 2: the call at 3956, where the two rows of `plane` must hold `w_lores` bytes (they do: `w_lores` is the component's `x`, and a row is `w2 >= x` bytes) |
+| Tried, not made | `out` as `__counted_by(w * hs)`: with the inputs counted, it closes one site at the call and opens one, so the count stays 569. The 10 writes to `out` (3464, 3476 (2), 3480, 3481, 3484, 3485, 3487, 3488, 3650) say the prover does not know `out`'s bounds; with the count they would need `i < w * hs`, a product the prover does not keep. The call's `linebuf` (3956:28, moved below its start) stays unproven with `out` |
+| Left, a local alias | 6 reads through `h_2`'s `input = in_near` (3480, 3481 (2), 3487 (2), 3488) now say the prover does not know where `input` points in its bounds |
+| Not examined | the 9 other errors in `hv_2`'s slices (`out_n`, `in_near_n`, `in_far_n`: 3503, 3507 (2), 3511 (2), 3512, 3516, 3517, 3519) were there before and the edit does not touch them |

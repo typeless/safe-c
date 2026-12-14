@@ -59,6 +59,8 @@ All in closing-fact-gaps.md unless named.
    Invariants). 23 of the 305 step a pointer.
 
 A site whose fact needs a prover change is left unproven, with its row,
+also where the source implies the fact and a test that never fails would
+close it (user, 2026-12-14: "leave those sites unproven for Phase 2"),
 as evidence for Phase 2 (closing-fact-gaps.md, Phase 2: "An element is
 built when Phase 0 counts port sites it would close").
 
