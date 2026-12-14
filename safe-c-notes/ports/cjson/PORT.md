@@ -184,15 +184,16 @@ an item that is not a child; Duplicate copies a constant key.
 
 ## Static bounds (2026-12-14)
 
-cJSON still builds with runtime bounds: 130 sites are unproven (`../census.sh`), 146 before. The edit and the sites it
+cJSON still builds with runtime bounds: 131 sites are unproven (`../census.sh`), 146 before. The edit and the sites it
 leaves follow port-specification.md.
 
 | | |
 |---|---|
-| Edit | `ensure` returns `__counted_by_or_null(needed)` instead of `__bidi_indexable`, and keeps `needed` (the sum it was overwritten with is `total`); its first test, `needed + offset + 1 <= length`, is `offset < length && needed < length - offset`, the same test in a form that cannot wrap; before its last return it tests `offset < length && needed < length - offset` again, a test that never fails (`length` is now at least `needed + offset + 1`) and changes no behavior |
-| Cause | 36 errors at accesses through pointers set from `ensure` (`output_pointer` 29, `output` 7) said the prover did not know their bounds; with the count on the result, the two returns in `ensure` must show `needed` bytes, which the wrapping test and the realloc path did not |
+| Edit | `ensure` returns `__counted_by_or_null(needed)` instead of `__bidi_indexable`, and keeps `needed` (the sum it was overwritten with is `total`); its first test, `needed + offset + 1 <= length`, is `offset < length && needed < length - offset`, the same test in a form that cannot wrap |
+| Cause | 36 errors at accesses through pointers set from `ensure` (`output_pointer` 29, `output` 7) said the prover did not know their bounds; with the count on the result, the returns in `ensure` must show `needed` bytes |
 | Closes | 16: 815, 819, 821 (`print_number`); 1142, 1616, 1625, 1634 (`memcpy`); 1789, 1808, 1811, 1824, 1825, 1968, 1972, 2006, 2029 (`output_pointer` in `print_array` and `print_object`). Lines are before the edit |
-| Opens | none |
-| Each left out | without the count: 146; without the first test: 131; without the last: 131; without both: 132 |
+| Opens | the last return of `ensure`, after the realloc |
+| Each left out | without the count: 146; without the test: 132 |
+| Left, domain | the last return of `ensure`: `length` is `total * 2` or `INT_MAX`, with `total = needed + offset + 1 <= INT_MAX`, so `needed` bytes are there, but the prover keeps no product by a constant and no sum of two variables. A test that never fails would close it; the design review sent it to a prover change instead (closing-fact-gaps.md, Problem: an abstraction gap) |
 | Left, bounds now known | 24 of the 36 keep an error that names the offset, not the bounds: 15 end `carried` (a loop's own write), 8 `never`, 1 `call+kill`; among them `print_string_ptr`'s `output`, set from `ensure` in two places |
 | Against upstream's tests | 18 of 18 under Safe C, the system compiler and ASan |

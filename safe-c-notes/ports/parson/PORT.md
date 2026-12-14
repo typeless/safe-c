@@ -474,3 +474,13 @@ in `verify_utf8_sequence`: 174 unproven sites to 158, with no edit to
 parson.c. A `_Post` that says 3 is rejected at `return 4`. New contracts for
 this port go in `safe-c/`, not in parson.c (static-bounds.md, Types files
 for a codebase).
+
+## Static bounds (2026-12-14)
+
+No edit yet (port-specification.md): 158 sites are unproven (`../census.sh`).
+
+| | |
+|---|---|
+| Tried, not made | `_Invariant(count <= item_capacity)` on `json_object_t`: 158 to 162. It closes 7 (583, 589, 590, 591 in `json_object_grow_and_rehash`; 1609, 1616; 2347) and opens 11 |
+| Why | 8 of the 11 are the `_Take`s of the counted arrays (595-598 in the rehash, 771-774 in `json_object_free`): a take writes the array's count, `item_capacity`, as 0 while `count` is not, and the rehash keeps `count` across the takes. No check closes a break that lasts until the new arrays are stored; whether a restructure of both functions would is not tried. The other 3 are the stores at 605 (`item_capacity` set after the take), 675 (`count++`; why the room the code tests first is not kept was not traced) and 729 (`count--`) |
+| Tried, not made | a test `n > SIZE_MAX / sizeof(type)` in the two allocator macros (218, 219): closes nothing |

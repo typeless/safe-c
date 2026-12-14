@@ -39,7 +39,7 @@ All in closing-fact-gaps.md unless named.
 
 1. `_Pre`, `_Post`, `_Writes` in the port's types files, `_Invariant` in
    its source (R2).
-2. `__counted_by` on a parameter, a field, a local or a function's
+2. `__counted_by` (`__counted_by_or_null` for a nullable pointer) on a parameter, a field, a local or a function's
    result, in place of `__indexable`, `__bidi_indexable` or no attribute
    (R3). A contract cannot give a pointer bounds (static-bounds.md,
    Contracts: "Anything else is an error at the annotation (... a

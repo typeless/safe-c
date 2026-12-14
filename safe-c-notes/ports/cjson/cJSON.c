@@ -729,10 +729,6 @@ static unsigned char *_Nullable __counted_by_or_null(needed) ensure(printbuffer 
     p->length = newsize;
     p->buffer = newbuffer;
 
-    if (p->offset >= p->length || needed >= p->length - p->offset)
-    {
-        return NULL;
-    }
     return p->buffer + p->offset;
 }
 
