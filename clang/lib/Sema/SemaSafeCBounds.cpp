@@ -1475,16 +1475,27 @@ class Analyzer {
   };
   const Stmt *CensusAt = nullptr;
   std::vector<CensusKill> CensusKills;
-  struct CensusStates {
+  struct CensusRecord {
     llvm::DenseMap<const Stmt *, llvm::SmallVector<State, 1>> Before;
     llvm::DenseMap<std::pair<const CFGBlock *, unsigned>,
                    llvm::SmallVector<State, 1>>
         Edge;
     llvm::DenseSet<const CFGBlock *> Widened;
+    llvm::DenseSet<const CFGBlock *> Capped;
     llvm::DenseSet<const Stmt *> Changes;
+  };
+  struct LoopPasses {
+    std::vector<CensusRecord> Pass;
+    std::vector<llvm::SmallVector<State, 1>> Head;
     bool GaveUp = false;
   };
+  struct CensusStates : CensusRecord {
+    bool GaveUp = false;
+    std::function<LoopPasses(const CFGBlock *)> PassesOf;
+    std::function<bool(const CFGBlock *, const CFGBlock *)> IsBackEdge;
+  };
   CensusStates CensusStatesOf;
+  CensusRecord *Recording = nullptr;
   struct CensusGraph {
     enum class DefKind { Write, Kill, OtherKill, Entry };
     struct Def {
@@ -6209,17 +6220,16 @@ private:
       InUnsafeCode = S.isInSafeCUnsafeRegion(Elt->getBeginLoc());
       llvm::SaveAndRestore<const Stmt *> CensusAtElt(
           CensusAt, Check && SafeCBoundsCensus ? Elt : nullptr);
-      if (Check && SafeCBoundsCensus)
-        CensusStatesOf.Before[Elt].push_back(*St);
+      if (Recording)
+        Recording->Before[Elt].push_back(*St);
       if (Check) {
         checkAt(Elt);
         if (const auto *CE = dyn_cast<CallExpr>(Elt); CE && St->Live)
           checkRestrict(CE);
       }
       stepNode(Elt);
-      if (Check && SafeCBoundsCensus &&
-          !(*St == CensusStatesOf.Before[Elt].back()))
-        CensusStatesOf.Changes.insert(Elt);
+      if (Recording && !(*St == Recording->Before[Elt].back()))
+        Recording->Changes.insert(Elt);
     }
     // The block that branches on a ?: condition forgets the last value: an
     // arm that is not a CFG element of its own leaves it unknown.
@@ -6299,6 +6309,7 @@ private:
   /// would make 2^n.
   llvm::DenseSet<const CFGBlock *> SingleState;
   static constexpr unsigned MaxStatesPerBlock = 8;
+  static constexpr unsigned MaxPassesAtHead = 8;
   /// For each block, whether each flag may be live at its start: live at the
   /// end of every predecessor. A block with no entry keys every flag.
   llvm::DenseMap<const CFGBlock *, llvm::SmallVector<bool, 4>> FlagLiveIn;
@@ -6689,11 +6700,53 @@ void Analyzer::run() {
     return Out;
   };
 
+  using BlockStates =
+      llvm::DenseMap<const CFGBlock *, llvm::SmallVector<State, 1>>;
+  using RefinementCounts =
+      std::map<std::pair<const CFGBlock *, FlagKey>, unsigned>;
+  const unsigned MaxRefinements = 8;
+  auto Arrive = [&](BlockStates &In, const CFGBlock *Succ, State &Out,
+                    bool WidenHere, RefinementCounts &Refinements,
+                    llvm::DenseSet<const CFGBlock *> &Widened,
+                    llvm::DenseSet<const CFGBlock *> &Capped) {
+    FlagKey K = keyOf(Out, Succ);
+    llvm::SmallVector<State, 1> &List = In[Succ];
+    auto Same = llvm::find_if(
+        List, [&](const State &S) { return keyOf(S, Succ) == K; });
+    State Old = Same != List.end() ? *Same : State();
+    State Seen = Old;
+    bool Defined = defineDerived(Old, Out);
+    State New = Old;
+    joinInto(New, Out);
+    if (WidenHere) {
+      widen(New, Old, Cands);
+      Widened.insert(Succ);
+    }
+    State Weaker = Seen;
+    joinInto(Weaker, New);
+    bool Grew = !(Weaker == Seen);
+    bool Refined = !Grew && (Defined || !(New == Old)) &&
+                   ++Refinements[{Succ, K}] <= MaxRefinements;
+    if (Grew || Refined)
+      Old = std::move(New);
+    if (Same != List.end())
+      *Same = std::move(Old);
+    else
+      List.push_back(std::move(Old));
+    normalize(List, Succ);
+    if (List.size() > MaxStatesPerBlock) {
+      SingleState.insert(Succ);
+      Capped.insert(Succ);
+      normalize(List, Succ);
+    }
+    return Grew || Refined;
+  };
+
   // Iterate to a fixed point, widening at loop heads.
   llvm::DenseMap<const CFGBlock *, unsigned> Visits;
   llvm::DenseSet<const CFGBlock *> Widened;
-  std::map<std::pair<const CFGBlock *, FlagKey>, unsigned> Refinements;
-  const unsigned MaxRefinements = 8;
+  llvm::DenseSet<const CFGBlock *> Capped;
+  RefinementCounts Refinements;
   std::set<unsigned> Work{0};
   bool GaveUp = false;
   while (!Work.empty()) {
@@ -6721,36 +6774,8 @@ void Analyzer::run() {
         St = &Out;
         if (!Out.Live)
           continue;
-        FlagKey K = keyOf(Out, Succ);
-        llvm::SmallVector<State, 1> &List = In[Succ];
-        auto Same = llvm::find_if(
-            List, [&](const State &S) { return keyOf(S, Succ) == K; });
-        State Old = Same != List.end() ? *Same : State();
-        State Seen = Old;
-        bool Defined = defineDerived(Old, Out);
-        State New = Old;
-        joinInto(New, Out);
-        if (Index[Succ] <= BI) {
-          widen(New, Old, Cands);
-          Widened.insert(Succ);
-        }
-        State Weaker = Seen;
-        joinInto(Weaker, New);
-        bool Grew = !(Weaker == Seen);
-        bool Refined = !Grew && (Defined || !(New == Old)) &&
-                       ++Refinements[{Succ, K}] <= MaxRefinements;
-        if (Grew || Refined)
-          Old = std::move(New);
-        if (Same != List.end())
-          *Same = std::move(Old);
-        else
-          List.push_back(std::move(Old));
-        normalize(List, Succ);
-        if (List.size() > MaxStatesPerBlock) {
-          SingleState.insert(Succ);
-          normalize(List, Succ);
-        }
-        if (Grew || Refined)
+        if (Arrive(In, Succ, Out, Index[Succ] <= BI, Refinements, Widened,
+                   Capped))
           Work.insert(Index[Succ]);
       }
     }
@@ -6758,10 +6783,13 @@ void Analyzer::run() {
 
   CensusStatesOf.GaveUp = GaveUp;
   CensusStatesOf.Widened = Widened;
+  CensusStatesOf.Capped = Capped;
   if (GaveUp)
     reportRestrictCalls();
   if (!GaveUp) {
     bool ReportedEnd = false;
+    llvm::SaveAndRestore<CensusRecord *> RecordChecks(
+        Recording, SafeCBoundsCensus ? &CensusStatesOf : nullptr);
     for (const CFGBlock *B : *G) {
       llvm::SmallVector<State, 1> Curs = In.lookup(B);
       if (Curs.empty())
@@ -6795,7 +6823,138 @@ void Analyzer::run() {
       }
     }
   }
+
+  auto IsBackEdge = [&](const CFGBlock *P, const CFGBlock *H) {
+    return Index.count(P) && Index.count(H) && Index[P] >= Index[H];
+  };
+  auto RunPasses = [&](const CFGBlock *H) {
+    LoopPasses LP;
+    llvm::DenseSet<const CFGBlock *> Body{H};
+    std::vector<const CFGBlock *> Stack;
+    for (const CFGBlock *P : H->preds())
+      if (P && IsBackEdge(P, H) && Body.insert(P).second)
+        Stack.push_back(P);
+    while (!Stack.empty()) {
+      const CFGBlock *B = Stack.back();
+      Stack.pop_back();
+      for (const CFGBlock *P : B->preds())
+        if (P && Index.count(P) && Body.insert(P).second)
+          Stack.push_back(P);
+    }
+    llvm::SaveAndRestore<llvm::DenseSet<const CFGBlock *>> KeepSingle(
+        SingleState, SingleState);
+    State *Outer = St;
+    llvm::scope_exit Restore([&] { St = Outer; });
+    RefinementCounts HeadRefinements;
+    llvm::DenseSet<const CFGBlock *> HeadWidened, HeadCapped;
+    BlockStates Entry;
+    for (const CFGBlock *P : H->preds()) {
+      if (!P || IsBackEdge(P, H))
+        continue;
+      unsigned SI = 0;
+      for (const CFGBlock::AdjacentBlock &Adj : P->succs()) {
+        unsigned I = SI++;
+        if (Adj.getReachableBlock() != H)
+          continue;
+        auto It = CensusStatesOf.Edge.find({P, I});
+        if (It == CensusStatesOf.Edge.end())
+          continue;
+        for (State Out : It->second) {
+          St = &Out;
+          if (Out.Live)
+            Arrive(Entry, H, Out, false, HeadRefinements, HeadWidened,
+                   HeadCapped);
+        }
+      }
+    }
+    llvm::SmallVector<State, 1> Head = Entry.lookup(H);
+    LP.Head.push_back(Head);
+    for (unsigned K = 0; K < MaxPassesAtHead; ++K) {
+      CensusRecord Rec;
+      BlockStates PIn;
+      PIn[H] = Head;
+      RefinementCounts PRefinements;
+      llvm::DenseMap<const CFGBlock *, unsigned> PVisits;
+      std::set<unsigned> PWork{Index[H]};
+      bool PassGaveUp = false;
+      while (!PWork.empty()) {
+        unsigned BI = *PWork.begin();
+        PWork.erase(PWork.begin());
+        const CFGBlock *B = RPO[BI];
+        if (++PVisits[B] > 40) {
+          PassGaveUp = true;
+          break;
+        }
+        llvm::SmallVector<State, 1> Curs = PIn[B];
+        for (State &Cur : Curs) {
+          if (Rec.Widened.count(B))
+            Cur.close();
+          St = &Cur;
+          if (Cur.Live)
+            runBlock(B, /*Check=*/false);
+          unsigned SI = 0;
+          for (const CFGBlock::AdjacentBlock &Adj : B->succs()) {
+            const CFGBlock *Succ = Adj.getReachableBlock();
+            unsigned Idx = SI++;
+            if (!Succ || Succ == H || !Body.count(Succ))
+              continue;
+            State Out = OutAlong(B, Idx, Succ, Cur);
+            St = &Out;
+            if (!Out.Live)
+              continue;
+            if (Arrive(PIn, Succ, Out, Index[Succ] <= BI, PRefinements,
+                       Rec.Widened, Rec.Capped))
+              PWork.insert(Index[Succ]);
+          }
+        }
+      }
+      if (PassGaveUp) {
+        LP.GaveUp = true;
+        return LP;
+      }
+      BlockStates Next = Entry;
+      {
+        llvm::SaveAndRestore<CensusRecord *> RecordPass(Recording, &Rec);
+        for (const CFGBlock *B : RPO) {
+          if (!Body.count(B))
+            continue;
+          llvm::SmallVector<State, 1> Curs = PIn.lookup(B);
+          if (Curs.empty())
+            Curs.emplace_back();
+          for (State &Cur : Curs) {
+            if (Rec.Widened.count(B))
+              Cur.close();
+            St = &Cur;
+            runBlock(B, /*Check=*/false);
+            unsigned SI = 0;
+            for (const CFGBlock::AdjacentBlock &Adj : B->succs()) {
+              const CFGBlock *Succ = Adj.getReachableBlock();
+              unsigned Idx = SI++;
+              if (!Succ || !Index.count(Succ))
+                continue;
+              State Out = OutAlong(B, Idx, Succ, Cur);
+              Rec.Edge[{B, Idx}].push_back(Out);
+              St = &Out;
+              if (Succ == H && IsBackEdge(B, H) && Out.Live)
+                Arrive(Next, H, Out, false, HeadRefinements, HeadWidened,
+                       HeadCapped);
+            }
+          }
+        }
+      }
+      LP.Pass.push_back(std::move(Rec));
+      Head = Next.lookup(H);
+      LP.Head.push_back(Head);
+    }
+    return LP;
+  };
+  if (SafeCBoundsCensus && !GaveUp) {
+    CensusStatesOf.IsBackEdge = IsBackEdge;
+    CensusStatesOf.PassesOf = RunPasses;
+  }
   record();
+  CensusStatesOf.PassesOf = nullptr;
+  CensusStatesOf.IsBackEdge = nullptr;
 }
 
 void Analyzer::checkPostParams() {
@@ -7838,16 +7997,12 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
     return LineCol(SM.getExpansionLineNumber(L),
                    SM.getExpansionColumnNumber(L));
   };
-  std::set<LineCol> Calls, Steps, Merges;
+  std::set<LineCol> Calls, CallKills, Steps, Plains, Caps, Carried,
+      Unbounded, Merges;
   bool Never = false, Mismatch = false;
   if (!CensusStatesOf.GaveUp) {
     State *Outer = St;
     const llvm::SmallVector<State, 1> NoStates;
-    auto StatesBefore =
-        [&](unsigned N) -> const llvm::SmallVector<State, 1> & {
-      auto It = CensusStatesOf.Before.find(C.Nodes[N]);
-      return It == CensusStatesOf.Before.end() ? NoStates : It->second;
-    };
     auto Holds = [&](const llvm::SmallVector<State, 1> &States,
                      llvm::ArrayRef<const Stmt *> Writes) {
       bool AnyLive = false;
@@ -7877,21 +8032,33 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
       return llvm::any_of(C.DefsAt[N],
                           [&](unsigned D) { return C.Defs[D].K == K; });
     };
-    if (Holds(StatesBefore(Site), {})) {
-      Mismatch = true;
-    } else {
-      struct Visit {
-        const CFGBlock *B;
-        unsigned End;
-        std::vector<const Stmt *> Writes;
-        llvm::DenseSet<unsigned> Read;
+    struct Visit {
+      const CFGBlock *B;
+      unsigned End;
+      std::vector<const Stmt *> Writes;
+      llvm::DenseSet<unsigned> Read;
+    };
+    auto FirstAt = [&](const CFGBlock *B) {
+      const llvm::SmallVector<unsigned, 8> Ns = C.InBlock.lookup(B);
+      return LineColOf(!Ns.empty() ? C.Nodes[Ns.front()]->getBeginLoc()
+                       : B->getTerminatorStmt()
+                           ? B->getTerminatorStmt()->getBeginLoc()
+                           : Loc);
+    };
+    struct Pass {
+      const CFGBlock *Head;
+      const llvm::SmallVector<State, 1> *HeadStates;
+    };
+    std::function<void(const CensusRecord &, std::vector<Visit>,
+                       llvm::DenseSet<const CFGBlock *>, std::optional<Pass>)>
+        Walk = [&](const CensusRecord &Rec, std::vector<Visit> Work,
+                   llvm::DenseSet<const CFGBlock *> Seen,
+                   std::optional<Pass> InPass) {
+      auto StatesBefore =
+          [&](unsigned N) -> const llvm::SmallVector<State, 1> & {
+        auto It = Rec.Before.find(C.Nodes[N]);
+        return It == Rec.Before.end() ? NoStates : It->second;
       };
-      const CFGBlock *SiteBlock = C.BlockOf[Site];
-      llvm::DenseSet<const CFGBlock *> Seen{SiteBlock};
-      llvm::DenseSet<unsigned> SiteRead(C.Reads[Site].begin(),
-                                        C.Reads[Site].end());
-      SiteRead.insert(SiteBound.begin(), SiteBound.end());
-      std::vector<Visit> Work{{SiteBlock, C.PosOf[Site], {}, SiteRead}};
       while (!Work.empty()) {
         Visit V = std::move(Work.back());
         Work.pop_back();
@@ -7916,11 +8083,17 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
               V.Read.insert(L);
             continue;
           }
-          if (Carried || (CensusStatesOf.Changes.count(Node) &&
+          if (Carried || (Rec.Changes.count(Node) &&
                           Holds(StatesBefore(N), V.Writes))) {
             bool Store = DefOfKind(N, CensusGraph::DefKind::Write) &&
                          !LocalWrite;
-            (isa<CallExpr>(Node) || Kill || Store ? Calls : Steps)
+            bool KillRead = llvm::any_of(C.DefsAt[N], [&](unsigned D) {
+              return C.Defs[D].K == CensusGraph::DefKind::Kill &&
+                     V.Read.count(C.Defs[D].Loc);
+            });
+            (isa<CallExpr>(Node) || Kill || Store
+                 ? KillRead ? CallKills : Calls
+                 : Steps)
                 .insert(LineColOf(Node->getBeginLoc()));
             Ended = true;
             break;
@@ -7928,6 +8101,11 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
         }
         if (Ended)
           continue;
+        if (InPass && V.B == InPass->Head) {
+          if (!Holds(*InPass->HeadStates, V.Writes))
+            Carried.insert(FirstAt(V.B));
+          continue;
+        }
         bool AnyLive = false, AnyHolds = false;
         llvm::SmallVector<const CFGBlock *, 2> Into;
         for (const CFGBlock *P : V.B->preds()) {
@@ -7938,8 +8116,8 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
             unsigned I = Idx++;
             if (Adj.getReachableBlock() != V.B)
               continue;
-            auto It = CensusStatesOf.Edge.find({P, I});
-            if (It == CensusStatesOf.Edge.end() ||
+            auto It = Rec.Edge.find({P, I});
+            if (It == Rec.Edge.end() ||
                 llvm::none_of(It->second,
                               [](const State &E) { return E.Live; }))
               continue;
@@ -7954,19 +8132,72 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
           Never = true;
           continue;
         }
-        if (Into.empty() ||
-            (AnyHolds && CensusStatesOf.Widened.count(V.B))) {
-          SourceLocation At = !Ns.empty() ? C.Nodes[Ns.front()]->getBeginLoc()
-                              : V.B->getTerminatorStmt()
-                                  ? V.B->getTerminatorStmt()->getBeginLoc()
-                                  : Loc;
-          Merges.insert(LineColOf(At));
+        bool WidenedHere = Rec.Widened.count(V.B);
+        if (WidenedHere && AnyHolds && !InPass && CensusStatesOf.PassesOf) {
+          LoopPasses LP = CensusStatesOf.PassesOf(V.B);
+          if (LP.Head.empty() || !Holds(LP.Head.front(), V.Writes)) {
+            WidenedHere = false;
+          } else {
+            unsigned K = 0;
+            while (K < LP.Pass.size() && Holds(LP.Head[K + 1], V.Writes))
+              ++K;
+            if (K < LP.Pass.size()) {
+              const CensusRecord &PR = LP.Pass[K];
+              std::vector<Visit> PWork;
+              llvm::DenseSet<const CFGBlock *> PSeen;
+              for (const CFGBlock *P : V.B->preds()) {
+                if (!P || !CensusStatesOf.IsBackEdge(P, V.B))
+                  continue;
+                unsigned Idx = 0;
+                for (const CFGBlock::AdjacentBlock &Adj : P->succs()) {
+                  unsigned I = Idx++;
+                  if (Adj.getReachableBlock() != V.B)
+                    continue;
+                  auto It = PR.Edge.find({P, I});
+                  if (It == PR.Edge.end() ||
+                      llvm::none_of(It->second,
+                                    [](const State &E) { return E.Live; }) ||
+                      Holds(It->second, V.Writes))
+                    continue;
+                  if (PSeen.insert(P).second)
+                    PWork.push_back({P, unsigned(C.InBlock.lookup(P).size()),
+                                     V.Writes, V.Read});
+                }
+              }
+              if (PWork.empty())
+                Plains.insert(FirstAt(V.B));
+              else
+                Walk(PR, std::move(PWork), std::move(PSeen),
+                     Pass{V.B, &LP.Head[K]});
+            } else {
+              (LP.GaveUp ? Merges : Unbounded).insert(FirstAt(V.B));
+            }
+            continue;
+          }
         }
+        if (Into.empty() || (AnyHolds && WidenedHere))
+          (WidenedHere          ? Merges
+           : Rec.Capped.count(V.B) ? Caps
+                                   : Plains)
+              .insert(FirstAt(V.B));
         for (const CFGBlock *P : Into)
           if (Seen.insert(P).second)
             Work.push_back(
                 {P, unsigned(C.InBlock.lookup(P).size()), V.Writes, V.Read});
       }
+    };
+    if (Holds([&]() -> const llvm::SmallVector<State, 1> & {
+          auto It = CensusStatesOf.Before.find(C.Nodes[Site]);
+          return It == CensusStatesOf.Before.end() ? NoStates : It->second;
+        }(), {})) {
+      Mismatch = true;
+    } else {
+      const CFGBlock *SiteBlock = C.BlockOf[Site];
+      llvm::DenseSet<unsigned> SiteRead(C.Reads[Site].begin(),
+                                        C.Reads[Site].end());
+      SiteRead.insert(SiteBound.begin(), SiteBound.end());
+      Walk(CensusStatesOf, {{SiteBlock, C.PosOf[Site], {}, SiteRead}},
+           {SiteBlock}, std::nullopt);
     }
     St = Outer;
   }
@@ -7977,7 +8208,12 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
               std::to_string(Col);
   };
   AddAll("call", Calls);
+  AddAll("call+kill", CallKills);
   AddAll("step", Steps);
+  AddAll("plain", Plains);
+  AddAll("cap", Caps);
+  AddAll("carried", Carried);
+  AddAll("unbounded", Unbounded);
   AddAll("merge", Merges);
   if (Never)
     Drop += " never";

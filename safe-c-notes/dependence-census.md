@@ -28,6 +28,12 @@ sites (static-bounds.md, the ports census table, with parson at 158).
   answered "do the lost facts haev a unified model behind them?", and
   the "yes" is read as a request to build it (said so to the user at the
   time; no objection since).
+- R6 (closing-fact-gaps.md, Phase 0 item 1; user, 2026-12-14, "Go" to
+  starting it): print which kind of merge block a `merge` ending is, with
+  a new record for a merge past the state cap; at a widened head, iterate
+  the loop without widening for at most K passes, report a drop inside
+  them with D8's ending, and print whether a `killPaths` event is at a
+  `call` ending, so that R3 counts those.
 
 ## Specification
 With `-mllvm -safe-c-bounds-census` (from the driver,
@@ -188,6 +194,57 @@ D8. Observed drop (R5), read from the prover's own states, beside D6.
       not.
     - The names differ from D6's on purpose: D6 lists candidates on the
       slice, D8 the steps observed; neither is meant to equal the other.
+D9. Merge kinds and loop passes (R6). D8's endings change as follows.
+    - `call@L:C` becomes `call+kill@L:C` when the prover recorded a kill
+      event for a call or a store (c1) at that node on a location the
+      walk reads (the site's index and bound, and the reads of the
+      carried writes). R3 counts these.
+    - `merge@L:C` at a block that is not widened becomes `cap@L:C` when
+      the fixed point merged the block's States past MaxStatesPerBlock
+      (a new record), and `plain@L:C` otherwise.
+    - A back edge is the fixed point's own: an edge from B to a block
+      that comes no later than B in its reverse post order. At a widened
+      block H, where the fact holds after the edge from some
+      predecessor, the fixed point is run again over H's loop, without
+      widening at H, for at most K = 8 passes of H (MaxStatesPerBlock,
+      MaxRefinements and MaxBoundedGuards are 8; the visit bound below
+      is 40). H's loop is the blocks
+      from which a back edge to H is reached without passing H. Pass k
+      starts at H with S_k and runs the loop's blocks with the fixed
+      point's arrival (join, refinement and widening as there, widening
+      at any head other than H), then records each block's states and
+      edges once, as the checking pass records them (D8, States), with
+      no kill events. S_1 is the arrival at H of the edges that are not
+      back edges; S_k+1 is the arrival at H of S_1 and the back edges of
+      pass k. A pass that exceeds the fixed point's 40 visits of a block
+      gives up and ends the passes.
+    - The walk at H then reads the passes. When the fact does not hold in
+      S_1, H is walked as a block that is not widened. Otherwise, for the
+      first pass k whose S_k+1 does not hold the fact, the walk goes on
+      from the back edges of pass k that do not hold it, over pass k's
+      states, with a visited set of its own, and stops at H; its endings
+      are D8's, `plain@L:C` at H when every back edge of pass k holds
+      the fact and their arrival at H does not, and `carried@L:C` (L:C
+      H's first node) when a path reaches H's entry with the fact not
+      holding: D8 carries a local write and does not test it as a drop,
+      so the loop's own writes, carried, break the fact on the next pass
+      (Phase 0 item 2 locates the write). When every S_k holds the fact,
+      the line prints `unbounded@L:C` (a widening loss or a site with no
+      check in the source; a hand read decides). A widened block met
+      inside a pass, and H when its passes gave up, print `merge@L:C` as
+      before.
+    - The passes run after the checking pass, each time a walk meets H;
+      nothing is kept between walks. They write no verdict, so the
+      errors stay the same with the option on and off. They save and
+      restore the State and the set of single-state blocks, so a cap in
+      one pass does not change the keying of later passes. Like D8's
+      steps, they can add derived variables to the shared table. The
+      walk reaches the fixed point's blocks, order and edge states
+      through the analyzer, so the passes run only while the fixed
+      point's run is live (the census prints inside it).
+    - Endings print in the order `call`, `call+kill`, `step`, `plain`,
+      `cap`, `carried`, `unbounded`, `merge`, then as in D8. The names
+      are not D6's kinds (`join`, `loop`), for the reason D8 gives.
 
 ## Choices
 - c1: path definitions are the prover's own kill events (one site decides
@@ -227,11 +284,23 @@ D8. Observed drop (R5), read from the prover's own states, beside D6.
   does a fact the prover never holds (a write it cannot follow, such as
   `j = i ^ 1`, an untracked read, a wrapping sum): one step D8 cannot
   see, since the step is the prover's own transfer on both sides.
-- At a widened loop head D8 cannot tell a widening drop from the loop's
-  own writes, calls or stores: the edges from the loop are computed from
-  the widened state. A call that drops a fact held before the loop, as in
-  `kill_in_a_loop_shows_at_the_head`, prints `merge` at the head, so the
-  `call` count is a lower bound for R3.
+- D9 splits a widened head's `merge` for the outermost loop the walk
+  meets with the fact held on entry; an inner loop met inside its passes
+  prints `merge`. A pass widens the other loops, so a fact one of them
+  drops by widening shows there as `merge`. K decides between `carried`
+  and `unbounded`: a loop with no check that runs past its array in
+  more than K passes prints `unbounded`.
+- D9's back edges are the reverse post order's retreating edges; in a
+  CFG that is not reducible (a `goto` or a `switch` into a loop) H's
+  loop holds blocks entered from outside H, which a pass seeds only
+  through H, so a walk there can print `never` or `unbounded` for a
+  fact the loop does not keep.
+- `cap` marks a loss at a capped block where every incoming state holds
+  the fact; a fact the cap drops because one flag's state lacks it
+  prints `never`, as above.
+- `call+kill` is an upper bound: the read set takes the reads of every
+  carried write, and every local write is carried, so an event on a
+  location an unrelated write reads also counts.
 - `never` is what is left when no step on a path drops the fact: it rules
   out a call, a store and a join, and names no cause. A write the prover
   cannot follow, an untracked read, a wrap, a guard's loss and a
@@ -325,7 +394,8 @@ have no line at their location (each error counted: cJSON 57, inih 22 at
 not cover, bounds the prover does not know, a check with no `x <=
 upper(p) - p`, or a site with no CFG node.
 
-Observed drops (D8, R5), from the same runs; errors are the same with
+Observed drops (D8, R5), from the same runs, at the D8 build (D9 below
+changes the `merge` and `call` endings); errors are the same with
 the option on and off (ports 10 of 10, corpus 0 programs differ).
 
 | Ending (lines with it) | ports | corpus |
@@ -382,6 +452,41 @@ Check time without and with the option, at 196b296 (a node at which no
 state changes is not tested, D8): lz4 6.2 s and 7.1 s, stb_image 0.4 s
 and 2.7 s, parson 0.1 s and 4.6 s, cJSON 0.07 s and 0.11 s. Before that
 skip, parson took 37.8 s with the option.
+
+Merge kinds and loop passes (D9), on the working tree of 2026-12-14
+over the same ports and corpus programs; errors are the same with the
+option on and off (ports 10 of 10, corpus 0 programs differ), and every
+line has one ending.
+
+| Ending (lines with it) | ports | corpus |
+|---|---|---|
+| lines | 594 | 5,411 |
+| `never` | 435 | 5,100 |
+| `carried` | 128 | 308 |
+| `unbounded` | 18 | 0 |
+| `merge` | 8 | 0 |
+| `call` | 5 | 0 |
+| `call+kill` | 0 | 3 |
+| `plain`, `cap`, `step` | 0 | 0 |
+
+Every port `merge` line of D8 is at a widened head. D9 decides 146 of
+them: `carried` (the loop's own writes break the fact on the next pass)
+or `unbounded` (the fact holds for all 8 passes). Two leave `merge` for
+`never`: at parson 584 and 587 the fact does not hold in the entry state
+of the widened `for (i = 0; i < cell_capacity; i++)` head at 577, so D9
+walks it as a block that is not widened (the fact was not identified
+by hand).
+In the corpus, the 54 lines that D8 ended `merge` and `never` end
+`never` alone for the same reason. The 8 port lines left at `merge` (puff 287,
+716, 732; stb_image 2007-2009, 6536 and 6537 at the inner `while` head
+6488) meet an inner widened head in
+a pass or a pass that gave up (the line does not say which), so the
+census did not decide them. The stb_image lines at the
+`for (k = FAST_BITS + 1; ; ++k)` heads (2122 and 4274, two each) and
+4440 print `carried`. No port `call` line has a kill event on a location the walk
+reads; the 3 corpus `call` lines all have one. Check time with the
+option: lz4 7.5 s, stb_image 17.4 s, parson 4.6 s, cJSON 0.15 s (D9
+runs a head's passes each time a walk meets it).
 
 ## Checks
 - Lit test, written first and seen failing (the option did not exist),
@@ -448,6 +553,25 @@ skip, parson took 37.8 s with the option.
     Passed when first run, so not tests of a change: `touch()` in a loop
     after the test gives `merge@` at the head (`kill_in_a_loop_shows_at_
     the_head`), and a test on one path only gives `call@` and `never`.
+    The `merge@` endings in this item are the D8 build's.
+  - merge kinds and loop passes (D9): every line's `drop` field stated
+    before the build. Seen failing first: the widening case printed
+    `merge@` where `widen@` was expected (`widen` was cut after the
+    design review; the case now gives `unbounded@`). With D9: the
+    `n = m` case gives `carried@` at the head; the eight kill cases and
+    the store case give `call+kill@`; the two terminator cases stay
+    `call@`. The loop-with-`touch()` case first gave `call+kill@` at its
+    loop test, a call (`read_flag()`); after the code review its test is
+    a parameter, it is `kill_in_a_loop_shows_at_the_call`, and its CHECK,
+    changed first and seen failing, gives `call+kill@` at `touch()`.
+    Added: `swapped_in_the_loop` and `counted_without_a_check`
+    (`unbounded@`; the second gives `carried@` with an array of 8 or
+    fewer), `joined_sum` (`plain@`), `joined_past_the_cap` (`cap@`; the
+    review's control with three flags gives `plain@`), and
+    `inner_loop_in_a_pass` (`merge@` at the inner head; passed when first
+    run). No lit case prints `plain@` at a loop head inside a pass or
+    `merge@` from a pass that gave up; the review could not produce the
+    first.
   - No lit case prints `step`, `gaveup`, `mismatch` or `none`.
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.

@@ -80,16 +80,18 @@ CFG node to a hand read. Every later element cites its count from it
    record. At a widened head, iterate the loop from the entry state
    without widening for at most K passes (K set in its design note). A
    fact that dies within them is reported with D8's ending at the node
-   that drops it: `call` for a call or a store outside the locals, `step`
-   for another write. D8 classes a call by its node, and the prover also
-   drops facts at a call through kills that record no event
-   (dependence-census.md, D8), so a `call` ending also prints whether a
-   `killPaths` event is there; R4 and the `callEffect` row count the ones
-   that have it. A
-   fact that holds for all K passes and dies at the widened head is
-   either a widening loss or a site with no check in the source (stb_image
-   6537, `revbuf[--revind]`, is expected to keep `revind >= 0` for K
-   passes); a hand read decides which.
+   that drops it: `call` for a call or a store outside the locals,
+   `step` for another write. D8 carries a local write and does not test
+   it as a drop, so a fact the loop's own writes break ends at the head
+   (`carried` in D9) until item 2's first-loss node names the write. D8
+   classes a call by its node, and the prover also drops facts at a call
+   through kills that record no event (dependence-census.md, D8), so a
+   `call` ending also prints whether a `killPaths` event is there; R4
+   and the `callEffect` row count the ones that have it. A fact that
+   holds for all K passes and dies at the widened head is either a
+   widening loss or a site with no check in the source (stb_image 6537,
+   `revbuf[--revind]`, is expected to keep `revind >= 0` for K passes);
+   it prints one ending, and a hand read decides which.
    This is a new analysis, not a print.
 2. `never` roots. Print the kinds of the slice's roots, the definitions
    in the slice with no definition before them: parameter, global, array
