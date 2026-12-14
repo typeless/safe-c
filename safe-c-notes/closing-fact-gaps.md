@@ -293,7 +293,7 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 | Products or strides (`v += 8` with `i`; not isolated: `v = val + i*8` changes the text to "does not know the bounds of 'v'") | 8 | stb_image 2484 |
 | Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 and puff 696 also need a sum; not isolated) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |
 | cJSON: the count `n + 1` can wrap | 5 | cJSON 443 |
-| A strict bound from `!=` after a search loop | 4 | stb_image 3220 |
+| A strict bound from `!=` after a search loop: the field's invariant is not in the state before the loop, whose first read of the field is its own test (array-contents-element.md) | 4 | stb_image 3220 |
 | Sums of two variables | 3 | puff 284, 731 |
 | `scan_n` written before its check | 3 | stb_image 2976, 3046, 3217 |
 | No check in the source | 3 | stb_image 6536 |

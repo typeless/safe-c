@@ -1,0 +1,107 @@
+# Array contents: a bound on every element (design note, 2026-12-14)
+
+Status: reviewed 2026-12-14 (design attorney: OVER-BUILT). Nothing is
+built. Decision: E1a with constant bounds only; E1b dropped; E2 dropped
+and replaced by its own row with the probed cause (below).
+
+## Review result
+
+- E1a closes 35 sites, not 27: a stand-in test on `n` at each of the four
+  reads closes 31 `img_comp[n]` subscripts and the 4 calls (452 to 417)
+  and opens none. Alone it opens the store at 3226 (`which < 4`), which
+  needs the P2 fact. Conditions name constants only: the one site that
+  needs another field (parson, `cells[j] < item_capacity`) is outside
+  this element. `order[]` is new syntax (`[]` in a condition does not
+  parse today), so the form goes to the surface comparison before it is
+  fixed (closing-fact-gaps.md, Phase 2 onward).
+- E1b closes no counted site: the store and the reads are in different
+  functions, and a call kills facts reached through pointers.
+- E2's cause is refuted. The loop head keeps a relation between a local
+  and a field today: a read of the field after the call and before the
+  loop makes the copy prove, and in stb_image a read of `s->img_n` before
+  the loop at 3220 closes the 4 lines (452 to 448). The fact missing is
+  the field's invariant in the state before the loop: the invariant is
+  added at a read, and the first read is in the loop's own test. This is
+  its own row (4 lines; rows of 4 or fewer are left out of the order),
+  and E1a needs it for 3226.
+- 12 more errors on the same lines need bounds on `ha`, `hd` and `tq`,
+  fields of an `img_comp[]` element, whose stores precede their tests
+  (3224, 3225, 3288); `order[]` does not reach them.
+- An array field's address: static-bounds.md, Invariants, rule 5 says a
+  named field's address is never taken; an array field decays to a
+  pointer, so E1a needs that rule for arrays (in stb_image `order` is
+  never used as a pointer).
+- Not taken: wrapping each element in a struct with today's `_Invariant`
+  (`typedef struct { int v; } _Invariant(0 <= v && v < 4)`), with the
+  four reads through a pointer to the element, closes the 35 with no
+  prover change (452 to 418, and 413 with the P2 fact). It changes the
+  field's type and its five uses, which port-specification.md's two
+  allowed rewrites exclude, and contracts go in annotations, not source
+  edits (port-specification.md, edit classes). A mask `& 3` or a test at
+  each read is excluded the same way.
+
+## Problem
+
+Counted at ee7453d (closing-fact-gaps.md, Phase 2 step 1, the `gone`
+table and the loop-row table):
+
+- P1, stb_image's `z->order[]`, 27 sites. `n = z->order[k]` indexes
+  `img_comp[n]` (2983 and 3053 groups, 23 lines), and `n` is passed to
+  `stbi__jpeg_decode_block` and `stbi__jpeg_decode_block_prog_dc`, whose
+  `_Pre(0 <= b && b < 4)` the calls at 2955, 2986, 3024 and 3058 do not
+  prove (stb_image/PORT.md, second edit). Every value stored in `order`
+  is below 4: the one store is `z->order[i] = which` (3226), after a
+  search with `which < s->img_n` and `img_n <= 4` (stb_image's fifth
+  edit).
+- P2, the store's own fact, 4 lines plus the store. After
+  `for (which = 0; which < s->img_n; ++which) ... break;` and
+  `if (which == s->img_n) return 0;`, `which < s->img_n` is unproven
+  (3224, 3225). A reduced copy proves the same code with a local `n` in
+  place of the field, and with `>=` in place of `==` after the loop; with
+  the field and `==` it fails, and the census drops the fact at the loop
+  head (`carried`): the relation between a local and a field path is not
+  kept across the loop head.
+- Not in this element: parson's `cells[j] < item_capacity` (2), whose
+  bound is another field that a grow changes, so each grow must re-prove
+  every element; loops ended by a sentinel (11) and walks to a NUL (8),
+  which need a fact on where a value is, not a bound on every value.
+
+## Requirements (the corpus)
+
+- R1, R3, R6, C, G, Order: as in products-element.md, Requirements, from
+  closing-fact-gaps.md, Requirements and Phase 2 onward.
+- R2 (closing-fact-gaps.md, Requirements): "array partitioning and content
+  domains" are in the element list.
+- The Phase 2 element table row "Facts on array contents (every `a[k]`
+  below n), as a domain or an annotation form, chosen in its design note".
+- static-bounds.md, Invariants: how a field invariant is kept sound (each
+  store proven, creation zeroed or initialized, no byte writes).
+- port-specification.md, edit class 1: contracts go in the source or the
+  types file; the user's decision of 2026-12-14 bars tests that never fail.
+
+## Candidates
+
+- E1a. An element invariant: `_Invariant` names an array field's elements
+  (for example `_Invariant(0 <= order[] && order[] < 4)`). Each store to
+  an element is proven to keep it, as a field store is today; a read of
+  an element adds it. Creation follows the field rules (zero satisfies
+  `0 <= x < 4`).
+- E1b. A content domain: the prover keeps, for each array field it tracks
+  by path, one interval for all elements, from the stores it sees. A
+  store in another function, or a call that may store, makes it unknown;
+  in stb_image the store (3226) and the reads (2944-3047) are in
+  different functions with calls between, so E1b closes none of P1
+  without a summary of every store in the translation unit.
+- E2. The loop head keeps a relation between a local and a field path
+  when the loop body does not write the field and calls nothing that may
+  write it (P2).
+
+## Open for the review
+
+- Whether E2 is part of this element or its own (4 lines, and the store
+  that E1a needs).
+- The grammar of E1a: `order[]` in an `_Invariant` is a new form; which
+  conditions it allows (constants only, or other fields).
+- The Lean statement: E1a needs the heap model the plan names
+  (closing-fact-gaps.md, Phase 2 onward: "objects with integer fields and
+  a length"), extended with array fields.
