@@ -39,23 +39,28 @@ sites (static-bounds.md, the ports census table, with parson at 158).
 With `-mllvm -safe-c-bounds-census` (from the driver,
 `-mllvm -safe-c-bounds-census=true`: the driver refuses a `-safe-c-*`
 option that does not turn a rule on), the bounds pass prints one line to
-standard error for each unproven site of a covered kind:
+standard error for each unproven site of a covered kind, and one for each
+other error that says `Safe C cannot prove`:
 
     safe-c-census: FILE:LINE:COL slice N/M drop STEPS [ROOTS]
     safe-c-census: FILE:LINE:COL slice N/M drop STEPS [ROOTS] lost KINDS
+    safe-c-census: FILE:LINE:COL skip REASON
 
 N/M is D7's slice size; STEPS is D8's and D9's list of observed drops;
 ROOTS, on a line whose STEPS end `never`, is D10's `roots` and `gone`
-fields. The second form is for a site where the code
-compares the two sides (D5); KINDS is the list of D6's edge kinds, in D6's
-order. A line with no `lost` part is a covered site with no comparison D5
-counts. Covered kinds: a subscript, a dereference, a member access, a
-pointer made single, a library call's size, a count assignment. Sites of
-other kinds print no line; so do sites of the first four kinds whose
-pointer's bounds the prover does not know (the error already says so),
-while a library call's size and a count assignment print a line either
-way. Without the option nothing is printed; with it, every verdict and
-error is the same.
+fields. The second form is for a site where the code compares the two
+sides (D5); KINDS is the list of D6's edge kinds, in D6's order. A line
+with no `lost` part is a covered site with no comparison D5 counts.
+Covered kinds: a subscript, a dereference, a member access, a pointer made
+single, a library call's size, a count assignment. Any other error of the
+pass that says `Safe C cannot prove` prints the third form, with D11's
+REASON: a site of another kind, a site of the first four kinds whose
+pointer's bounds the prover does not know, a library call's size or a
+count assignment with no comparison of D4's shape, and a site with no CFG
+node. A library call's size and a count assignment print a slice line when
+bounds are not known. An unproven site in `__unsafe` code gives no error
+and prints a slice line, never a skip line. Without the option nothing is
+printed; with it, every verdict and error is the same.
 
 ## Design
 D1. Nodes and locations. A node is a CFG statement or a block's branch
@@ -316,6 +321,34 @@ D10. Roots and first loss (closing-fact-gaps.md, Phase 0 item 2). On a
     - Both fields read the recorded States (D8, States) and run no step of
       the prover, so the errors stay the same with the option on and off.
 
+D11. Skip reasons (closing-fact-gaps.md, Phase 0 item 3). For each error
+of the bounds pass that says `Safe C cannot prove` and that D1-D10 print
+no line for (decided by the code path the error takes, not by location),
+print `safe-c-census: FILE:LINE:COL skip REASON` at the error's location.
+REASON is where the census leaves that error, taken in the order the code
+takes: `kind` for a contract's `_Pre`, `_Post` or `_Invariant` or a
+`restrict` call, which never reach the census; `node` when the function
+has no CFG, where the census is not run (a global's initializer reports
+only `_Invariant` errors, so `kind`); then, inside the census, `kind` for
+a kind it does not cover (a flexible array count, a `ctype` argument, a
+terminator step, write or search, a pointer made indexable, indexable
+arithmetic), `form` for a library call's size or a count assignment whose
+check has no comparison `x <= upper(p) - p` (D4's sides come from that
+comparison), `bounds` when the prover does not know the pointer's bounds
+(a subscript, a dereference, a member access, a pointer made single; the
+error says so), and `node` when the site's statement is not a CFG node.
+The three middle reasons are told apart by the obligation's kind, so only
+`node` depends on the order. The plan maps `kind` and `form` to a census
+extension, `bounds` to a Phase 1 annotation, and `node` to a hand read. A
+skip line has no slice, STEPS or ROOTS: a `node` site has no node, and the
+others have no sides (D4). The REASON is the census's, not the cause:
+where the prover gave up on a function, no checking pass runs, its
+subscripts print `bounds`, and a library call's size there prints a slice
+line ending `gaveup`. Every error then has a line: at each location with
+an error the census and skip lines number exactly the errors (an
+`__unsafe` site's line is at a location with no error), and the Result
+checks that this holds.
+
 ## Choices
 - c1: path definitions are the prover's own kill events (one site decides
   what a kill is, CLAUDE.md, Encoding instincts), not a single Memory
@@ -394,9 +427,9 @@ D10. Roots and first loss (closing-fact-gaps.md, Phase 0 item 2). On a
   checks the site's own point only.
 - M counts the statements of reachable blocks only: code after a `return`
   that nothing jumps to holds no node.
-- A site prints no line when the census finds no node for it in the CFG,
-  or when its library-call or count-assignment check holds no comparison
-  of the shape `x <= upper(p) - p`.
+- A skip line (D11) names where the census leaves an error, not why the
+  prover failed: in a function the prover gave up on, `bounds` is the
+  census's reason, and an annotation does not help there.
 - Losses with no kind print as `other` or under a kind that is present: a
   sum that may wrap, a proof that needs two other variables, a local that
   is not a flag (guarded-facts.md, Limits).
@@ -470,7 +503,7 @@ function or less, and some have all of it (N/M up to 1). The slice
 counts tracked locations only (Limits), so a site that reads a global or
 an array element depends on more than N says. 394 of the 964 port errors
 have no line at their location (each error counted: cJSON 57, inih 22 at
-19 locations, parson 44, stb_image 271). They are outside the census: a kind it does
+19 locations, parson 44, stb_image 271). Before D11 they were outside the census: a kind it does
 not cover, bounds the prover does not know, a check with no `x <=
 upper(p) - p`, or a site with no CFG node.
 
@@ -611,6 +644,34 @@ struct) write constants to locations the census does not track. Check
 time with the option: lz4 7.4 s, stb_image 17.5 s, parson 4.6 s, cJSON
 0.16 s, as at D9.
 
+Skip reasons (D11), on the working tree of 2026-12-14 over the same
+ports and corpus programs (the corpus with no error limit, each program's
+output kept apart); errors are the same with the option on and off
+(ports 10 of 10, corpus 0 programs differ).
+
+| `skip` lines | ports | corpus |
+|---|---|---|
+| `cannot prove` errors | 964 | 34,760 |
+| census and skip lines at error locations | 964 | 34,760 |
+| `skip` | 394 | 29,349 |
+| `bounds` | 305 | 28,419 |
+| `kind` | 89 | 872 |
+| `form` | 0 | 58 |
+| `node` | 0 | 0 |
+
+At every error location the lines number exactly the errors; the 24
+other port lines are at 17 `__unsafe` locations with no error. The 394
+port skips equal in number the 394 errors with no line before D11. By error text the
+port `kind` lines are 44 terminator steps, 35 indexable arithmetic and
+10 terminator searches, and the `bounds` lines are 286 subscripts,
+dereferences or member accesses and 19 pointers made single. No function
+of either set has no CFG (no `node` line), and none gave up: no line
+ends `gaveup`, and a build that marked a skip line in a gave-up function
+marked none. So every `bounds` row is a pointer whose bounds the prover
+does not know in a function it checked, the row the plan sends to a
+Phase 1 annotation. Check time with the option: lz4 7.2 s, stb_image
+17.0 s, parson 4.5 s, cJSON 0.15 s.
+
 ## Checks
 - Lit test, written first and seen failing (the option did not exist),
   revised after each attorney round and run again before the build, the
@@ -724,6 +785,23 @@ time with the option: lz4 7.4 s, stb_image 17.5 s, parson 4.6 s, cJSON
     printed `gone@` at `i = i + k`, one line early. No lit case tests a
     location only on the bound side (`y - x <= c` with y on the index
     side).
+  - skip reasons (D11): every new CHECK stated before the build, and the
+    one existing error with no line, `pointer_from_a_call` (`q[0]`),
+    predicted `skip bounds`. Seen failing first: `pointer_from_a_call`,
+    `skipped_contract` (`skip kind` at a `_Pre` call) and
+    `skipped_terminator_step` (`skip kind`). Added after the code review:
+    `skipped_restrict`, seen failing first (a `restrict` overlap in a
+    function with a CFG is reported by the checking pass, which printed no
+    skip line; the ports and corpus hold no such error, so the per-location
+    check could not see it), and `skipped_form` (an `__ended_by` call, from
+    the corpus's `a1_ended3.c`), which passed when first run. No lit case
+    prints `node`: a function with no CFG and a site with no node were not
+    produced (dead code gives no error). No lit case reaches the `restrict`
+    report of a function with no CFG or one the prover gave up on. That
+    every error prints a line was checked by key: of the 19 diagnostic
+    keys whose text says `Safe C cannot prove`, every use in
+    clang/lib/Sema is in `report`, `reportContract`, or one of the two
+    `restrict` reports, and each of those prints a skip line.
   - No lit case prints `step`, `gaveup`, `mismatch` or `none`.
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.

@@ -42,6 +42,7 @@ int pointer_from_a_call(void) {
   int *q = somewhere();
   return q[0];
 }
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 skip bounds{{$}}
 
 int fact_from_the_previous_iteration(const unsigned char *__counted_by(n) p,
                                      unsigned long n,
@@ -517,3 +518,40 @@ int relational_bound_kept_past_a_sum(const unsigned char *__counted_by(n) p,
   return p[i];
 }
 // CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice {{[0-9]+/[0-9]+}} drop never roots param constant gone@[[@LINE-3]]:3:BinaryOperator lost op{{$}}
+
+int added(int n);
+int added(int n) _Pre(n >= 1);
+int skipped_contract(int m) { return added(m); }
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-1]]:38 skip kind{{$}}
+
+const char *__null_terminated
+skipped_terminator_step(const char *__null_terminated a, char c) {
+  if (*a != c)
+    return a;
+  return a + 1;
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:12 skip kind{{$}}
+
+static void restricted(char *__counted_by(n) restrict d,
+                       const char *__counted_by(n) s, unsigned long n)
+    _Writes(d) {
+  (void)d;
+  (void)s;
+}
+int skipped_restrict(void) {
+  char a[8] = "xy";
+  restricted(a, a, 4);
+  return a[0];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:14 skip kind{{$}}
+
+static void ended(int *__ended_by(e) p, int *e) {
+  (void)p;
+  (void)e;
+}
+int skipped_form(void) {
+  int x[8] = {0};
+  ended(x + 4, x + 2);
+  return x[0];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:3 skip form{{$}}

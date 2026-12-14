@@ -2921,7 +2921,8 @@ private:
         F);
   }
 
-  void reportContract(const Obligation &O, const Failure &F);
+  std::optional<SourceLocation> reportContract(const Obligation &O,
+                                               const Failure &F);
   std::string renderCond(const Expr *E, ContractOwner Owner, SafeCContractKind K,
                          llvm::function_ref<std::string(const CLeaf &)> Leaf,
                          bool Negate);
@@ -5295,10 +5296,12 @@ private:
           continue;
         if (A && !meets(A, objsOf(CE->getArg(J))))
           continue;
-        if (RestrictReported.insert(CE).second)
+        if (RestrictReported.insert(CE).second) {
           S.SafeCDiag(CE->getArg(I)->getExprLoc(), "restrict-overlap")
               << text(CE->getArg(I)->IgnoreImpCasts())
               << text(CE->getArg(J)->IgnoreImpCasts()) << FD;
+          censusSkip(CE->getArg(I)->getExprLoc(), "kind");
+        }
         return;
       }
     }
@@ -5329,11 +5332,13 @@ private:
   }
   void reportRestrictCalls() {
     for (const CallExpr *CE : RestrictCalls)
-        if (RestrictReported.insert(CE).second)
-          S.SafeCDiag(CE->getExprLoc(), "restrict-overlap")
-              << text(CE->getArg(0)->IgnoreImpCasts())
-              << text(CE->getArg(CE->getNumArgs() - 1)->IgnoreImpCasts())
-              << CE->getDirectCallee();
+      if (RestrictReported.insert(CE).second) {
+        S.SafeCDiag(CE->getExprLoc(), "restrict-overlap")
+            << text(CE->getArg(0)->IgnoreImpCasts())
+            << text(CE->getArg(CE->getNumArgs() - 1)->IgnoreImpCasts())
+            << CE->getDirectCallee();
+        censusSkip(CE->getExprLoc(), "kind");
+      }
   }
   void checkWrites() {
     const auto *FD = dyn_cast<FunctionDecl>(D);
@@ -6459,9 +6464,17 @@ private:
     return {X, E};
   }
 
-  void report(const Obligation &O, const Failure &F);
+  std::optional<SourceLocation> report(const Obligation &O, const Failure &F);
   void record();
-  void census(const Obligation &O, const Failure &F);
+  void census(const Obligation &O, const Failure &F, SourceLocation ErrorAt);
+  void censusSkip(SourceLocation ErrorAt, StringRef Reason) {
+    if (!SafeCBoundsCensus || S.isInSafeCUnsafeRegion(ErrorAt))
+      return;
+    llvm::errs() << "safe-c-census: "
+                 << Ctx.getSourceManager().getFileLoc(ErrorAt).printToString(
+                        Ctx.getSourceManager())
+                 << " skip " << Reason << "\n";
+  }
   void checkPostParams();
 };
 
@@ -7007,14 +7020,17 @@ void Analyzer::checkGlobal(const VarDecl *VD) {
         ILE && safeCInvariantIn(Ctx, ILE->getType())) {
       Failure F;
       if (!proveInvInit(ILE, F))
-        reportContract({ILE, OblKind::InvInit}, F);
+        if (std::optional<SourceLocation> At =
+                reportContract({ILE, OblKind::InvInit}, F))
+          censusSkip(*At, "kind");
     }
     for (const Stmt *C : E->children())
       Work.push_back(C);
   }
 }
 
-void Analyzer::report(const Obligation &O, const Failure &F) {
+std::optional<SourceLocation> Analyzer::report(const Obligation &O,
+                                               const Failure &F) {
   const Expr *E = O.E;
   SourceLocation Loc = E->getExprLoc();
   auto Note = [&](StringRef Key) { return S.SafeCDiag(Loc, Key); };
@@ -7058,7 +7074,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
           Note("bounds-note-param-pre") << I << Check << Base << Cond;
         else
           Note("bounds-note-param") << I << Check << Base;
-        return;
+        return Loc;
       }
       if (const auto *ME = dyn_cast<MemberExpr>(Idx)) {
         const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
@@ -7081,7 +7097,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
           if (ME->isArrow())
             RT = RT->getPointeeType();
           Note("bounds-note-field") << Check << RT.getUnqualifiedType() << Inv;
-          return;
+          return Loc;
         }
       }
       // A call's result, directly or through the local it initialized.
@@ -7093,15 +7109,15 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
       if (Call && Call->getDirectCallee() &&
           !safec::isLibraryFunction(Ctx, Call->getDirectCallee())) {
         Note("bounds-note-result") << Check << Call->getDirectCallee();
-        return;
+        return Loc;
       }
       Note("bounds-note-check") << Check;
-      return;
+      return Loc;
     }
     S.SafeCDiag(Loc, "bounds-subscript-unknown")
         << text(ASE) << Base << (F.BoundsKnown ? 1 : 0);
     Note(F.BoundsKnown ? "bounds-note-offset" : "bounds-note-unknown");
-    return;
+    return Loc;
   }
   case OblKind::Deref:
   case OblKind::Member:
@@ -7119,12 +7135,12 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
                           << text(Ptr->IgnoreImpCasts())
                           << (F.BoundsKnown ? 1 : 0);
     Note(F.BoundsKnown ? "bounds-note-offset" : "bounds-note-unknown");
-    return;
+    return Loc;
   }
   case OblKind::ToIndexable:
   case OblKind::IndexableArith:
     S.SafeCDiag(Loc, "bounds-indexable") << text(E);
-    return;
+    return Loc;
   case OblKind::BoundsCheck: {
     const Stmt *Guard = triggerOf(E);
     if (const auto *CE = dyn_cast<CallExpr>(Guard)) {
@@ -7134,35 +7150,35 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
           << (safec::isLibraryFunction(Ctx, FD) ? 1 : 0)
           << (FD ? FD->getName() : StringRef("this function"));
       Note("bounds-note-call");
-      return;
+      return Loc;
     }
     if (const auto *GE = dyn_cast<Expr>(Guard))
       Loc = GE->getExprLoc();
     S.SafeCDiag(Loc, "bounds-count-assign");
     Note("bounds-note-count-assign");
-    return;
+    return Loc;
   }
   case OblKind::Ctype: {
     const auto *CE = cast<CallExpr>(E);
     std::string Arg = text(CE->getArg(0)->IgnoreImpCasts());
     S.SafeCDiag(Loc, "bounds-ctype") << CE->getDirectCallee()->getName();
     Note("bounds-note-ctype") << Arg;
-    return;
+    return Loc;
   }
   case OblKind::FlexCount:
     if (const auto *GE = dyn_cast<Expr>(triggerOf(E)))
       Loc = GE->getExprLoc();
     S.SafeCDiag(Loc, "bounds-flex");
-    return;
+    return Loc;
   case OblKind::TermStep:
     S.SafeCDiag(Loc, "bounds-term-step") << text(E);
-    return;
+    return Loc;
   case OblKind::TermAssign:
     S.SafeCDiag(Loc, "bounds-term-assign") << text(E);
-    return;
+    return Loc;
   case OblKind::TermFromIndexable:
     S.SafeCDiag(Loc, "bounds-term-from");
-    return;
+    return Loc;
   case OblKind::Pre:
   case OblKind::Post:
   case OblKind::InvWrite:
@@ -7261,7 +7277,8 @@ Analyzer::checkFor(const CCmp &Cmp, unsigned Atom, ContractOwner Owner,
   return X + " > " + Y + " + " + C;
 }
 
-void Analyzer::reportContract(const Obligation &O, const Failure &F) {
+std::optional<SourceLocation> Analyzer::reportContract(const Obligation &O,
+                                                       const Failure &F) {
   const Expr *E = O.E;
   unsigned I = F.Cmp >= 0 ? unsigned(F.Cmp) : 0;
   auto Field = [&](const MemberExpr *ME, const FieldDecl *FD) {
@@ -7281,7 +7298,7 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
       S.SafeCDiag(CE->getExprLoc(), "contract-pre") << Cond << Named;
     else
       S.SafeCDiag(CE->getExprLoc(), "contract-pre-unnamed") << Cond;
-    return;
+    return CE->getExprLoc();
   }
   if (F.Terminated >= 0 && O.Kind == OblKind::Post) {
     const auto *Fn = cast<FunctionDecl>(D);
@@ -7296,7 +7313,7 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
                                   : Fn->getParamDecl(L.Idx)->getNameAsString()) +
             ")")
         << Fn;
-    return;
+    return cast<ReturnStmt>(O.At)->getReturnLoc();
   }
   switch (O.Kind) {
   case OblKind::Pre: {
@@ -7304,7 +7321,7 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
     ContractOwner Callee = calleeContractDecl(CE);
     const CCond &C = contracts(Callee).Pre;
     if (I >= C.size() || !C[I].Src)
-      return;
+      return std::nullopt;
     auto Leaf = [&](const CLeaf &L) -> std::string {
       if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
         return text(CE->getArg(L.Idx)->IgnoreImpCasts());
@@ -7332,13 +7349,13 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
         << ("if (" +
             checkFor(C[I], F.Atom, Owner, SafeCContractKind::Pre, Leaf) +
             ") return -1;");
-    return;
+    return CE->getExprLoc();
   }
   case OblKind::Post: {
     const auto *FD = cast<FunctionDecl>(D);
     const CCond &C = contracts(FD).Post;
     if (I >= C.size() || !C[I].Src)
-      return;
+      return std::nullopt;
     auto Leaf = [&](const CLeaf &L) -> std::string {
       if (L.K == CLeaf::Result)
         return text(E->IgnoreImpCasts());
@@ -7358,14 +7375,14 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
     S.SafeCDiag(PostAt, "contract-note-post");
     S.SafeCDiag(E->getExprLoc(), "contract-note-post-check")
         << renderCond(C[I].Src, Owner, SafeCContractKind::Post, Leaf, true);
-    return;
+    return cast<ReturnStmt>(O.At)->getReturnLoc();
   }
   case OblKind::InvWrite: {
     InvWriteInfo W = invWriteOf(E);
     const RecordDecl *RD = W.FD->getParent();
     const CCond &C = invariant(RD);
     if (I >= C.size() || !C[I].Src)
-      return;
+      return std::nullopt;
     std::string Self = Field(W.ME, W.FD), New;
     if (isa<CallExpr>(E)) {
       // _Take: the counts become 0; the other fields the condition names
@@ -7394,7 +7411,7 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
       S.SafeCDiag(E->getExprLoc(), "invariant-note-take")
           << Field(W.ME, W.Self) << Self
           << (Set.empty() ? std::string("the other fields") : "'" + Set + ";'");
-      return;
+      return E->getExprLoc();
     }
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       std::string RHS = text(BO->getRHS()->IgnoreImpCasts());
@@ -7426,7 +7443,7 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
         << ("if (" +
             checkFor(C[I], F.Atom, Def, SafeCContractKind::Invariant, Leaf) +
             ") return -1;");
-    return;
+    return E->getExprLoc();
   }
   case OblKind::InvInit: {
     const auto *ILE = cast<InitListExpr>(E);
@@ -7434,14 +7451,14 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
     if (F.ZeroRecord) {
       checkSafeCInvariantZero(S, ILE->getBeginLoc(),
                               Ctx.getCanonicalTagType(F.ZeroRecord));
-      return;
+      return std::nullopt;
     }
     const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
     const CCond &C = RD ? invariant(RD) : CCond();
     if (I >= C.size() || !C[I].Src) {
       S.SafeCDiag(ILE->getBeginLoc(), "invariant-init-unknown")
           << ILE->getType().getUnqualifiedType();
-      return;
+      return std::nullopt;
     }
     auto Fs = initFields(RD);
     auto Leaf = [&](const CLeaf &L) -> std::string {
@@ -7458,10 +7475,10 @@ void Analyzer::reportContract(const Obligation &O, const Failure &F) {
                       SafeCContractKind::Invariant, Leaf, false)
         << ILE->getType().getUnqualifiedType();
     S.SafeCDiag(C[I].Src->getExprLoc(), "invariant-note");
-    return;
+    return ILE->getBeginLoc();
   }
   default:
-    return;
+    return std::nullopt;
   }
 }
 
@@ -7474,7 +7491,9 @@ void Analyzer::record() {
       auto It = CVerdict.find(I);
       if ((It == CVerdict.end() || !It->second) &&
           !SM.isInSystemHeader(O.E->getExprLoc()))
-        reportContract(O, CFailures.lookup(I));
+        if (std::optional<SourceLocation> At =
+                reportContract(O, CFailures.lookup(I)))
+          censusSkip(*At, "kind");
       continue;
     }
     if (!Done.insert(O.E).second)
@@ -7490,13 +7509,16 @@ void Analyzer::record() {
     Ctx.SafeCBoundsVerdicts[O.E] = ASTContext::SafeCBoundsVerdict::Runtime;
     if (SM.isInSystemHeader(O.E->getExprLoc()))
       continue;
-    report(O, Failures.lookup(O.E));
-    if (SafeCBoundsCensus && G)
-      census(O, Failures.lookup(O.E));
+    std::optional<SourceLocation> At = report(O, Failures.lookup(O.E));
+    if (SafeCBoundsCensus && At && !G)
+      censusSkip(*At, "node");
+    else if (SafeCBoundsCensus && At)
+      census(O, Failures.lookup(O.E), *At);
   }
 }
 
-void Analyzer::census(const Obligation &O, const Failure &F) {
+void Analyzer::census(const Obligation &O, const Failure &F,
+                      SourceLocation ErrorAt) {
   const Expr *IndexE = nullptr, *PtrE = nullptr;
   SourceLocation Loc = O.E->getExprLoc();
   switch (O.Kind) {
@@ -7539,7 +7561,7 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
     const BinaryOperator *Cmp =
         SizeCheck(cast<BoundsCheckExpr>(O.E)->getCond(), SizeCheck);
     if (!Cmp)
-      return;
+      return censusSkip(ErrorAt, "form");
     IndexE = Cmp->getLHS();
     PtrE = Cmp->getRHS();
     if (const auto *GE = dyn_cast<Expr>(triggerOf(O.E)))
@@ -7547,10 +7569,10 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
     break;
   }
   default:
-    return;
+    return censusSkip(ErrorAt, "kind");
   }
   if (O.Kind != OblKind::BoundsCheck && !F.BoundsKnown)
-    return;
+    return censusSkip(ErrorAt, "bounds");
   const Stmt *Trigger = O.At                             ? O.At
                         : O.Kind == OblKind::BoundsCheck ? triggerOf(O.E)
                                                          : O.E;
@@ -7685,7 +7707,7 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
   CensusGraph &C = *CG;
   auto SiteIt = C.NodeOf.find(Trigger);
   if (SiteIt == C.NodeOf.end())
-    return;
+    return censusSkip(ErrorAt, "node");
   unsigned Site = SiteIt->second;
 
   auto Reaching = [&](unsigned N, unsigned L) {
