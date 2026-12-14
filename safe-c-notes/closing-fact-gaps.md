@@ -193,15 +193,16 @@ site or at the pointer's declaration:
 
 | Gap | Sites | Where |
 |---|---|---|
-| Products, of two variables or by a constant | 11 | stb_image: the 10 `out` writes in the resample kernels (`i < w * hs`); cJSON: `ensure`'s last return (`total * 2`) |
+| Products, of two variables or by a constant | 37 | stb_image: the 10 `out` writes in the resample kernels (`i < w * hs`), and 26 `src` reads in `stbi__convert_format`, which with a count on `data` need the offset `j * x * img_n`; cJSON: `ensure`'s last return (`total * 2`) |
 | A result that points into an argument | 11 | inih `start` and `end`, set from three functions that return a pointer into their argument found by a terminator scan |
 | Facts on array contents | 4 | stb_image 2955, 2986, 3024, 3058: a `_Pre` call whose argument is read from `z->order[]` |
 | Division | 1 | stb_image 3956: `w_lores = (img_x + hs - 1) / hs`, at least 1 |
 | A C library function's result bound | 1 | inih 215: `strlen(abyss)` below the buffer's size |
 | A result bound through a parameter's field, on some returns | 2 | parson 688 and 716: `json_object_get_cell_ix` returns an index below `object->cell_capacity`, or `OBJECT_INVALID_IX` with `*out_found` false; 742 and 746 (`cells[i]`, from `i = cell`) also need it |
 
-Not examined: 118 stb_image sites whose pointers would need a product as
-their count (`dest` 36 and `src` 30 in `stbi__convert_format`, `p` 31 from
+Not examined: 92 stb_image sites whose pointers would need a product as
+their count (`dest` 30 in `stbi__convert_format`; `dest` 6 and `src` 4 in
+`stbi__create_png_alpha_expand8`, at offsets `i * 2`, `i * 3` and `i * 4`; `p` 31 from
 `z->out`, `cur` 21 from `filter_buf`), read at the declaration only; `cur`
 cannot take a count without a rewrite, since its count must be declared
 in its own scope. The other `out` sites in stb_image (53); 70 sites with
@@ -219,7 +220,15 @@ rows when an edit changes what the prover knows of it): `skip bounds` 305
 to 246; `skip kind` 89 to 94; `carried` 128 to 144; `unbounded` 18 to 18;
 `merge` 8 to 8; `call` 2 to 3; `never` with a `gone` at a node 69 to 74,
 `gone` only before 105 to 106; `element` or `global` root 99 to 93; other
-roots (the Phase 1 row) 141 to 115. Total 964 to 901.
+roots (the Phase 1 row) 141 to 115. Total 964 to 901. The 74 `gone` at a node lines by the node
+class they name (a line can name more than one): `BinaryOperator` 44,
+`ArraySubscriptExpr` 24, `ConditionalOperator` 15,
+`CompoundAssignOperator` 13, a cast 1, a call 1. The bit-field row's
+port sites are parson 735, 738, 741 and 742 (`cells[j]` after
+`j = (j + 1) & (cell_capacity - 1)`); `cells[ix]` at 626, masked the
+same way inside a loop on `i < cell_capacity`, proves, and a test
+`cell_capacity == 0` added before the calls in `json_object_remove_internal`
+closes none of the four (158 both).
 
 The error text "does not know where Q points in its bounds" (101 sites
 now) is not a prover defect by itself: in a reduced probe, a local set
@@ -252,7 +261,7 @@ corpus sign-off rule).
 | Global and module invariants | untracked memory | none counted |
 | Facts on array contents (every `a[k]` below n), as a domain or an annotation form, chosen in its design note | untracked memory | stb_image 2955, 2986 (`n = z->order[0]` or `z->order[k]`, and `ha`, read from array elements; the lines hold other unproven accesses too); `a[i].pos` gets an invariant only for the write checked (static-bounds.md, Invariants) |
 | Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, which holds only when `json_object_get_cell_ix` sets `*out_found` (Phase 1 result) |
-| Products of two variables and by a constant | domain | 11 sites (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
+| Products of two variables and by a constant | domain | 37 sites (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
 | An annotation that a result points into an argument's bounds, as a new form chosen in its design note | modeling | inih 11 (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
 | Wrapped intervals | transfer | none counted |
 | Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |

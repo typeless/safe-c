@@ -201,6 +201,7 @@ Fourth edit, 553 to 551, and the other contracts the errors suggest (each tried 
 | Closes | 6631, 6692 |
 | Opens | none |
 | Tried, not made | `_Pre(depth >= 0)` on `stbi__create_png_image_raw`: closes 4833 and opens its two calls (4911, 4928), 554 |
-| Tried, not made | `_Post(return <= 255)` on `stbi__get8`, for `pal[v]` at 5712-5714: closes nothing, 553; the cause is not traced |
+| Tried, not made | `_Post(return <= 255)` on `stbi__get8`, for `pal[v]` at 5712-5714: closes nothing, 553; the cause is not traced (the error asks `0 <= v` too, and `v` is an `int`) |
 | Tried, not made | `_Invariant(0 <= tq && tq < 4)` on `struct stbi__jpeg_comp`, for `dequant[tq]` at 2955, 2986, 3098: closes nothing and opens the write at 3288, which stores `stbi__get8(s)` before testing it, 554 |
 | Not made | `_Invariant(0 <= depth && depth < 9)` on `stbi__png`, for 5221: false, since `depth` is 16 for a 16-bit PNG; 5221 is on the path where `depth` is not 16, a fact on a field tested at 5163 before calls |
+| Tried, not made | `__counted_by_or_null(img_n * x * y)` on `stbi__convert_format`'s `data`, for the `src` reads: 551 to 554. 26 `src` reads (1739-1750) no longer say the bounds of `src` are unknown and say instead the prover does not know where `src` points: its offset is `j * x * img_n`, a product; the four callers open |
