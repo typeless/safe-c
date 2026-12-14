@@ -481,7 +481,9 @@ In the corpus, the 54 lines that D8 ended `merge` and `never` end
 716, 732; stb_image 2007-2009, 6536 and 6537 at the inner `while` head
 6488) meet an inner widened head in
 a pass or a pass that gave up (the line does not say which), so the
-census did not decide them. The stb_image lines at the
+census did not decide them. stb_image 6537:13, `revbuf[--revind]`, prints `unbounded@6536:17`, as
+Phase 0 item 1 expected; 6540, the last `revbuf[--revind]`, prints the
+same. The stb_image lines at the
 `for (k = FAST_BITS + 1; ; ++k)` heads (2122 and 4274, two each) and
 4440 print `carried`. No port `call` line has a kill event on a location the walk
 reads; the 3 corpus `call` lines all have one. Check time with the
@@ -565,11 +567,12 @@ runs a head's passes each time a walk meets it).
     a parameter, it is `kill_in_a_loop_shows_at_the_call`, and its CHECK,
     changed first and seen failing, gives `call+kill@` at `touch()`.
     Added: `swapped_in_the_loop` and `counted_without_a_check`
-    (`unbounded@`; the second gives `carried@` with an array of 8 or
-    fewer), `joined_sum` (`plain@`), `joined_past_the_cap` (`cap@`; the
+    (`unbounded@`; with an array of 8,
+    `counted_past_eight_elements_in_eight_passes` gives `carried@`, and a
+    probe with 9 gives `unbounded@`), `joined_sum` (`plain@`), `joined_past_the_cap` (`cap@`; the
     review's control with three flags gives `plain@`), and
-    `inner_loop_in_a_pass` (`merge@` at the inner head; passed when first
-    run). No lit case prints `plain@` at a loop head inside a pass or
+    `inner_loop_in_a_pass` (`merge@` at the inner head). This case and
+    the case with 8 elements passed when first run. No lit case prints `plain@` at a loop head inside a pass or
     `merge@` from a pass that gave up; the review could not produce the
     first.
   - No lit case prints `step`, `gaveup`, `mismatch` or `none`.
