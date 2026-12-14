@@ -40,6 +40,43 @@ and replaced by its own row with the probed cause (below).
   edits (port-specification.md, edit classes). A mask `& 3` or a test at
   each read is excluded the same way.
 
+## Form (surface comparison, 2026-12-14)
+
+Verdict: F1, `_Invariant(0 <= order[] && order[] < 4)`, over a bound
+variable (`_Each(k, ...)`, which F1 dominates) and a field attribute
+(`__elements_in(0, 4)`, which needs every reader of "this struct has an
+invariant" to learn a second source: SemaSafeCBounds.cpp `invariantOf`,
+`safeCInvariantIn`, zero creation, and SemaCast.cpp's plain-data test).
+F1's own costs: `[]` parses only inside `_Invariant` (ParseExpr.cpp, the
+`[` branch; ParseDecl.cpp sets the mode for `AT_SafeCInvariant` only);
+the condition reader rejects an element against a field or another
+element, and `[]` after anything but a field name; the leaf cast in the
+condition reader takes a subscript.
+
+The tests the element must pass, from the same comparison:
+
+- Stores: `=`, compound assignment, `++` and `--` on `a[i]`; for
+  `0 <= a[] && a[] < 4`, stores of -1, 0, 3 and 4.
+- Two places where an element store could pass with no error, each
+  pinned by a test: a comparison with no source text is reported as
+  nothing (`reportContract`, `!C[I].Src` returns no location), and a
+  condition whose atoms do not use the stored leaf is skipped
+  (`proveCond`'s `Only`).
+- Reads: `n = z->order[k]` adds the bound with no path, so `a[j].order[i]`
+  gets it too.
+- Address (rule 5 for arrays): `&z->order[i]`, `&z->order`, and the
+  array's decay (argument, assignment, arithmetic, `memset`, `memcpy`)
+  are refused; today only `&s.field` is.
+- Creation: zero fill; initializer lists with explicit elements, a
+  filler, designators, and an implicit zero array.
+- Refused field types: an array of structs, a 2-D array, a flexible array
+  member, a volatile or atomic element.
+- Cross-file: two declarations with different element bounds do not link.
+- Lean (R6): the first Lean statement of any struct invariant;
+  `Bounds.lean` holds array lengths only, so the model gains array
+  contents. The bound has constant ends, so a call needs no frame
+  theorem.
+
 ## Problem
 
 Counted at ee7453d (closing-fact-gaps.md, Phase 2 step 1, the `gone`
