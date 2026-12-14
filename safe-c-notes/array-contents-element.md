@@ -72,10 +72,18 @@ The tests the element must pass, from the same comparison:
 - Refused field types: an array of structs, a 2-D array, a flexible array
   member, a volatile or atomic element.
 - Cross-file: two declarations with different element bounds do not link.
-- Lean (R6): the first Lean statement of any struct invariant;
-  `Bounds.lean` holds array lengths only, so the model gains array
-  contents. The bound has constant ends, so a call needs no frame
-  theorem.
+- Lean (R6): done in `safe-c-lean/SafeC/Bounds.lean`. The state gains
+  array contents (`St.mem`), with `load` and `store` and a predicate `I`
+  per array. `sound_inv` shows that a checked program has no UB and keeps
+  `Inv I`, the bound on every element, calls included, given `Inv I` at
+  entry. `need_storeProved` shows that a store the bound refuses
+  reaches UB if accepted, and `need_inv` that the entry hypothesis
+  cannot be dropped. It is a statement about a bound per array, not
+  about a struct field. It assumes, and does not prove, the three things
+  the compiler must give: creation establishes the bound (zero fill,
+  initializer lists); no pointer reaches an element (address, decay);
+  no library writes the array. Those are the creation, address and
+  `memcpy` rows of this grid.
 
 ## Problem
 

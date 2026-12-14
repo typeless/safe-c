@@ -8,12 +8,15 @@ namespace SafeC.Bounds
 
 def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else f y
 
-/-- Integer locals `x_k`, and arrays `a_k` whose lengths never change. -/
+/-- Integer locals `x_k`, and arrays `a_k` whose lengths never change, with elements `a_k[i]` = `mem k i`. -/
 structure St where
   v : Nat → Int
   len : Nat → Nat
+  mem : Nat → Nat → Int
 
 def St.set (st : St) (x : Nat) (z : Int) : St := { st with v := upd st.v x z }
+
+def St.store (st : St) (k i : Nat) (z : Int) : St := { st with mem := upd st.mem k (upd (st.mem k) i z) }
 
 def M : Int := 2 ^ 31
 
@@ -36,6 +39,10 @@ inductive Stmt where
   | assign (x : Nat) (e : Expr)
   /-- `a_k[i]`, read or written: the one obligation kind of the model. -/
   | access (k : Nat) (i : Expr)
+  /-- `x = a_k[i]` -/
+  | load (x k : Nat) (i : Expr)
+  /-- `a_k[i] = e` -/
+  | store (k : Nat) (i e : Expr)
   | seq (s t : Stmt)
   /-- `if (a < b) s else t` -/
   | ite (a b : Expr) (s t : Stmt)
@@ -60,7 +67,7 @@ def Fn.post : Fn → St → Int → Prop
   | .code _ _ _ post => post
   | .lib _ _ post => post
 
-def St.entry (st : St) (args : List Expr) : St := ⟨fun k => (args.getD k (.lit 0)).eval st, st.len⟩
+def St.entry (st : St) (args : List Expr) : St := ⟨fun k => (args.getD k (.lit 0)).eval st, st.len, st.mem⟩
 
 /-- No `trap`: under R12 there is no check to stop at. -/
 inductive Out where
@@ -85,13 +92,18 @@ def exec (Γ : Nat → Fn) : Nat → St → Stmt → Out
     | .skip => .ok st
     | .assign x e => .ok (st.set x (e.eval st))
     | .access k i => if 0 ≤ i.eval st ∧ i.eval st < st.len k then .ok st else .ub
+    | .load x k i =>
+      if 0 ≤ i.eval st ∧ i.eval st < st.len k then .ok (st.set x (st.mem k (i.eval st).toNat)) else .ub
+    | .store k i e =>
+      if 0 ≤ i.eval st ∧ i.eval st < st.len k then .ok (st.store k (i.eval st).toNat (e.eval st)) else .ub
     | .seq s t => (exec Γ n st s).then fun st' => exec Γ n st' t
     | .ite a b s t => if a.eval st < b.eval st then exec Γ n st s else exec Γ n st t
     | .loop a b s =>
       if a.eval st < b.eval st then (exec Γ n st s).then fun st' => exec Γ n st' (.loop a b s) else .ok st
     | .call x f args =>
       match Γ f with
-      | .code body ret _ _ => (exec Γ n (st.entry args) body).then fun st' => .ok (st.set x (st'.v ret))
+      | .code body ret _ _ =>
+        (exec Γ n (st.entry args) body).then fun st' => .ok ({ st with mem := st'.mem }.set x (st'.v ret))
       | .lib impl _ _ => match impl (st.entry args) with
         | some r => .ok (st.set x r)
         | none => .ub
@@ -111,38 +123,52 @@ structure Rules where
   /-- static-bounds.md:154: each `return` proves the `_Post`. It gates `Checked`, not a constructor (as
   Core.lean `pOk`): the obligation is the end of a body's derivation, which no constructor of `Ok` carries. -/
   bodyProvesPost : Bool
+  /-- static-bounds.md:272: a store to an element an invariant names is proven to keep it. -/
+  storeProved : Bool
 
-def Rules.full : Rules := ⟨true, true, true, true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true, true, true, true⟩
 
 abbrev Assn := St → Prop
 
 /-- The checker: `Ok R P s Q` when `s`, started in a state with facts `P`, is accepted and ends with `Q`.
-A branch adds its condition on the edge taken (static-bounds.md:31-33). -/
-inductive Ok (R : Rules) (Γ : Nat → Fn) : Assn → Stmt → Assn → Prop
-  | skip : Ok R Γ P .skip P
-  | assign : Ok R Γ (fun st => Q (st.set x (e.eval st))) (.assign x e) Q
-  | assignKeeps : R.assignKills = false → Ok R Γ P (.assign x e) P
+A branch adds its condition on the edge taken (static-bounds.md:31-33). `I k` bounds every element of `a_k`
+(`_Invariant(... a[] ...)`); a call may store to any element, so it keeps no fact on `mem`. -/
+inductive Ok (R : Rules) (Γ : Nat → Fn) (I : Nat → Int → Prop) : Assn → Stmt → Assn → Prop
+  | skip : Ok R Γ I P .skip P
+  | assign : Ok R Γ I (fun st => Q (st.set x (e.eval st))) (.assign x e) Q
+  | assignKeeps : R.assignKills = false → Ok R Γ I P (.assign x e) P
   | assignExact : R.noWrap = false →
-      Ok R Γ (fun st => Q (st.set x (a.eval st + b.eval st))) (.assign x (.add a b)) Q
-  | access : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k) → Ok R Γ P (.access k i) P
-  | accessUnproved : R.accessProved = false → Ok R Γ P (.access k i) P
-  | seq : Ok R Γ P s Q → Ok R Γ Q t S → Ok R Γ P (.seq s t) S
-  | ite : Ok R Γ (fun st => P st ∧ a.eval st < b.eval st) s Q →
-      Ok R Γ (fun st => P st ∧ ¬ a.eval st < b.eval st) t Q → Ok R Γ P (.ite a b s t) Q
-  | loop : Ok R Γ (fun st => P st ∧ a.eval st < b.eval st) s P →
-      Ok R Γ P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
-  | loopUnstable : R.loopStable = false → Ok R Γ (fun st => P st ∧ a.eval st < b.eval st) s Q →
-      Ok R Γ P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
+      Ok R Γ I (fun st => Q (st.set x (a.eval st + b.eval st))) (.assign x (.add a b)) Q
+  | access : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k) → Ok R Γ I P (.access k i) P
+  | accessUnproved : R.accessProved = false → Ok R Γ I P (.access k i) P
+  | load : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k ∧ ∀ z, I k z → Q (st.set x z)) →
+      Ok R Γ I P (.load x k i) Q
+  | store : (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k ∧ I k (e.eval st) ∧
+        Q (st.store k (i.eval st).toNat (e.eval st))) → Ok R Γ I P (.store k i e) Q
+  | storeUnproved : R.storeProved = false → (∀ st, P st → 0 ≤ i.eval st ∧ i.eval st < st.len k ∧
+        Q (st.store k (i.eval st).toNat (e.eval st))) → Ok R Γ I P (.store k i e) Q
+  | seq : Ok R Γ I P s Q → Ok R Γ I Q t S → Ok R Γ I P (.seq s t) S
+  | ite : Ok R Γ I (fun st => P st ∧ a.eval st < b.eval st) s Q →
+      Ok R Γ I (fun st => P st ∧ ¬ a.eval st < b.eval st) t Q → Ok R Γ I P (.ite a b s t) Q
+  | loop : Ok R Γ I (fun st => P st ∧ a.eval st < b.eval st) s P →
+      Ok R Γ I P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
+  | loopUnstable : R.loopStable = false → Ok R Γ I (fun st => P st ∧ a.eval st < b.eval st) s Q →
+      Ok R Γ I P (.loop a b s) (fun st => P st ∧ ¬ a.eval st < b.eval st)
   | call : (∀ st, P st → (Γ f).pre (st.entry args)) →
-      (∀ st r, P st → (Γ f).post (st.entry args) r → Q (st.set x r)) → Ok R Γ P (.call x f args) Q
+      (∀ st r m, P st → (Γ f).post (st.entry args) r → Q ({ st with mem := m }.set x r)) →
+      Ok R Γ I P (.call x f args) Q
   | callUnproved : R.callProvesPre = false →
-      (∀ st r, P st → (Γ f).post (st.entry args) r → Q (st.set x r)) → Ok R Γ P (.call x f args) Q
-  | conseq : (∀ st, P' st → P st) → Ok R Γ P s Q → (∀ st, Q st → Q' st) → Ok R Γ P' s Q'
+      (∀ st r m, P st → (Γ f).post (st.entry args) r → Q ({ st with mem := m }.set x r)) →
+      Ok R Γ I P (.call x f args) Q
+  | conseq : (∀ st, P' st → P st) → Ok R Γ I P s Q → (∀ st, Q st → Q' st) → Ok R Γ I P' s Q'
 
 /-- Every function is accepted: its body, started in an entry state `e` with `_Pre`, ends with `_Post`. -/
-def Checked (R : Rules) (Γ : Nat → Fn) : Prop :=
+def Checked (R : Rules) (Γ : Nat → Fn) (I : Nat → Int → Prop) : Prop :=
   ∀ f body ret pre post, Γ f = .code body ret pre post → ∀ e, pre e →
-    Ok R Γ (fun st => st = e) body (fun st => R.bodyProvesPost = false ∨ post e (st.v ret))
+    Ok R Γ I (fun st => st = e) body (fun st => R.bodyProvesPost = false ∨ post e (st.v ret))
+
+/-- Every element of every array `a_k` satisfies `I k`. -/
+def Inv (I : Nat → Int → Prop) (st : St) : Prop := ∀ k i, I k (st.mem k i)
 
 /-- W1: every types file is true of its library: from `_Pre` it returns, without UB, a result with `_Post`. -/
 def Described (Γ : Nat → Fn) : Prop :=
@@ -168,66 +194,105 @@ theorem Safe.then {Q S : Assn} {o : Out} {f : St → Out} (ho : Safe Q o)
   | ub => exact ho.elim
   | outOfFuel => trivial
 
-theorem sound {Γ : Nat → Fn} (hΓ : Checked Rules.full Γ) (hW : Described Γ) :
-    ∀ (fuel : Nat) {P Q : Assn} {s : Stmt}, Ok Rules.full Γ P s Q →
-      ∀ (st : St), P st → Safe Q (exec Γ fuel st s) := by
+theorem Inv.store {I : Nat → Int → Prop} {st : St} {k i : Nat} {z : Int} (hI : Inv I st) (hz : I k z) :
+    Inv I (st.store k i z) := fun k' i' => by
+  unfold St.store upd; dsimp only
+  split
+  · subst_vars; dsimp only; split
+    · exact hz
+    · exact hI _ _
+  · exact hI _ _
+
+theorem sound_inv {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Rules.full Γ I) (hW : Described Γ) :
+    ∀ (fuel : Nat) {P Q : Assn} {s : Stmt}, Ok Rules.full Γ I P s Q →
+      ∀ (st : St), P st → Inv I st → Safe (fun st' => Q st' ∧ Inv I st') (exec Γ fuel st s) := by
   intro fuel
   induction fuel with
-  | zero => intro _ _ _ _ _ _; trivial
+  | zero => intro _ _ _ _ _ _ _; trivial
   | succ n ihn =>
     intro P Q s h
     induction h with
-    | skip => intro st hP; simp [exec, Safe, hP]
-    | assign => intro st hP; simp [exec, Safe, hP]
+    | skip => intro st hP hI; exact ⟨hP, hI⟩
+    | assign => intro st hP hI; exact ⟨hP, hI⟩
     | assignKeeps h => exact absurd h (by decide)
     | assignExact h => exact absurd h (by decide)
-    | access hb => intro st hP; simp only [exec, hb st hP, and_self, ↓reduceIte]; exact hP
+    | access hb => intro st hP hI; simp only [exec, hb st hP, and_self, ↓reduceIte]; exact ⟨hP, hI⟩
     | accessUnproved h => exact absurd h (by decide)
+    | load hb =>
+      intro st hP hI
+      obtain ⟨h0, h1, hQ⟩ := hb st hP
+      simp only [exec, h0, h1, and_self, ↓reduceIte]
+      exact ⟨hQ _ (hI _ _), hI⟩
+    | store hb =>
+      intro st hP hI
+      obtain ⟨h0, h1, hz, hQ⟩ := hb st hP
+      simp only [exec, h0, h1, and_self, ↓reduceIte]
+      exact ⟨hQ, hI.store hz⟩
+    | storeUnproved h => exact absurd h (by decide)
     | seq h1 h2 _ _ =>
-      intro st hP; exact Safe.then (ihn h1 st hP) fun st' h' => ihn h2 st' h'
+      intro st hP hI; exact Safe.then (ihn h1 st hP hI) fun st' h' => ihn h2 st' h'.1 h'.2
     | ite h1 h2 _ _ =>
-      intro st hP; simp only [exec]; split
-      · exact ihn h1 st ⟨hP, by assumption⟩
-      · exact ihn h2 st ⟨hP, by assumption⟩
+      intro st hP hI; simp only [exec]; split
+      · exact ihn h1 st ⟨hP, by assumption⟩ hI
+      · exact ihn h2 st ⟨hP, by assumption⟩ hI
     | loop hb _ =>
-      intro st hP; simp only [exec]; split
-      · exact Safe.then (ihn hb st ⟨hP, by assumption⟩) fun st' h' => ihn (.loop hb) st' h'
-      · exact ⟨hP, by assumption⟩
+      intro st hP hI; simp only [exec]; split
+      · exact Safe.then (ihn hb st ⟨hP, by assumption⟩ hI) fun st' h' => ihn (.loop hb) st' h'.1 h'.2
+      · exact ⟨⟨hP, by assumption⟩, hI⟩
     | loopUnstable h => exact absurd h (by decide)
     | call hpre hpost =>
-      intro st hP
+      intro st hP hI
       have hp := hpre st hP
       simp only [exec]
       split
       · rename_i body ret pre post hf
         rw [hf] at hp hpost
-        exact Safe.then (ihn (hΓ _ body ret pre post hf _ hp) _ rfl) fun _ h' =>
-          hpost st _ hP (Or.resolve_left h' (by decide))
+        exact Safe.then (ihn (hΓ _ body ret pre post hf _ hp) _ rfl hI) fun st' h' =>
+          ⟨hpost st _ st'.mem hP (Or.resolve_left h'.1 (by decide)), h'.2⟩
       · rename_i impl pre post hf
         rw [hf] at hp hpost
         obtain ⟨r, hr, hpo⟩ := hW _ impl pre post hf _ hp
-        simp only [hr]; exact hpost st r hP hpo
+        simp only [hr]; exact ⟨hpost st r st.mem hP hpo, hI⟩
     | callUnproved h => exact absurd h (by decide)
-    | conseq hP _ hQ ih => intro st h; exact Safe.mono hQ (ih st (hP st h))
+    | conseq hP _ hQ ih => intro st h hI; exact Safe.mono (fun _ h' => ⟨hQ _ h'.1, h'.2⟩) (ih st (hP st h) hI)
+
+theorem sound {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Rules.full Γ I) (hW : Described Γ) :
+    ∀ (fuel : Nat) {P Q : Assn} {s : Stmt}, Ok Rules.full Γ I P s Q →
+      ∀ (st : St), P st → Inv I st → Safe Q (exec Γ fuel st s) :=
+  fun fuel _ _ _ h st hP hI => Safe.mono (fun _ h' => h'.1) (sound_inv hΓ hW fuel h st hP hI)
+
+/-- An accepted program, started in a state its facts and `Inv` hold in, keeps `Inv` in every state it returns:
+every store, in it or in a function it calls, is proven to keep `I`. -/
+theorem preserves {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Rules.full Γ I) (hW : Described Γ)
+    {P Q : Assn} {s : Stmt} (h : Ok Rules.full Γ I P s Q) (fuel : Nat) (st st' : St) (hP : P st) (hI : Inv I st)
+    (hrun : exec Γ fuel st s = .ok st') : Inv I st' := by
+  have := sound_inv hΓ hW fuel h st hP hI
+  rw [hrun] at this; exact this.2
 
 /-- R2 for bounds and contracts: an accepted program, started in a state its facts hold in, never reaches UB.
 R3 and R4 hold by the form of `Ok.call` and `Checked`, not by this theorem. -/
-theorem bounds_sound {Γ : Nat → Fn} (hΓ : Checked Rules.full Γ) (hW : Described Γ) {P Q : Assn} {s : Stmt}
-    (h : Ok Rules.full Γ P s Q) (fuel : Nat) (st : St) (hP : P st) : (exec Γ fuel st s).isUB = false := by
-  have := sound hΓ hW fuel h st hP
+theorem bounds_sound {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Rules.full Γ I) (hW : Described Γ)
+    {P Q : Assn} {s : Stmt} (h : Ok Rules.full Γ I P s Q) (fuel : Nat) (st : St) (hP : P st) (hI : Inv I st) :
+    (exec Γ fuel st s).isUB = false := by
+  have := sound hΓ hW fuel h st hP hI
   revert this; cases exec Γ fuel st s <;> simp [Safe, Out.isUB]
 
 /-- A program that reaches UB from a state its facts hold in has no derivation under the full rules. -/
-theorem rejected {Γ : Nat → Fn} (hΓ : Checked Rules.full Γ) (hW : Described Γ) {P Q : Assn} {s : Stmt}
-    {fuel : Nat} {st : St} (hP : P st) (hub : (exec Γ fuel st s).isUB = true) : ¬ Ok Rules.full Γ P s Q :=
-  fun h => by rw [bounds_sound hΓ hW h fuel st hP] at hub; exact absurd hub (by decide)
+theorem rejected {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Rules.full Γ I) (hW : Described Γ)
+    {P Q : Assn} {s : Stmt} {fuel : Nat} {st : St} (hP : P st) (hI : Inv I st)
+    (hub : (exec Γ fuel st s).isUB = true) : ¬ Ok Rules.full Γ I P s Q :=
+  fun h => by rw [bounds_sound hΓ hW h fuel st hP hI] at hub; exact absurd hub (by decide)
 
 theorem codeOnly_described {Γ : Nat → Fn} (h : ∀ f, ∃ body ret pre post, Γ f = .code body ret pre post) :
     Described Γ := fun f _ _ _ hf => by obtain ⟨_, _, _, _, h⟩ := h f; rw [h] at hf; cases hf
 
 def noFns : Nat → Fn := fun _ => .code .skip 0 (fun _ => True) (fun _ _ => True)
 
-theorem noFns_checked : Checked Rules.full noFns := fun _ _ _ _ _ hf _ _ => by
+def noBound : Nat → Int → Prop := fun _ _ => True
+
+theorem noBound_inv (st : St) : Inv noBound st := fun _ _ => trivial
+
+theorem noFns_checked {I : Nat → Int → Prop} : Checked Rules.full noFns I := fun _ _ _ _ _ hf _ _ => by
   cases hf; exact .conseq (fun _ h => h) .skip fun _ _ => Or.inr trivial
 
 theorem noFns_described : Described noFns := codeOnly_described fun _ => ⟨_, _, _, _, rfl⟩
@@ -245,7 +310,7 @@ def scan : Stmt :=
 
 def scanPre : Assn := fun st => st.v 1 = st.len 0 ∧ (st.len 0 : Int) < M
 
-theorem scan_ok : Ok Rules.full noFns scanPre scan (fun _ => True) := by
+theorem scan_ok : Ok Rules.full noFns noBound scanPre scan (fun _ => True) := by
   let I : Assn := fun st => 0 ≤ st.v 0 ∧ st.v 1 = st.len 0 ∧ (st.len 0 : Int) < M
   refine .seq (Q := I) (.conseq (fun st (h : scanPre st) => ?_) .assign fun _ h => h) ?_
   · simpa [I, Expr.eval, scanPre] using h
@@ -258,48 +323,77 @@ theorem scan_ok : Ok Rules.full noFns scanPre scan (fun _ => True) := by
       simp only [wrap, M] at *
       omega
 
-def scanStart : St := ⟨upd (fun _ => 0) 1 3, fun _ => 3⟩
+def scanStart : St := ⟨upd (fun _ => 0) 1 3, fun _ => 3, fun _ _ => 0⟩
 
 theorem scanStart_pre : scanPre scanStart := by simp [scanPre, scanStart, upd, M]
 
 theorem scan_runs : (match exec noFns 20 scanStart scan with | .ok _ => true | _ => false) = true := by decide
 
+def pickRead : Stmt := .seq (.load 0 0 (.lit 0)) (.access 1 (.var 0))
+/-- `order[0] = z; n = order[0]; comp[n];` with `int order[4] _Invariant(0 <= order[] && order[] < 4)` and
+`int comp[4]`. -/
+def pick (z : Int) : Stmt := .seq (.store 0 (.lit 0) (.lit z)) pickRead
+def orderBound : Nat → Int → Prop := fun k z => k = 0 → 0 ≤ z ∧ z < 4
+def pickPre : Assn := fun st => 1 ≤ st.len 0 ∧ st.len 1 = 4
+
+theorem pickRead_ok (R : Rules) : Ok R noFns orderBound pickPre pickRead (fun _ => True) :=
+  .seq (Q := fun st => 0 ≤ st.v 0 ∧ st.v 0 < st.len 1)
+    (.load fun st ⟨h1, h2⟩ => ⟨by simp [Expr.eval], by simp only [Expr.eval]; omega, fun z hz => by
+      have := hz rfl; simp only [St.set_v, St.set_len, ↓reduceIte]; omega⟩)
+    (.conseq (fun _ h => h) (.access fun st h => by simp only [Expr.eval]; omega) fun _ _ => trivial)
+
+theorem pick_ok : Ok Rules.full noFns orderBound pickPre (pick 3) (fun _ => True) :=
+  .seq (.store fun st ⟨h1, h2⟩ => ⟨by simp [Expr.eval], by simp only [Expr.eval]; omega, fun _ => by simp [Expr.eval],
+      ⟨h1, h2⟩⟩)
+    (pickRead_ok _)
+
+def pickStart : St := ⟨fun _ => 0, fun _ => 4, fun _ _ => 0⟩
+
+theorem pickStart_pre : pickPre pickStart := ⟨by decide, rfl⟩
+
+theorem pickStart_inv : Inv orderBound pickStart := fun _ _ _ => by simp [pickStart]
+
+theorem pick_runs : (match exec noFns 10 pickStart (pick 3) with | .ok st => st.v 0 == 3 | _ => false) = true := by
+  decide
+
 /-! ## Each rule is needed: relaxed, it accepts a program that reaches UB -/
 
 /-- `int a[1]; a[5];` -/
 def unproved : Stmt := .access 0 (.lit 5)
-def lenOne : St := ⟨fun _ => 0, fun _ => 1⟩
+def lenOne : St := ⟨fun _ => 0, fun _ => 1, fun _ _ => 0⟩
 
 theorem need_accessProved :
-    Ok { Rules.full with accessProved := false } noFns (fun _ => True) unproved (fun _ => True) ∧
-    (exec noFns 5 lenOne unproved).isUB = true ∧ ¬ Ok Rules.full noFns (fun _ => True) unproved (fun _ => True) :=
-  ⟨.accessUnproved rfl, by decide, rejected noFns_checked noFns_described (fuel := 5) (st := lenOne) trivial (by decide)⟩
+    Ok { Rules.full with accessProved := false } noFns noBound (fun _ => True) unproved (fun _ => True) ∧
+    (exec noFns 5 lenOne unproved).isUB = true ∧ ¬ Ok Rules.full noFns noBound (fun _ => True) unproved (fun _ => True) :=
+  ⟨.accessUnproved rfl, by decide,
+   rejected noFns_checked noFns_described (fuel := 5) (st := lenOne) trivial (noBound_inv _) (by decide)⟩
 
 /-- `int a[1]; i = 0; i = 5; a[i];`, with `i = 0` kept across `i = 5`. -/
 def stale : Stmt := .seq (.assign 0 (.lit 5)) (.access 0 (.var 0))
 def zeroAndOne : Assn := fun st => st.v 0 = 0 ∧ st.len 0 = 1
 
 theorem need_assignKills :
-    Ok { Rules.full with assignKills := false } noFns zeroAndOne stale zeroAndOne ∧
-    (exec noFns 5 lenOne stale).isUB = true ∧ ¬ Ok Rules.full noFns zeroAndOne stale zeroAndOne :=
+    Ok { Rules.full with assignKills := false } noFns noBound zeroAndOne stale zeroAndOne ∧
+    (exec noFns 5 lenOne stale).isUB = true ∧ ¬ Ok Rules.full noFns noBound zeroAndOne stale zeroAndOne :=
   ⟨.seq (.assignKeeps rfl) (.access fun st h => by
       simp only [zeroAndOne] at h; simp only [Expr.eval, h.1, h.2]; decide),
-   by decide, rejected noFns_checked noFns_described (fuel := 5) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
+   by decide, rejected noFns_checked noFns_described (fuel := 5) (st := lenOne) ⟨rfl, rfl⟩ (noBound_inv _) (by decide)⟩
 
 /-- `int a[1]; i = 0; while (i < 3) { a[i]; i++; }`, with `i = 0` assumed at the head on every pass. -/
 def unstable : Stmt :=
   .loop (.var 0) (.lit 3) (.seq (.access 0 (.var 0)) (.assign 0 (.add (.var 0) (.lit 1))))
 
 theorem need_loopStable :
-    Ok { Rules.full with loopStable := false } noFns zeroAndOne unstable
+    Ok { Rules.full with loopStable := false } noFns noBound zeroAndOne unstable
       (fun st => zeroAndOne st ∧ ¬ (Expr.var 0).eval st < (Expr.lit 3).eval st) ∧
     (exec noFns 10 lenOne unstable).isUB = true ∧
-    ¬ Ok Rules.full noFns zeroAndOne unstable
+    ¬ Ok Rules.full noFns noBound zeroAndOne unstable
       (fun st => zeroAndOne st ∧ ¬ (Expr.var 0).eval st < (Expr.lit 3).eval st) :=
   ⟨.loopUnstable rfl (.seq (.access fun st h => by
       simp only [zeroAndOne] at h; simp only [Expr.eval, h.1.1, h.1.2]; decide)
       (.conseq (fun _ _ => trivial) (Ok.assign (Q := fun _ => True)) fun _ _ => trivial)),
-   by decide, rejected noFns_checked noFns_described (fuel := 10) (st := lenOne) ⟨rfl, rfl⟩ (by decide)⟩
+   by decide,
+   rejected noFns_checked noFns_described (fuel := 10) (st := lenOne) ⟨rfl, rfl⟩ (noBound_inv _) (by decide)⟩
 
 /-- `int a[4]; if (1 < i) { j = i + 1; if (j < 4) a[j]; }`, with `i + 1` taken as exact: at `i = M - 1`
 it wraps to `-M`. -/
@@ -307,12 +401,13 @@ def signedWrap : Stmt :=
   .ite (.lit 1) (.var 0)
     (.seq (.assign 1 (.add (.var 0) (.lit 1))) (.ite (.var 1) (.lit 4) (.access 0 (.var 1)) .skip)) .skip
 def lenFour : Assn := fun st => st.len 0 = 4
-def atMax : St := ⟨upd (fun _ => 0) 0 (M - 1), fun _ => 4⟩
+def atMax : St := ⟨upd (fun _ => 0) 0 (M - 1), fun _ => 4, fun _ _ => 0⟩
 
 theorem need_noWrap :
-    Ok { Rules.full with noWrap := false } noFns lenFour signedWrap (fun _ => True) ∧
-    (exec noFns 6 atMax signedWrap).isUB = true ∧ ¬ Ok Rules.full noFns lenFour signedWrap (fun _ => True) := by
-  refine ⟨?_, by decide, rejected noFns_checked noFns_described (fuel := 6) (st := atMax) rfl (by decide)⟩
+    Ok { Rules.full with noWrap := false } noFns noBound lenFour signedWrap (fun _ => True) ∧
+    (exec noFns 6 atMax signedWrap).isUB = true ∧ ¬ Ok Rules.full noFns noBound lenFour signedWrap (fun _ => True) := by
+  refine ⟨?_, by decide,
+    rejected noFns_checked noFns_described (fuel := 6) (st := atMax) rfl (noBound_inv _) (by decide)⟩
   refine .ite ?_ (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
   refine .seq (Q := fun st => st.len 0 = 4 ∧ 3 ≤ st.v 1)
     (.conseq (fun st h => ?_) (.assignExact rfl) fun _ h => h) ?_
@@ -321,6 +416,22 @@ theorem need_noWrap :
   · refine .ite (.conseq (fun _ h => h) (.access fun st h => ?_) fun _ _ => trivial)
       (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
     obtain ⟨⟨h1, h2⟩, h3⟩ := h; simp only [Expr.eval] at h3 ⊢; omega
+
+theorem need_storeProved :
+    Ok { Rules.full with storeProved := false } noFns orderBound pickPre (pick 4) (fun _ => True) ∧
+    (exec noFns 10 pickStart (pick 4)).isUB = true ∧
+    ¬ Ok Rules.full noFns orderBound pickPre (pick 4) (fun _ => True) :=
+  ⟨.seq (.storeUnproved rfl fun st ⟨h1, h2⟩ =>
+      ⟨by simp [Expr.eval], by simp only [Expr.eval]; omega, ⟨h1, h2⟩⟩)
+    (pickRead_ok _), by decide,
+   rejected noFns_checked noFns_described (fuel := 10) (st := pickStart) pickStart_pre pickStart_inv (by decide)⟩
+
+def pickBad : St := ⟨fun _ => 0, fun _ => 4, fun _ _ => 7⟩
+
+theorem need_inv :
+    Ok Rules.full noFns orderBound pickPre pickRead (fun _ => True) ∧ pickPre pickBad ∧
+    ¬ Inv orderBound pickBad ∧ (exec noFns 10 pickBad pickRead).isUB = true :=
+  ⟨pickRead_ok _, ⟨by decide, rfl⟩, fun h => by have := h 0 0 rfl; simp [pickBad] at this, by decide⟩
 
 /-! ## Contracts: a call proves `_Pre` and gets `_Post` -/
 
@@ -333,7 +444,7 @@ def last : Fn :=
   .code (.assign 1 (.sub (.var 0) (.lit 1))) 1 (fun e => 1 ≤ e.v 0 ∧ e.v 0 < M)
     (fun e r => 0 ≤ r ∧ r < e.v 0)
 
-theorem last_checked : Checked Rules.full (fun _ => last) := fun _ _ _ _ _ hf e hpre => by
+theorem last_checked {I : Nat → Int → Prop} : Checked Rules.full (fun _ => last) I := fun _ _ _ _ _ hf e hpre => by
   cases hf
   exact .conseq (fun st (h : st = e) => by
       subst h; simp only [Expr.eval, St.set_v, ↓reduceIte] at hpre ⊢
@@ -345,15 +456,15 @@ def lastCall : Stmt :=
   .ite (.lit 0) (.var 0) (.seq (.call 1 0 [.var 0]) (.access 0 (.var 1))) .skip
 def lastPre : Assn := fun st => st.v 0 = st.len 0 ∧ (st.len 0 : Int) < M
 
-theorem lastCall_ok : Ok Rules.full (fun _ => last) lastPre lastCall (fun _ => True) := by
+theorem lastCall_ok : Ok Rules.full (fun _ => last) noBound lastPre lastCall (fun _ => True) := by
   refine .ite (.seq (Q := fun st => 0 ≤ st.v 1 ∧ st.v 1 < st.len 0) (.call ?_ ?_) ?_)
     (.conseq (fun _ _ => trivial) .skip fun _ _ => trivial)
   · intro st ⟨⟨h1, h2⟩, h3⟩; simp only [Expr.eval] at h3; simp [last, Fn.pre, Expr.eval]; omega
-  · intro st r ⟨⟨h1, h2⟩, _⟩ hpost
+  · intro st r _ ⟨⟨h1, h2⟩, _⟩ hpost
     simp [last, Fn.post, Expr.eval] at hpost; simp; omega
   · exact .conseq (fun _ h => h) (.access fun st h => by simp only [Expr.eval]; omega) fun _ _ => trivial
 
-def lastStart : St := ⟨upd (fun _ => 0) 0 3, fun _ => 3⟩
+def lastStart : St := ⟨upd (fun _ => 0) 0 3, fun _ => 3, fun _ _ => 0⟩
 
 theorem lastStart_pre : lastPre lastStart := by simp [lastPre, lastStart, upd, M]
 
@@ -365,19 +476,19 @@ theorem lastCall_runs :
 def atFn : Fn := .code (.access 0 (.var 0)) 0 (fun e => 0 ≤ e.v 0 ∧ e.v 0 < e.len 0) (fun _ _ => True)
 def callAt : Stmt := .call 1 0 [.lit 5]
 
-theorem atFn_checked (R : Rules) : Checked R (fun _ => atFn) := fun _ _ _ _ _ hf e hpre => by
+theorem atFn_checked (R : Rules) {I : Nat → Int → Prop} : Checked R (fun _ => atFn) I := fun _ _ _ _ _ hf e hpre => by
   cases hf
   exact .conseq (fun st (h : st = e) => h) (.access fun st h => by subst h; exact hpre) fun _ _ => Or.inr trivial
 
 theorem atFn_described : Described (fun _ => atFn) := codeOnly_described fun _ => ⟨_, _, _, _, rfl⟩
 
 theorem need_callProvesPre :
-    (Checked { Rules.full with callProvesPre := false } (fun _ => atFn) ∧
-      Ok { Rules.full with callProvesPre := false } (fun _ => atFn) (fun _ => True) callAt (fun _ => True)) ∧
+    (Checked { Rules.full with callProvesPre := false } (fun _ => atFn) noBound ∧
+      Ok { Rules.full with callProvesPre := false } (fun _ => atFn) noBound (fun _ => True) callAt (fun _ => True)) ∧
     (exec (fun _ => atFn) 5 lenOne callAt).isUB = true ∧
-    ¬ Ok Rules.full (fun _ => atFn) (fun _ => True) callAt (fun _ => True) :=
-  ⟨⟨atFn_checked _, .callUnproved rfl fun _ _ _ _ => trivial⟩, by decide,
-   rejected (atFn_checked _) atFn_described (fuel := 5) (st := lenOne) trivial (by decide)⟩
+    ¬ Ok Rules.full (fun _ => atFn) noBound (fun _ => True) callAt (fun _ => True) :=
+  ⟨⟨atFn_checked _, .callUnproved rfl fun _ _ _ _ _ => trivial⟩, by decide,
+   rejected (atFn_checked _) atFn_described (fuel := 5) (st := lenOne) trivial (noBound_inv _) (by decide)⟩
 
 /-- `int five(void) _Post(0 <= return && return < 1) { int r = 5; return r; }`, then `x = five(); a[x];`
 with `int a[1]`. -/
@@ -386,19 +497,19 @@ def callFive : Stmt := .seq (.call 1 0 []) (.access 0 (.var 1))
 def lenOneA : Assn := fun st => st.len 0 = 1
 
 theorem need_bodyProvesPost :
-    (Checked { Rules.full with bodyProvesPost := false } (fun _ => five) ∧
-      Ok { Rules.full with bodyProvesPost := false } (fun _ => five) lenOneA callFive (fun _ => True)) ∧
+    (Checked { Rules.full with bodyProvesPost := false } (fun _ => five) noBound ∧
+      Ok { Rules.full with bodyProvesPost := false } (fun _ => five) noBound lenOneA callFive (fun _ => True)) ∧
     (exec (fun _ => five) 5 lenOne callFive).isUB = true ∧
-    ¬ Checked Rules.full (fun _ => five) := by
+    ¬ Checked Rules.full (fun _ => five) noBound := by
   refine ⟨⟨fun _ _ _ _ _ hf _ _ => by
       cases hf; exact .conseq (fun _ _ => trivial) (Ok.assign (Q := fun _ => True)) fun _ _ => Or.inl rfl,
     ?_⟩, by decide, fun h => ?_⟩
   · refine .seq (Q := fun st => 0 ≤ st.v 1 ∧ st.v 1 < st.len 0)
-      (.call (fun _ _ => trivial) fun st r h hpost => ?_)
+      (.call (fun _ _ => trivial) fun st r _ h hpost => ?_)
       (.conseq (fun _ h => h) (.access fun st h => by simp only [Expr.eval]; omega) fun _ _ => trivial)
     simp only [five, Fn.post] at hpost; simp only [lenOneA] at h; simp [h]; omega
   · have := sound h (codeOnly_described fun _ => ⟨_, _, _, _, rfl⟩) 2
-      (h 0 _ _ _ _ rfl lenOne trivial) lenOne rfl
+      (h 0 _ _ _ _ rfl lenOne trivial) lenOne rfl (noBound_inv _)
     simp [exec, Safe, Expr.eval] at this
     exact absurd this (by decide)
 
@@ -411,16 +522,16 @@ def callLib : Stmt := .call 1 0 []
 theorem undescribed_described : Described (fun _ => undescribed) := fun _ _ _ _ hf _ hpre => by
   cases hf; exact hpre.elim
 
-theorem undescribed_checked (R : Rules) : Checked R (fun _ => undescribed) := fun _ _ _ _ _ hf => by
-  cases hf
+theorem undescribed_checked (R : Rules) {I : Nat → Int → Prop} : Checked R (fun _ => undescribed) I :=
+  fun _ _ _ _ _ hf => by cases hf
 
 theorem undescribed_rejected :
-    Ok { Rules.full with callProvesPre := false } (fun _ => undescribed) (fun _ => True) callLib
+    Ok { Rules.full with callProvesPre := false } (fun _ => undescribed) noBound (fun _ => True) callLib
       (fun _ => True) ∧
     (exec (fun _ => undescribed) 2 lenOne callLib).isUB = true ∧
-    ¬ Ok Rules.full (fun _ => undescribed) (fun _ => True) callLib (fun _ => True) :=
-  ⟨.callUnproved rfl fun _ _ _ _ => trivial, by decide,
-   rejected (undescribed_checked _) undescribed_described (fuel := 2) (st := lenOne) trivial (by decide)⟩
+    ¬ Ok Rules.full (fun _ => undescribed) noBound (fun _ => True) callLib (fun _ => True) :=
+  ⟨.callUnproved rfl fun _ _ _ _ _ => trivial, by decide,
+   rejected (undescribed_checked _) undescribed_described (fuel := 2) (st := lenOne) trivial (noBound_inv _) (by decide)⟩
 
 /-- `int last_index(void) _Pre(1 <= len(a)) _Post(0 <= return && return < len(a));` in a types file, called as
 `x = last_index(); a[x];`. -/
@@ -431,13 +542,13 @@ def lenPos : Assn := fun st => 1 ≤ st.len 0
 theorem lastIndex_described : Described (fun _ => lastIndex) := fun _ _ _ _ hf e hpre => by
   cases hf; exact ⟨_, rfl, by omega, by omega⟩
 
-theorem lastIndex_checked : Checked Rules.full (fun _ => lastIndex) := fun _ _ _ _ _ hf => by
+theorem lastIndex_checked {I : Nat → Int → Prop} : Checked Rules.full (fun _ => lastIndex) I := fun _ _ _ _ _ hf => by
   cases hf
 
 theorem callLastIndex_ok :
-    Ok Rules.full (fun _ => lastIndex) lenPos (.seq callLib (.access 0 (.var 1))) (fun _ => True) :=
+    Ok Rules.full (fun _ => lastIndex) noBound lenPos (.seq callLib (.access 0 (.var 1))) (fun _ => True) :=
   .seq (Q := fun st => 0 ≤ st.v 1 ∧ st.v 1 < st.len 0)
-    (.call (fun st h => by simpa [lastIndex, Fn.pre, lenPos] using h) fun st r _ hpost => by
+    (.call (fun st h => by simpa [lastIndex, Fn.pre, lenPos] using h) fun st r _ _ hpost => by
       simpa [lastIndex, Fn.post] using hpost)
     (.conseq (fun _ h => h) (.access fun st h => by simp only [Expr.eval]; omega) fun _ _ => trivial)
 
@@ -449,7 +560,8 @@ theorem callLastIndex_runs :
   decide
 
 /-- R13: a call to a library with no types file is accepted only where no state reaches it. -/
-theorem undescribed_unreachable {Γ : Nat → Fn} {P Q : Assn} {s : Stmt} (h : Ok Rules.full Γ P s Q) :
+theorem undescribed_unreachable {Γ : Nat → Fn} {I : Nat → Int → Prop} {P Q : Assn} {s : Stmt}
+    (h : Ok Rules.full Γ I P s Q) :
     ∀ x f args, s = .call x f args → ∀ impl post, Γ f = .lib impl (fun _ => False) post → ∀ st, ¬ P st := by
   induction h with
   | call hpre _ =>
