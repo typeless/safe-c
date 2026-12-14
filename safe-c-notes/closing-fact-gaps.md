@@ -293,7 +293,7 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 | Products or strides (`v += 8` with `i`; not isolated: `v = val + i*8` changes the text to "does not know the bounds of 'v'") | 8 | stb_image 2484 |
 | Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 and puff 696 also need a sum; not isolated) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |
 | cJSON: the count `n + 1` can wrap | 5 | cJSON 443 |
-| A strict bound from `!=` after a search loop: the field's invariant is not in the state before the loop, whose first read of the field is its own test (array-contents-element.md) | 4 | stb_image 3220 |
+| A strict bound from `!=` after a search loop: the field's invariant is not in the state before the loop, whose first read of the field is its own test (array-contents-element.md) | 5 | stb_image 3220 (4 lines), and the store at 3226 the element bound opened; a probe with a read of `s->img_n` before the loop and the element wrapped in a struct gave 413, not yet measured with the element bound |
 | Sums of two variables | 3 | puff 284, 731 |
 | `scan_n` written before its check | 3 | stb_image 2976, 3046, 3217 |
 | No check in the source | 3 | stb_image 6536 |
@@ -353,8 +353,11 @@ except where a count is given:
 
 No group hides a contract the way `img_n` did: the one contract probed
 here opens more than it closes. With the loop rows, array contents (the
-`z->order` reads, sentinels and NUL walks: 42 lines, 44 with parson 733) leads the Phase 2
-order. Products by a constant close at most 11 sites after the design
+`z->order` reads, sentinels and NUL walks: 42 lines, 44 with parson 733) led the Phase 2
+order; the element bound built for it closes the 35 `z->order` sites
+(array-contents-element.md), and the sentinels and NUL walks (19 lines)
+stay open, since a sentinel is a fact about where a value is, not a bound
+on every element. Products by a constant close at most 11 sites after the design
 review (products-element.md), and products of terms have no counted site
 yet; a loop counting down while a pointer steps up (`stbi__convert_format`)
 is unproven with no product, a gap of its own.
