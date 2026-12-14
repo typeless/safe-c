@@ -8201,6 +8201,279 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
     }
     St = Outer;
   }
+  std::string Roots;
+  if (Never) {
+    enum RootKind { Param, Global, Element, Field, Call, Constant, RootKinds };
+    bool HasKind[RootKinds] = {};
+    llvm::DenseSet<const ParmVarDecl *> ParamSet;
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      ParamSet.insert(FD->param_begin(), FD->param_end());
+    std::vector<std::optional<VarId>> VarOfLoc(C.Locs.size());
+    std::vector<std::optional<RootKind>> EntryKind(C.Locs.size());
+    llvm::StringMap<VarId> LocalVars;
+    for (auto &[VD, V] : IntVars)
+      LocalVars[llvm::utohexstr(uintptr_t(VD))] = V;
+    llvm::StringMap<const ParmVarDecl *> ParamOfKey;
+    for (const ParmVarDecl *PD : ParamSet)
+      ParamOfKey[llvm::utohexstr(uintptr_t(PD))] = PD;
+    for (const auto &E : C.Locs) {
+      StringRef K = E.getKey();
+      if (auto It = Paths.find(K); It != Paths.end()) {
+        VarOfLoc[E.getValue()] = It->second;
+        EntryKind[E.getValue()] = Field;
+      } else if (K.starts_with("*")) {
+        EntryKind[E.getValue()] = Element;
+      } else {
+        if (auto It = LocalVars.find(K); It != LocalVars.end())
+          VarOfLoc[E.getValue()] = It->second;
+        if (ParamOfKey.count(K))
+          EntryKind[E.getValue()] = Param;
+      }
+    }
+    auto ReadsOf = [&](unsigned N) {
+      llvm::SmallVector<unsigned, 4> Rs(C.Reads[N].begin(), C.Reads[N].end());
+      if (N == Site)
+        Rs.append(SiteBound.begin(), SiteBound.end());
+      return Rs;
+    };
+    std::function<void(const Stmt *, bool &, llvm::SmallVectorImpl<RootKind> &)>
+        ValueRoots = [&](const Stmt *S, bool &Any,
+                         llvm::SmallVectorImpl<RootKind> &Out) {
+          if (!S || isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
+            return;
+          const Expr *Read = nullptr;
+          if (const auto *ICE = dyn_cast<ImplicitCastExpr>(S);
+              ICE && ICE->getCastKind() == CK_LValueToRValue)
+            Read = ICE->getSubExpr();
+          else if (const auto *CAO = dyn_cast<CompoundAssignOperator>(S))
+            Read = CAO->getLHS();
+          else if (const auto *UO = dyn_cast<UnaryOperator>(S);
+                   UO && UO->isIncrementDecrementOp())
+            Read = UO->getSubExpr();
+          if (Read) {
+            Any = true;
+            if (!censusLoc(Read) &&
+                Read->getType()->isIntegralOrEnumerationType()) {
+              const Expr *R = Read->IgnoreParenImpCasts();
+              if (const auto *DRE = dyn_cast<DeclRefExpr>(R)) {
+                if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+                    VD && VD->hasGlobalStorage())
+                  Out.push_back(Global);
+              } else if (isa<ArraySubscriptExpr>(R) ||
+                         (isa<UnaryOperator>(R) &&
+                          cast<UnaryOperator>(R)->getOpcode() == UO_Deref)) {
+                Out.push_back(Element);
+              } else if (isa<MemberExpr>(R)) {
+                Out.push_back(Field);
+              }
+            }
+          }
+          if (isa<CallExpr>(S)) {
+            Any = true;
+            if (AC->getParentMap().isConsumedExpr(cast<Expr>(S)))
+              Out.push_back(Call);
+          }
+          if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+            ValueRoots(OVE->getSourceExpr(), Any, Out);
+          for (const Stmt *Ch : S->children())
+            ValueRoots(Ch, Any, Out);
+        };
+    llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 4>> UsesOf;
+    llvm::SmallVector<unsigned, 4> RootDefs;
+    for (unsigned N : Slice) {
+      for (unsigned L : ReadsOf(N))
+        for (unsigned Df : Reaching(N, L)) {
+          UsesOf[Df].push_back(N);
+          CensusGraph::DefKind K = C.Defs[Df].K;
+          if (K == CensusGraph::DefKind::Entry) {
+            if (auto RK = EntryKind[L]) {
+              HasKind[*RK] = true;
+              if (!llvm::is_contained(RootDefs, Df))
+                RootDefs.push_back(Df);
+            }
+          } else if (K != CensusGraph::DefKind::Write) {
+            HasKind[Field] = true;
+          }
+        }
+      bool Any = false;
+      llvm::SmallVector<RootKind, 4> Found;
+      ValueRoots(C.Nodes[N], Any, Found);
+      bool Writes = llvm::any_of(C.DefsAt[N], [&](unsigned Df) {
+        return C.Defs[Df].K == CensusGraph::DefKind::Write;
+      });
+      if (Writes && !Any)
+        Found.push_back(Constant);
+      for (RootKind RK : Found)
+        HasKind[RK] = true;
+      if (!Found.empty())
+        for (unsigned Df : C.DefsAt[N])
+          if (C.Defs[Df].K == CensusGraph::DefKind::Write)
+            RootDefs.push_back(Df);
+    }
+    static const char *const RootNames[RootKinds] = {
+        "param", "global", "element", "field", "call", "constant"};
+    for (unsigned RK = 0; RK < RootKinds; ++RK)
+      if (HasKind[RK])
+        Roots += (Roots.empty() ? " roots " : " ") + std::string(RootNames[RK]);
+
+    llvm::DenseSet<VarId> IdxVars, BndVars;
+    for (unsigned L : Idx)
+      if (VarOfLoc[L])
+        IdxVars.insert(*VarOfLoc[L]);
+    for (unsigned L : Bnd)
+      if (VarOfLoc[L])
+        BndVars.insert(*VarOfLoc[L]);
+    auto Bounds = [&](const llvm::SmallVector<State, 1> &States, VarId X,
+                      unsigned L, bool Upper) {
+      bool OnIdx = Idx.count(L), OnBnd = Bnd.count(L);
+      bool Up = OnIdx ? Upper : !OnBnd;
+      bool Down = OnIdx ? !Upper : !OnBnd || Upper;
+      auto Other = [&](VarId Y, bool ForUp) {
+        if (Y == Zero)
+          return true;
+        if (!Upper)
+          return false;
+        return ForUp ? OnIdx && BndVars.count(Y) && !IdxVars.count(Y)
+                     : !OnIdx && OnBnd && IdxVars.count(Y) && !BndVars.count(Y);
+      };
+      bool AnyLive = false;
+      for (const State &S : States) {
+        if (!S.Live)
+          continue;
+        AnyLive = true;
+        auto Least = [&](VarId Y) -> std::optional<int64_t> {
+          if (Y == Zero)
+            return 0;
+          std::optional<int64_t> Lo = typeRange(Vars[Y].Ty).first;
+          if (std::optional<int64_t> B = S.get(Zero, Y))
+            Lo = Lo ? std::max(*Lo, -*B) : -*B;
+          return Lo;
+        };
+        auto Most = [&](VarId Y) -> std::optional<int64_t> {
+          if (Y == Zero)
+            return 0;
+          std::optional<int64_t> Hi = typeRange(Vars[Y].Ty).second;
+          if (std::optional<int64_t> B = S.get(Y, Zero))
+            Hi = Hi ? std::min(*Hi, *B) : *B;
+          return Hi;
+        };
+        bool Tight = false;
+        for (auto [Key, Cst] : S.D) {
+          VarId A = State::fst(Key), B = State::snd(Key);
+          if (A == B)
+            continue;
+          std::optional<int64_t> From, To;
+          if (A == X && Up && Other(B, true)) {
+            From = typeRange(Vars[X].Ty).second;
+            To = Least(B);
+          } else if (B == X && Down && Other(A, false)) {
+            From = Most(A);
+            To = typeRange(Vars[X].Ty).first;
+          } else {
+            continue;
+          }
+          if (!From || !To || Cst < *From - *To) {
+            Tight = true;
+            break;
+          }
+        }
+        if (!Tight)
+          return false;
+      }
+      return AnyLive;
+    };
+    auto StatesBefore = [&](unsigned N) {
+      auto It = CensusStatesOf.Before.find(C.Nodes[N]);
+      return It == CensusStatesOf.Before.end() ? llvm::SmallVector<State, 1>()
+                                               : It->second;
+    };
+    auto EdgeStates = [&](const CFGBlock *B) {
+      llvm::SmallVector<State, 1> Out;
+      for (unsigned I = 0; I < B->succ_size(); ++I)
+        if (auto It = CensusStatesOf.Edge.find({B, I});
+            It != CensusStatesOf.Edge.end())
+          Out.append(It->second.begin(), It->second.end());
+      return Out;
+    };
+    auto StatesAfter = [&](unsigned N) {
+      const llvm::SmallVector<unsigned, 8> Ns = C.InBlock.lookup(C.BlockOf[N]);
+      unsigned P = C.PosOf[N];
+      return P + 1 < Ns.size() ? StatesBefore(Ns[P + 1])
+                               : EdgeStates(C.BlockOf[N]);
+    };
+    auto ClassOf = [&](unsigned M) {
+      const Stmt *V = C.Nodes[M];
+      if (const auto *DS = dyn_cast<DeclStmt>(V)) {
+        for (const Decl *Dc : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(Dc); VD && VD->getInit())
+            V = VD->getInit();
+      } else if (const auto *BO = dyn_cast<BinaryOperator>(V);
+                 BO && BO->getOpcode() == BO_Assign) {
+        V = BO->getRHS();
+      }
+      if (const auto *E = dyn_cast<Expr>(V))
+        V = E->IgnoreParenImpCasts();
+      return std::string(V->getStmtClassName());
+    };
+    auto Order = [&](unsigned M) {
+      return std::make_pair(C.Rpo.lookup(C.BlockOf[M]), C.PosOf[M]);
+    };
+    std::set<std::tuple<unsigned, unsigned, std::string>> Gone;
+    llvm::SmallVector<bool, 2> Directions;
+    if (F.UpperFails || !F.LowerFails)
+      Directions.push_back(true);
+    if (F.LowerFails)
+      Directions.push_back(false);
+    for (bool Upper : Directions) {
+      for (unsigned Root : RootDefs) {
+        const CensusGraph::Def &RD = C.Defs[Root];
+        std::optional<VarId> RX = VarOfLoc[RD.Loc];
+        if (!RX)
+          continue;
+        llvm::SmallVector<State, 1> AtRoot =
+            RD.Node < 0 ? EdgeStates(&G->getEntry()) : StatesAfter(RD.Node);
+        if (!Bounds(AtRoot, *RX, RD.Loc, Upper))
+          continue;
+        std::set<std::tuple<std::pair<unsigned, unsigned>, unsigned, unsigned>>
+            Work;
+        llvm::DenseSet<unsigned> SeenDefs{Root};
+        for (unsigned M : UsesOf.lookup(Root))
+          Work.insert({Order(M), M, Root});
+        while (!Work.empty()) {
+          auto [Ord, M, Df] = *Work.begin();
+          Work.erase(Work.begin());
+          unsigned XL = C.Defs[Df].Loc;
+          VarId X = *VarOfLoc[XL];
+          LineCol At = LineColOf(C.Nodes[M]->getBeginLoc());
+          if (!Bounds(StatesBefore(M), X, XL, Upper)) {
+            Gone.insert({At.first, At.second, "before"});
+            break;
+          }
+          bool LostAtM = false;
+          for (unsigned W : C.DefsAt[M]) {
+            if (C.Defs[W].K != CensusGraph::DefKind::Write)
+              continue;
+            std::optional<VarId> WX = VarOfLoc[C.Defs[W].Loc];
+            if (!WX)
+              continue;
+            if (!Bounds(StatesAfter(M), *WX, C.Defs[W].Loc, Upper)) {
+              Gone.insert({At.first, At.second, ClassOf(M)});
+              LostAtM = true;
+              break;
+            }
+            if (SeenDefs.insert(W).second)
+              for (unsigned U : UsesOf.lookup(W))
+                Work.insert({Order(U), U, W});
+          }
+          if (LostAtM)
+            break;
+        }
+      }
+    }
+    for (auto &[L, Col, Class] : Gone)
+      Roots += " gone@" + std::to_string(L) + ":" + std::to_string(Col) + ":" +
+               Class;
+  }
   std::string Drop = " drop";
   auto AddAll = [&](const char *Kind, const std::set<LineCol> &At) {
     for (auto [L, Col] : At)
@@ -8228,7 +8501,7 @@ void Analyzer::census(const Obligation &O, const Failure &F) {
                       .getFileLoc(Loc)
                       .printToString(Ctx.getSourceManager())
                << " slice " << SliceStatements.size() << "/" << C.Statements
-               << Drop
+               << Drop << Roots
                << (!Lost             ? std::string()
                    : Kinds.empty() ? std::string(" lost other")
                                    : " lost" + Kinds)

@@ -41,10 +41,12 @@ With `-mllvm -safe-c-bounds-census` (from the driver,
 option that does not turn a rule on), the bounds pass prints one line to
 standard error for each unproven site of a covered kind:
 
-    safe-c-census: FILE:LINE:COL slice N/M drop STEPS
-    safe-c-census: FILE:LINE:COL slice N/M drop STEPS lost KINDS
+    safe-c-census: FILE:LINE:COL slice N/M drop STEPS [ROOTS]
+    safe-c-census: FILE:LINE:COL slice N/M drop STEPS [ROOTS] lost KINDS
 
-N/M is D7's slice size; STEPS is D8's list of observed drops. The second form is for a site where the code
+N/M is D7's slice size; STEPS is D8's and D9's list of observed drops;
+ROOTS, on a line whose STEPS end `never`, is D10's `roots` and `gone`
+fields. The second form is for a site where the code
 compares the two sides (D5); KINDS is the list of D6's edge kinds, in D6's
 order. A line with no `lost` part is a covered site with no comparison D5
 counts. Covered kinds: a subscript, a dereference, a member access, a
@@ -228,7 +230,7 @@ D9. Merge kinds and loop passes (R6). D8's endings change as follows.
       H's first node) when a path reaches H's entry with the fact not
       holding: D8 carries a local write and does not test it as a drop,
       so the loop's own writes, carried, break the fact on the next pass
-      (Phase 0 item 2 locates the write). When every S_k holds the fact,
+      (no Phase 0 item names the write). When every S_k holds the fact,
       the line prints `unbounded@L:C` (a widening loss or a site with no
       check in the source; a hand read decides). A widened block met
       inside a pass, and H when its passes gave up, print `merge@L:C` as
@@ -245,6 +247,74 @@ D9. Merge kinds and loop passes (R6). D8's endings change as follows.
     - Endings print in the order `call`, `call+kill`, `step`, `plain`,
       `cap`, `carried`, `unbounded`, `merge`, then as in D8. The names
       are not D6's kinds (`join`, `loop`), for the reason D8 gives.
+
+D10. Roots and first loss (closing-fact-gaps.md, Phase 0 item 2). On a
+    line that ends `never`, two fields follow the endings and come before
+    ` lost`, so the line still ends with its kinds (c6): `slice N/M drop
+    ENDINGS roots KIND... gone@L:C:CLASS... lost KINDS`.
+    - `roots KIND...`: the kinds of the roots of D4's slice (control edges
+      included), each once, in the plan's order `param`, `global`,
+      `element`, `field`, `call`, `constant`. A root is a value in the
+      slice that no definition in the slice gives: an Entry definition
+      that reaches a slice node's read (`param` for a parameter, `field`
+      for a path key; a local with no initializer prints nothing); a kill
+      (c1) that reaches a slice node's read of a path, `field`, since the
+      kill leaves the field's value unknown; an untracked read in a slice
+      node (D1: it has no definitions), `global` for a global, `element`
+      for an array subscript or a pointer's target, `field` for a member
+      that is not a path key; a call whose result a slice node uses,
+      `call` (a call statement whose value is discarded, such as
+      `touch();`, gives no root); and a slice node that writes a tracked
+      location and reads nothing and calls nothing, `constant`. `field` is
+      a field's value in each case. A line with no root kind prints no
+      `roots`.
+    - `gone@L:C:CLASS`, for each root that defines a tracked integer
+      location (an Entry definition, or a slice node that writes one) and
+      has a bound there: every live State after the root holds, for its
+      location x, a bound in the direction of a failing fact, against a
+      constant or the other side, tighter than the type ranges and the
+      other variable's bound imply. The walk below runs once for each
+      failing fact: the upper one (`i < n`, D5's upper; a site that sets
+      neither, a library call's size or a count assignment, counts as
+      upper, as D5 takes it) and the lower one (`i >= 0`). For the upper
+      fact, a location on the index side (D4's index seeds and what they
+      reach; a location on both sides counts as index side) needs `x - y
+      <= c`, with y `Zero` or a variable only on the bound side; a
+      location only on the bound side needs `y - x <= c`, with y `Zero` or
+      a variable only on the index side; a location on neither side needs
+      either form against `Zero`. For the lower fact, a location on the
+      index side needs `Zero - x <= c`, a location on neither side needs
+      either form against `Zero`, and a location only on the bound side is
+      not tested (D4: the lower fact's bound side is the constant 0). The
+      closure (`closeBounds`) states every bound a chain of constraints
+      implies, so one constraint is enough to look for. A constraint
+      counts when c is below what the ends imply: for `x - y <= c`, the
+      top of x's C type (`typeRange`) minus y's least value in that State
+      (the larger of its type minimum and its lower bound there; `Zero`'s
+      is 0); for `y - x <= c`, y's greatest value in that State minus the
+      bottom of x's type. The tested location takes its type end and the
+      other variable its bound in the State. An end that is unknown
+      implies nothing. The state after a node is the next node's state in
+      its block, or the block's edge states when it is the last; at an
+      Entry definition it is the function's entry state. From the root the
+      walk follows the slice's def-use edges toward the site in reverse
+      post order and stops at the first edge, a definition of L at A and
+      its use at M, where L's bound is gone: CLASS is the AST class of the
+      value M computes (the initializer, the right side of an assignment,
+      or M itself; `BinaryOperator`, `CallExpr`, ...) when the States
+      before M bound L and the States after M do not bound the location M
+      writes, and `before` when the States after A bound L and the States
+      before M do not; L:C is M's in both, and with `before` the loss is
+      on a path between A and M, which the line does not locate. A root
+      none of whose def-use edges loses the bound prints no `gone`; a
+      `gone` that two roots or the two facts find at one node with one
+      CLASS prints once, and the two facts' walks can print two at one
+      node with two CLASSes (`BinaryOperator` for one fact and `before`
+      for the other). Tokens print in order of line, column, then CLASS
+      text. An edge state assumes its branch condition, so a bound the
+      condition restores hides a loss before it.
+    - Both fields read the recorded States (D8, States) and run no step of
+      the prover, so the errors stay the same with the option on and off.
 
 ## Choices
 - c1: path definitions are the prover's own kill events (one site decides
@@ -295,6 +365,16 @@ D9. Merge kinds and loop passes (R6). D8's endings change as follows.
   loop holds blocks entered from outside H, which a pass seeds only
   through H, so a walk there can print `never` or `unbounded` for a
   fact the loop does not keep.
+- D10 does not say which bound failed, and a `gone` does not say which
+  fact's walk found it; the error says which fact fails. `roots` lists
+  `param` for every parameter the slice reads, a pointer read through
+  and a controlling condition's included.
+- A call is a `call` root when Clang's `isConsumedExpr` says its value
+  is used; that holds for the arms of a `?:`, so `c ? touch() : touch();`
+  as a statement prints `call`.
+- `gone` marks a bound that is gone, not one that is too weak: after
+  `k = k - u` with `u` an `unsigned char`, `k >= -250` remains, so a site
+  failing `k >= 0` prints no `gone` there.
 - `cap` marks a loss at a capped block where every incoming state holds
   the fact; a fact the cap drops because one flag's state lacks it
   prints `never`, as above.
@@ -491,6 +571,46 @@ reads; the 3 corpus `call` lines all have one. Check time with the
 option: lz4 7.5 s, stb_image 17.4 s, parson 4.6 s, cJSON 0.15 s (D9
 runs a head's passes each time a walk meets it).
 
+Roots and first loss (D10), on the working tree of 2026-12-14 over the
+same ports and corpus programs; errors are the same with the option on
+and off (ports 10 of 10, corpus 0 programs differ), and the endings are
+D9's.
+
+| `never` lines | ports | corpus |
+|---|---|---|
+| lines | 435 | 5,100 |
+| with `roots` | 435 | 4,168 |
+| with `param` | 435 | 494 |
+| with `call` | 332 | 2,946 |
+| with `field` | 290 | 666 |
+| with `element` | 229 | 39 |
+| with `constant` | 198 | 2,124 |
+| with `global` | 0 | 31 |
+| with `gone` | 175 | 49 |
+| `gone` tokens | 494 | 49 |
+| of which `before` | 363 | 44 |
+
+A root kind row counts the lines that list the kind. On the ports
+`param` is on every `never` line and 363 of the 494 `gone` tokens are
+`before`, which does not locate the loss (Limits), so there the fields
+narrow a hand read less than the counts suggest. Of the port lines
+with `gone`, 85 print one token, 90 print 2 to 12; the 14 lines with 12
+are in stb_image 3978-4037 (all `slice N/169`), every token
+`before`. The 131
+port tokens with a CLASS are `BinaryOperator` 66, `ArraySubscriptExpr`
+24, `CompoundAssignOperator` 23, `ConditionalOperator` 15, `CallExpr` 2,
+`CStyleCastExpr` 1. Read by hand: lwrb 237 and 244 print
+`gone@236:5:ConditionalOperator`, `tocopy = BUF_MIN(buff->size - w_ptr,
+n)`, whose value feeds the copy at 237; cJSON 965 prints
+`gone@962:10:CStyleCastExpr`, the `(unsigned char)` cast of
+`utf8_length - 1` that is the index at 965. The other `gone` tokens were
+not read. The 932 corpus `never` lines without `roots` have no root
+kind; the two read (`holes/count-address-taken-before.c`, where `m` has
+its address taken, and `p/a1_cnt_anon.c`, a member of an anonymous
+struct) write constants to locations the census does not track. Check
+time with the option: lz4 7.4 s, stb_image 17.5 s, parson 4.6 s, cJSON
+0.16 s, as at D9.
+
 ## Checks
 - Lit test, written first and seen failing (the option did not exist),
   revised after each attorney round and run again before the build, the
@@ -577,6 +697,33 @@ runs a head's passes each time a walk meets it).
     cases with 8 and 9 elements passed when first run. No lit case prints
     `plain@` at a loop head inside a pass or `merge@` from a pass that
     gave up; the review could not produce the first.
+  - roots and first loss (D10): every `never` line's `roots` and `gone`
+    stated before the build. Seen failing first: the six new cases with no
+    field printed (`root_from_an_element`, `root_from_a_call`,
+    `root_from_a_global`, `root_killed_by_a_call`, `bound_gone_at_a_xor`,
+    `bound_gone_before_the_use`). Predictions that were wrong:
+    `root_killed_by_a_call` gave `call+kill` while it stored `b->len = 2`
+    before the call (the fact held before the kill); the store was
+    removed. The 10 existing `never` CHECK lines took their `roots` from
+    the build's output, not from a prediction. During the build the bound
+    test changed three times: a first test that took any bound other than
+    the type range printed no `gone` (relational bounds such as `i - j <=
+    3` passed it); a test with the direction fixed by side printed no
+    `gone` on `lower_bound_gone_at_a_subtraction`, which fails `k >= 0`
+    alone (seen failing on that build); with the direction taken from the
+    failing fact, it prints `gone@` at `k = k - u`. The last change, one
+    walk for each failing fact, gave `two_bounds_gone_at_two_nodes` (two
+    tokens at two nodes) and `two_bounds_gone_at_one_node` (two tokens,
+    two CLASSes, at one node); both were pinned from output and not seen
+    failing on an earlier build. Added after the code review:
+    `no_root_from_a_discarded_call_under_an_if`, seen failing first (it
+    printed `call` for `if (c) touch();`, the test then being "a call
+    whose parent is not a block"; it is now Clang's `isConsumedExpr`), and
+    `relational_bound_kept_past_a_sum`, which passed when first run; with
+    the relational arm of the bound test disabled for one build, it
+    printed `gone@` at `i = i + k`, one line early. No lit case tests a
+    location only on the bound side (`y - x <= c` with y on the index
+    side).
   - No lit case prints `step`, `gaveup`, `mismatch` or `none`.
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.

@@ -25,7 +25,7 @@ int index_from_a_parameter(const unsigned char *__counted_by(n) p,
                            unsigned long n, unsigned long i) {
   return p[i];
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 1/1 drop never{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 1/1 drop never roots param{{$}}
 
 int path_fact_killed_by_a_call(struct buf *b, unsigned long i) {
   if (i < b->len) {
@@ -56,7 +56,7 @@ int fact_from_the_previous_iteration(const unsigned char *__counted_by(n) p,
   }
   return s;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 8/11 drop never{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-5]]:12 slice 8/11 drop never roots param element constant gone@[[@LINE-7]]:5:ArraySubscriptExpr{{$}}
 
 int read_flag(void);
 unsigned long next_slot(void);
@@ -75,7 +75,7 @@ int flag_also_written_from_a_call(const unsigned char *__counted_by(n) p,
     return p[i];
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 4/10 drop never lost other{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 4/10 drop never roots param lost other{{$}}
 
 int flag_past_the_cap_keeps_nothing(const unsigned char *__counted_by(n) p,
                                     unsigned long n,
@@ -123,7 +123,7 @@ int flag_past_the_cap_keeps_nothing(const unsigned char *__counted_by(n) p,
   }
   return s;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 8/51 drop never lost join{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 8/51 drop never roots param element constant lost join{{$}}
 
 struct cursor {
   unsigned long pos;
@@ -154,7 +154,7 @@ int compare_with_the_largest_size(unsigned long *__counted_by(n) p, unsigned lon
     i = i + 1;
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:10 slice 2/3 drop never{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:10 slice 2/3 drop never roots param element{{$}}
 
 struct item {
   int v;
@@ -169,7 +169,7 @@ int compiler_made_check_is_not_counted(void) {
   take(&h[pick()]);
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:8 slice 3/5 drop never{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:8 slice 3/5 drop never roots call{{$}}
 
 void read_from(const unsigned char *__counted_by(k) q, unsigned long k);
 int call_size_killed_by_a_call(struct buf *b, unsigned long k) {
@@ -188,7 +188,7 @@ int index_from_an_operator(int *__counted_by(n) p, unsigned long n, unsigned lon
   }
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 drop never lost op{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-4]]:12 slice 3/4 drop never roots param lost op{{$}}
 
 unsigned long shift;
 int index_reads_a_global(int *__counted_by(n) p, unsigned long n, unsigned long i) {
@@ -196,7 +196,7 @@ int index_reads_a_global(int *__counted_by(n) p, unsigned long n, unsigned long 
     return p[i + shift];
   return 0;
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 2/3 drop never lost untracked{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-3]]:12 slice 2/3 drop never roots param global lost untracked{{$}}
 
 void read_signed(const unsigned char *__counted_by(k) q, int k);
 int signed_size_killed_by_a_call(struct buf *b, int k) {
@@ -300,7 +300,7 @@ int checked_on_one_path_only(struct buf *b, unsigned long i, int c) {
   }
   return b->data[i];
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/5 drop call+kill@[[@LINE-4]]:5 never lost kill join{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/5 drop call+kill@[[@LINE-4]]:5 never roots param field lost kill join{{$}}
 
 int index_written_a_block_before(struct buf *b, unsigned long w) {
   if (!(b->len > 0))
@@ -311,7 +311,7 @@ int index_written_a_block_before(struct buf *b, unsigned long w) {
     return 0;
   return b->data[r];
 }
-// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/7 drop never{{$}}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/7 drop never roots param field call{{$}}
 
 int count_raised_in_the_loop(void) {
   int a[2] = {0};
@@ -413,3 +413,107 @@ int inner_loop_in_a_pass(const unsigned char *__counted_by(n) p,
   return p[i];
 }
 // CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 5/6 drop merge@[[@LINE-5]]:12{{$}}
+
+unsigned long gpos;
+unsigned long next_index(void);
+
+int root_from_an_element(const unsigned char *__counted_by(n) p,
+                         unsigned long n, const unsigned long *order) {
+  unsigned long i = order[0];
+  return p[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 2/2 drop never roots param element{{$}}
+
+int root_from_a_call(const unsigned char *__counted_by(n) p,
+                     unsigned long n) {
+  unsigned long i = next_index();
+  return p[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 2/2 drop never roots param call{{$}}
+
+
+int root_from_a_global(const unsigned char *__counted_by(n) p,
+                       unsigned long n) {
+  return p[gpos];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 1/1 drop never roots param global{{$}}
+
+int root_killed_by_a_call(struct buf *b) {
+  int a[4] = {0};
+  touch();
+  return a[b->len];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 1/3 drop never roots param field{{$}}
+
+int no_root_from_a_discarded_call_under_an_if(struct buf *b, int c) {
+  int a[4] = {0};
+  if (c)
+    touch();
+  return a[b->len];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice {{[0-9]+/[0-9]+}} drop never roots param field{{$}}
+
+int bound_gone_at_a_xor(void) {
+  int a[4] = {0};
+  unsigned long i = 3;
+  unsigned long j = i ^ 1;
+  return a[j];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 3/4 drop never roots constant gone@[[@LINE-3]]:3:BinaryOperator{{$}}
+
+int bound_gone_before_the_use(int c, unsigned long n) {
+  int a[4] = {0};
+  unsigned long i = 2;
+  if (c)
+    i = n;
+  return a[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/5 drop never roots param constant gone@[[@LINE-2]]:10:before{{$}}
+
+int lower_bound_gone_at_a_subtraction(const unsigned char *__counted_by(n) p,
+                                      unsigned long n, int u) {
+  if (n < 8)
+    return 0;
+  int k = 5;
+  k = k - u;
+  if (k > 6)
+    return 0;
+  return p[k];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 5/7 drop never roots param constant gone@[[@LINE-5]]:3:BinaryOperator lost other{{$}}
+
+int two_bounds_gone_at_two_nodes(const unsigned char *__counted_by(n) p,
+                                 unsigned long n, int c, int m, int u) {
+  if (m < 0)
+    return 0;
+  int k = 5;
+  if (c)
+    k = m;
+  int j = k;
+  j = j - u;
+  return p[j];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice {{[0-9]+/[0-9]+}} drop never roots param constant gone@[[@LINE-4]]:3:before gone@[[@LINE-3]]:3:BinaryOperator{{$}}
+
+int two_bounds_gone_at_one_node(const unsigned char *__counted_by(n) p,
+                                unsigned long n, int c, int m, int u) {
+  if (m < 0)
+    return 0;
+  int k = 5;
+  if (c)
+    k = m;
+  k = k - u;
+  return p[k];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice {{[0-9]+/[0-9]+}} drop never roots param constant gone@[[@LINE-3]]:3:BinaryOperator gone@[[@LINE-3]]:3:before{{$}}
+
+int relational_bound_kept_past_a_sum(const unsigned char *__counted_by(n) p,
+                                     unsigned long n, unsigned int k) {
+  if (k >= n)
+    return 0;
+  unsigned int i = 0;
+  i = i + k;
+  i = i * 2;
+  return p[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice {{[0-9]+/[0-9]+}} drop never roots param constant gone@[[@LINE-3]]:3:BinaryOperator lost op{{$}}
