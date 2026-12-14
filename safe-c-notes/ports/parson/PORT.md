@@ -477,7 +477,7 @@ for a codebase).
 
 ## Static bounds (2026-12-14)
 
-No edit yet (port-specification.md): 158 sites are unproven (`../census.sh`).
+No edit yet (port-specification.md): 146 sites are unproven (`../census.sh`), 158 before the prover kept the terminator fact on `reader->p` (closing-fact-gaps.md, Phase 2).
 
 | | |
 |---|---|

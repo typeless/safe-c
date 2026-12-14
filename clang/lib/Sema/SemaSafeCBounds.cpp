@@ -217,19 +217,23 @@ struct State {
   using DepMap =
       llvm::DenseMap<VarId, llvm::SmallVector<std::pair<VarId, int64_t>, 2>>;
   const DepMap *Deps = nullptr;
-  /// Local null-terminated pointers whose current element is known not to
-  /// be the terminator, so one step forward stays within the string. Sorted.
-  llvm::SmallVector<const VarDecl *, 2> NonTerm;
-  bool nonTerm(const VarDecl *VD) const {
-    return llvm::is_contained(NonTerm, VD);
+  /// Null-terminated pointers whose current element is known not to be the
+  /// terminator, so one step forward stays within the string: a local (an
+  /// empty path) or a pointer field of a path through a local pointer
+  /// (pathKey), with the local. Sorted.
+  llvm::SmallVector<std::pair<std::string, const VarDecl *>, 2> NonTerm;
+  bool nonTerm(const std::pair<std::string, const VarDecl *> &P) const {
+    return llvm::is_contained(NonTerm, P);
   }
-  void setNonTerm(const VarDecl *VD) {
-    if (!nonTerm(VD))
-      NonTerm.insert(llvm::lower_bound(NonTerm, VD), VD);
+  void setNonTerm(std::pair<std::string, const VarDecl *> P) {
+    if (!nonTerm(P))
+      NonTerm.insert(llvm::lower_bound(NonTerm, P), std::move(P));
   }
-  void dropNonTerm(const VarDecl *VD) { llvm::erase(NonTerm, VD); }
+  void dropNonTerm(const VarDecl *VD) {
+    llvm::erase_if(NonTerm, [&](const auto &P) { return P.second == VD; });
+  }
   void keepNonTermOf(const State &O) {
-    llvm::erase_if(NonTerm, [&](const VarDecl *VD) { return !O.nonTerm(VD); });
+    llvm::erase_if(NonTerm, [&](const auto &P) { return !O.nonTerm(P); });
     llvm::erase_if(TermPaths, [&](const auto &P) {
       return !llvm::is_contained(O.TermPaths, P);
     });
@@ -4565,11 +4569,11 @@ private:
         if (!Positions)
           for (auto [H, Other] :
                {std::pair(BO->getLHS(), R), {BO->getRHS(), L}}) {
-            if (const VarDecl *VD = headOf(H);
-                VD && Other.isConst() &&
+            if (auto Head = headOf(H);
+                Head && Other.isConst() &&
                 ((Op == BO_NE && Other.C == 0) ||
                  (Op == BO_EQ && Other.C != 0)))
-              St->setNonTerm(VD);
+              St->setNonTerm(std::move(*Head));
             if (Op == BO_EQ && Other.isConst() && Other.C == 0) {
               zeroElement(H);
               zeroAt(H);
@@ -4603,8 +4607,8 @@ private:
       assumeNonZeroResult(E);
     if (!E->getType()->isIntegralOrEnumerationType())
       return;
-    if (const VarDecl *VD = headOf(E); VD && Truth)
-      St->setNonTerm(VD);
+    if (auto Head = headOf(E); Head && Truth)
+      St->setNonTerm(std::move(*Head));
     if (Truth) {
       nonZeroAt(E);
       assumeNonZeroResult(E);
@@ -4700,12 +4704,8 @@ private:
     }
     if (!P || (K && constant(K) != std::optional<int64_t>(1)))
       return false;
-    P = P->IgnoreParenImpCasts();
-    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(P))
-      P = OVE->getSourceExpr()->IgnoreParenImpCasts();
-    const auto *DRE = dyn_cast<DeclRefExpr>(P);
-    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-    return VD && St->nonTerm(VD);
+    auto Head = terminatedOf(P);
+    return Head && St->nonTerm(*Head);
   }
   /// The local E names, through '.' fields and subscripts of arrays (not
   /// pointers): the object a store to E writes into.
@@ -4791,16 +4791,18 @@ private:
       St->TermPaths.push_back({*Key, Root});
     llvm::sort(St->TermPaths);
   }
-  /// The local null-terminated pointer p when E reads its current element
-  /// ('*p' or 'p[0]', converted only to a type that keeps every value).
-  const VarDecl *headOf(const Expr *E) {
+  /// The null-terminated pointer p when E reads its current element ('*p' or
+  /// 'p[0]', converted only to a type that keeps every value), as NonTerm
+  /// keys it.
+  std::optional<std::pair<std::string, const VarDecl *>>
+  headOf(const Expr *E) {
     E = E->IgnoreParens();
     while (const auto *CE = dyn_cast<ImplicitCastExpr>(E)) {
       if (CE->getCastKind() != CK_LValueToRValue &&
           (CE->getCastKind() != CK_IntegralCast ||
            Ctx.getIntWidth(CE->getType()) <
                Ctx.getIntWidth(CE->getSubExpr()->getType())))
-        return nullptr;
+        return std::nullopt;
       E = CE->getSubExpr()->IgnoreParens();
     }
     const Expr *Base = nullptr;
@@ -4811,16 +4813,31 @@ private:
       if (auto C = constant(ASE->getIdx()); C && *C == 0)
         Base = ASE->getBase();
     if (!Base)
-      return nullptr;
-    Base = Base->IgnoreParenImpCasts();
-    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Base))
-      Base = OVE->getSourceExpr()->IgnoreParenImpCasts();
-    const auto *DRE = dyn_cast<DeclRefExpr>(Base);
+      return std::nullopt;
+    return terminatedOf(Base);
+  }
+  /// P, a local null-terminated pointer or a pointer field of a path through
+  /// a local pointer, as NonTerm keys it.
+  std::optional<std::pair<std::string, const VarDecl *>>
+  terminatedOf(const Expr *P) {
+    P = P->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(P))
+      P = OVE->getSourceExpr()->IgnoreParenImpCasts();
+    const auto *VTT = P->getType()->getAs<ValueTerminatedType>();
+    if (!VTT || !VTT->getTerminatorValue(Ctx).isZero())
+      return std::nullopt;
+    if (const auto *ME = dyn_cast<MemberExpr>(P)) {
+      const VarDecl *Root = nullptr;
+      if (auto Key = pathKey(ME, Root);
+          Key && Root && Root->getType()->isPointerType())
+        return std::pair(std::move(*Key), Root);
+      return std::nullopt;
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(P);
     const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
     if (!isLocal(VD))
-      return nullptr;
-    const auto *VTT = VD->getType()->getAs<ValueTerminatedType>();
-    return VTT && VTT->getTerminatorValue(Ctx).isZero() ? VD : nullptr;
+      return std::nullopt;
+    return std::pair(std::string(), VD);
   }
   /// strlen(p) for a local null-terminated pointer p, while neither p nor
   /// any memory changes: the same calls and stores that end NonTerm end it.
@@ -4916,10 +4933,16 @@ private:
       return;
     if (const auto *DS = dyn_cast<DeclStmt>(S)) {
       for (const Decl *Dc : DS->decls())
-        if (const auto *VD = dyn_cast<VarDecl>(Dc))
+        if (const auto *VD = dyn_cast<VarDecl>(Dc)) {
+          if (VD->hasLocalStorage() &&
+              (!isLocal(VD) || ArrayEscaped.count(VD)))
+            return dropStrings();
           dropString(VD);
+        }
       return;
     }
+    if (isa<CompoundLiteralExpr>(S))
+      return dropStrings();
     const Expr *LHS = nullptr;
     if (const auto *BO = dyn_cast<BinaryOperator>(S);
         BO && BO->isAssignmentOp())

@@ -660,13 +660,18 @@ The value domain gained, for the same programs:
   Cost: the checking run named above went from 2.1 s to 2.6 s.
 - A local null-terminated pointer p whose current element a branch showed
   is not the terminator (`*p`, `*p != 0`, `p[0] == 'x'`) may step once
-  (`p++`, `p + 1`). The fact is a set in the state, intersected at joins
-  and at loop heads. It is dropped when p is written, and dropped for every
-  pointer by a store anywhere except to a local (or its `.` fields, or its
-  arrays' elements) whose address is never taken and none of whose arrays
-  becomes a pointer except to be subscripted, and by any call other than a
-  C library function that writes nothing. Only such a store or call could
-  write the byte p points to.
+  (`p++`, `p + 1`). So may a null-terminated field of a path through a
+  local pointer (`r->p`, `r->a.p`; pathKey), not of a local struct (2026-12-14,
+  term-step-path.md; Lean: SafeC/TermStep.lean). The fact is a set in the
+  state, intersected at joins and at loop heads. It is dropped when p (or
+  r) is written, and dropped for every pointer by a store anywhere except
+  to a local (or its `.` fields, or its arrays' elements) whose address is
+  never taken and none of whose arrays becomes a pointer except to be
+  subscripted, by a declaration of a local that is not such a local, by a
+  compound literal, and by any call other than a C library function that
+  writes nothing. Only such a store, declaration, literal or call could
+  write the byte p points to: a declaration or a literal evaluated again
+  after a backward `goto` writes an object a pointer may already reach.
 - `__null_terminated_to_indexable(x)` points at offset 0 of bounds of some
   length of at least 0. For a local byte string p, that length is a ghost
   variable that `strlen(p)` also reads; the same writes and calls that drop
