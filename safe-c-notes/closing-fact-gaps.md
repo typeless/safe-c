@@ -1,0 +1,190 @@
+# Closing the prover's fact gaps: plan (draft, 2026-12-13, decisions 2026-12-14)
+
+Status: a plan, not built. Each phase gets its own design note before
+code, as the census (dependence-census.md) and guarded facts
+(guarded-facts.md) did.
+
+## Problem
+
+The ports have 964 unproven sites (dependence-census.md, Result). A site
+is unproven for one of three reasons:
+
+- No check in the source: nothing the source shows bounds the index, so
+  the fix is a port edit that writes the check (static-bounds.md,
+  opening; stb_image 6537, `revbuf[--revind]`, relies on the length of a
+  chain in the `prefix` table, which no test in the loop states).
+- Modeling gap: the prover assumes a larger program than the real one. No
+  `_Pre` on a parameter, a call with no `_Post` or frame, or memory it
+  does not track (array elements, globals) lets values in that cannot
+  occur. Fixed by specification.
+- Abstraction gap: an operator of the prover is weaker than the best one
+  its domain allows, or the domain cannot express the set. Rows:
+  transfer, join, widening, domain, bookkeeping. Fixed by stronger
+  operators or a stronger domain.
+
+The census does not split the 964 sites by reason. It prints a line at
+570 of them (594 lines; 24 are in `__unsafe` code, where no error is
+given). 435 lines end `never`, which names no cause; 156 end `merge`,
+which does not separate a join, a widening, a merge past the state cap,
+or a drop inside a loop; 5 end `call`; 2 lines have two endings. 394
+errors have no line. The census counts kinds on the slices (dependence-census.md,
+Result), but no element below has a count of the sites it would close.
+
+## Requirements
+
+- R1 (static-bounds.md, Gates): "the number of unproven sites per port is
+  the progress number". The PoC goal is that count at 0 (static-bounds.md,
+  Progress: "a port moves to static mode when its count is 0").
+- R2 (user, 2026-12-13): "draft a plan to design and implement those
+  elements to close these modeling and abstraction gaps". The elements
+  are the rows of the reply before it: preconditions; a frame clause,
+  with `_Writes` extended to name fields and globals and `killPaths`
+  using it; ownership as a frame; global and module invariants;
+  congruence and bit-field domains; wrapped intervals; octagons or
+  zones on small variable packs; array partitioning and content
+  domains; trace partitioning; widening thresholds, delayed widening,
+  narrowing and lookahead widening; user loop invariants (excluded, see
+  Excluded); SSA form for locals; an SMT query as a fallback.
+- R3 (static-bounds.md, Stated facts (removed); user, 2026-12-12): "If
+  there needs a proof/fact, it should be provided by a dominating node
+  (like a if control statement)".
+- R4 (bounds-from-ownership.md, Open questions 1; the census's R3): "How many unproven
+  sites in the ports and the corpus are path facts that a call or a store
+  killed?"
+- R5 (user's working rule, Root cause over workaround): "Diagnose the real cause
+  before fixing; never patch by assumption."
+- R6 (user, 2026-12-14): "Lean first", answering "A Lean proof before an
+  element that keeps more facts".
+
+Constraints the plan keeps: proofs come from the source only, and an
+unproven access is an error that names the check to write
+(static-bounds.md, Model and opening).
+
+## Measure of success
+
+The unproven count per port (`ports/census.sh`). A census line that
+changes ending is not progress unless a count drops.
+
+## Phase 0: measure (no change to verdicts)
+
+Output: a table of the 570 port sites with a census line by reason and
+gap row, and the 394 without one by skip reason, each reason mapped to a
+next step: bounds the prover does not know to a Phase 1 annotation, a
+kind or a check form the census does not cover to a census extension, no
+CFG node to a hand read. Every later element cites its count from it
+(R5).
+
+1. `merge` split. Print which kind of merge block it is: a plain join, a
+   merge past the state cap, or a widened loop head. The census records
+   no cap merge today (`MaxStatesPerBlock`), so that kind needs a new
+   record. At a widened head, iterate the loop from the entry state
+   without widening for at most K passes (K set in its design note). A
+   fact that dies within them is reported with D8's ending at the node
+   that drops it: `call` for a call or a store outside the locals, `step`
+   for another write. D8 classes a call by its node, and the prover also
+   drops facts at a call through kills that record no event
+   (dependence-census.md, D8), so a `call` ending also prints whether a
+   `killPaths` event is there; R4 and the `callEffect` row count the ones
+   that have it. A
+   fact that holds for all K passes and dies at the widened head is
+   either a widening loss or a site with no check in the source (stb_image
+   6537, `revbuf[--revind]`, is expected to keep `revind >= 0` for K
+   passes); a hand read decides which.
+   This is a new analysis, not a print.
+2. `never` roots. Print the kinds of the slice's roots, the definitions
+   in the slice with no definition before them: parameter, global, array
+   element, field, call result, constant. The error's suggestion already
+   covers parameters, fields and call results (static-bounds.md,
+   Suggestions in errors); array elements and globals have none. For a
+   root whose state holds a bound on it where it is defined, also print
+   the first node on the slice after which the bound is gone, with its AST
+   kind (a new analysis). Separating a transfer loss from a domain loss at
+   that node is done by hand, by kind.
+3. The 394 errors with no line. Print the reason the census skips each
+   one: a kind it does not cover, bounds the prover does not know, a
+   check with no `x <= upper(p) - p`, or no CFG node (the census decides
+   this today and prints nothing).
+
+No Phase 0 item tells a parameter root with no bound apart from a site
+with no check in the source: Phase 1 does, when the callers do or do not
+prove the `_Pre`. No item counts sites for the SSA or the SMT row, nor a
+guard's loss, which also ends `never`; those rows are counted by a
+prototype in their design notes, or stay unbuilt.
+
+No element here closes parson 670-674: the fact `count < item_capacity`
+holds on the path that compares it and never on the path through the
+grow call, and a `_Post` names only parameters and `return`, not fields
+reached through them (static-bounds.md, Conditions).
+
+Each change is census-only, behind `-safe-c-bounds-census`, and keeps the
+errors equal with the option on and off.
+
+## Phase 1: specification with the annotations that exist
+
+`_Pre`, `_Post` and `_Writes` in each port's types files
+(`ports/<port>/safe-c/`); `_Invariant` in the port's source, since a types
+file cannot redefine a struct (static-bounds.md, Types files for a
+codebase). Targets come from Phase 0: parameter roots get `_Pre`,
+call-result roots get `_Post`, struct relations get `_Invariant`. Sites with no check in the source get the check, as
+a port edit.
+
+A `_Pre` moves an obligation to each caller, so a port's count can move
+both ways; a `_Pre` on a public function moves it to the port's tests and
+harnesses, which must still build. A `_Pre` the callers cannot prove
+marks a site with no check in the source: the check goes in the callee or
+the callers.
+
+## Phase 2 onward: one element per phase, in the order of the Phase 0 counts
+
+An element is built when Phase 0 counts port sites it would close; its
+design note cites that count, and the design-attorney review and, for a
+new type or annotation form, the surface comparison check it. An element
+that keeps more facts (frames, memory facts, a new transfer) is proven
+sound in Lean before its code (R6). For frames and memory facts this
+first adds a heap to `safe-c-lean/SafeC/Bounds.lean`, whose state holds
+only integer locals and arrays of fixed length: objects with integer
+fields and a length, and pointers as values, threaded through `exec` as
+the state is now; `SafeC/Core.lean`'s `Heap` is the starting point. A
+call's effect is then a function from memory to memory, and a frame is a
+theorem about it. The element also gets these gates beside the usual
+ones: holes at 0 and the ASan audit of accepted
+programs (static-bounds.md, Gates), and, for each corpus program the
+change newly accepts, a one-past variant that must stay rejected (the
+corpus sign-off rule).
+
+| Element | Gap row | Evidence today |
+|---|---|---|
+| `callEffect` uses `_Writes` for path facts: a call kills only the paths whose objects meet the listed arguments' objects (`callWrites` feeds only `killNulsMeeting` today; `checkWrites` checks the callee's body); then `_Writes` names fields and globals | call effect | parson 2136: `array->items[ix]` is counted by `capacity` and the code compares `ix` with `count`. With `_Invariant(count <= capacity)` a reduced copy proves the access before the call `json_value_free(...)` and not after it (`drop call@` at the call): the call kills the path fact `ix < count`. Its callee would need a `_Writes` its body passes. The 5 port `call` lines are not evidence: 3 are lz4 lines in `__unsafe` code, and cJSON 260 and parson 1529 lose a terminator fact (`killNulsMeeting`), which `_Writes` already frames |
+| Global and module invariants | untracked memory | none counted |
+| Facts on array contents (every `a[k]` below n), as a domain or an annotation form, chosen in its design note | untracked memory | stb_image 2955, 2986 (`n = z->order[0]` or `z->order[k]`, and `ha`, read from array elements; the lines hold other unproven accesses too); `a[i].pos` gets an invariant only for the write checked (static-bounds.md, Invariants) |
+| Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, a `_Pre` |
+| Wrapped intervals | transfer | none counted |
+| Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |
+| Widening: thresholds exist; delayed widening, narrowing after the widened fixpoint, and lookahead widening are new | widening | none counted. The widened heads stb_image 2109 and 4269 have no test on the index in the loop, so they are sites with no check in the source |
+| Path splitting at a chosen branch until a later merge | join | none counted |
+| SSA form for locals | bookkeeping | none counted |
+| An SMT query where the domain gives up | bookkeeping | none counted |
+
+Ownership as a frame stays in bounds-from-ownership.md, whose first step
+is its own measurement. It needs three things first: a guarantee that no
+other pointer writes the path (the ownership checker does not give one);
+the ownership facts in the bounds pass, which runs in Sema before the
+ownership check on ClangIR; and port counts taken with ownership on
+(`ports/census.sh` runs with `-mllvm -safe-c-ownership=false`).
+
+## Every phase
+
+- A RED lit case, run and failing, before the prover change.
+- Gates: the lit suite; those in static-bounds.md, Gates: corpus
+  (holes 0, the ASan audit), ports, std, docs examples; and the libc
+  gates (static-bounds.md, Progress: a program macOS rejects must be
+  rejected against glibc, musl and picolibc too).
+- A review by a second model before each push.
+
+## Excluded
+
+User loop invariants (user, 2026-12-14: "A. _Where is dropped", choosing
+to exclude them under R3). A loop the prover cannot prove needs a check
+written in the code. If Phase 0 finds a site whose needed fact is in the
+domain, is not a fact on memory, and no automatic element finds, the
+question goes back to the user with that site.
