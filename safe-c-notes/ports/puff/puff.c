@@ -110,7 +110,7 @@ struct _View state {   /* Safe C: borrows the caller's buffers, lives on the sta
     /* Safe C: set when bits() or decode() ran out of input; the caller of
        each returns 2 (the original longjmp()ed back to puff()) */
     int eof;
-};
+} _Invariant(incnt <= inlen);
 
 /*
  * Return need bits from the input stream.  This always leaves less than
@@ -172,7 +172,7 @@ local int stored(struct state *s)
     s->bitcnt = 0;
 
     /* get length and check against its one's complement */
-    if (s->incnt + 4 > s->inlen)
+    if (s->inlen - s->incnt < 4)
         return 2;                               /* not enough input */
     len = s->in[s->incnt++];
     len |= s->in[s->incnt++] << 8;
@@ -800,18 +800,14 @@ struct puff_result puff_n(unsigned char *_Nullable __counted_by_or_null(destlen)
                           const unsigned char *__counted_by(sourcelen) source,
                           unsigned long sourcelen)
 {
-    struct state s;             /* input/output state */
+    struct state s = {.out = dest, .outlen = destlen, .in = source, .inlen = sourcelen}; /* input/output state */
     int last, type;             /* block information */
     int err;                    /* return value */
 
     /* initialize output state */
-    s.out = dest;
-    s.outlen = destlen;                 /* ignored if dest is NIL */
     s.outcnt = 0;
 
     /* initialize input state */
-    s.in = source;
-    s.inlen = sourcelen;
     s.incnt = 0;
     s.bitbuf = 0;
     s.bitcnt = 0;

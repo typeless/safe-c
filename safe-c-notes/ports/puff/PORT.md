@@ -47,3 +47,19 @@ All of the 14% was the checks in one loop, and checking each copy's slices once 
 the slice version still traps, at the slice.
 
 puff is written to be read, not to be fast, and zlib's inflate is the one programs use.
+
+## Static bounds (2026-12-14)
+
+puff still builds with runtime bounds: 21 sites are unproven (`../census.sh`), 25 before. The edit and the sites it leaves
+follow port-specification.md.
+
+| | |
+|---|---|
+| Edit | `_Invariant(incnt <= inlen)` on `struct state`, which `puff_n` now builds with an initializer; the stored block's length test `s->incnt + 4 > s->inlen`, which can wrap, is `s->inlen - s->incnt < 4` |
+| Cause | `bits()` (137) and `decode()` (306) test `incnt == inlen` before a read, which proves `incnt < inlen` only with `incnt <= inlen`, a relation between two fields that holds at every store; the stored block's four reads (177-180) follow a test that wraps |
+| Closes | 137, 177, 178, 179, 180, 306 |
+| Opens | the invariant writes at 190 (`s->in[s->incnt++]` in the copy loop) and 194 (`s->incnt += len`) |
+| Each alone | the invariant: 29 (it opens the four stores at 177-180 until the test is rewritten); the rewrite: 25. Rewriting the next test, `s->incnt + len > s->inlen`, closes nothing and is not made |
+| Left, sum of two variables | 190:35 (the read `s->in[s->incnt++]`), 190:49 (its invariant write) and 194 (`s->incnt += len`): after `inlen - incnt >= len`, `while (len--)` steps `incnt` and `len` together; 190:13 (`s->out[s->outcnt++]`) needs the same of `outcnt` and `outlen` |
+| Left, a relation no annotation states | 474: `outcnt <= outlen` holds only while `out != NULL`; with `out == NULL` puff counts the output and `outcnt` passes `outlen` |
+| Against the original (`test/diff.c`) | 20,000 of 20,000 the same |

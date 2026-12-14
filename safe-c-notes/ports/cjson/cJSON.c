@@ -637,12 +637,13 @@ static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_buf
 }
 
 /* realloc printbuffer if necessary to have at least "needed" bytes more */
-static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, size_t needed)
+static unsigned char *_Nullable __counted_by_or_null(needed) ensure(printbuffer * const p, size_t needed)
 {
     unsigned char *_Nullable _Owned newbuffer = NULL;
     unsigned char *_Nullable _Owned old = NULL;
     unsigned char *_Nullable oldbuffer = NULL;
     size_t newsize = 0;
+    size_t total = 0;
 
     if (p == NULL)
     {
@@ -668,8 +669,8 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
         return NULL;
     }
 
-    needed += p->offset + 1;
-    if (needed <= p->length)
+    total = needed + p->offset + 1;
+    if (p->offset < p->length && needed < p->length - p->offset)
     {
         return p->buffer + p->offset;
     }
@@ -679,10 +680,10 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
     }
 
     /* calculate new buffer size */
-    if (needed > (INT_MAX / 2))
+    if (total > (INT_MAX / 2))
     {
         /* overflow of int, use INT_MAX if possible */
-        if (needed <= INT_MAX)
+        if (total <= INT_MAX)
         {
             newsize = INT_MAX;
         }
@@ -693,7 +694,7 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
     }
     else
     {
-        newsize = needed * 2;
+        newsize = total * 2;
     }
 
     if (p->hooks.reallocate != NULL)
@@ -728,6 +729,10 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
     p->length = newsize;
     p->buffer = newbuffer;
 
+    if (p->offset >= p->length || needed >= p->length - p->offset)
+    {
+        return NULL;
+    }
     return p->buffer + p->offset;
 }
 

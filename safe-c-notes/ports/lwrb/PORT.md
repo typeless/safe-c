@@ -31,3 +31,13 @@ fast single-byte calls) do not check, so after `lwrb_free` they read or write th
 **A rule the port changed:** a global that holds pointers could not be passed to a function that changes it, because changing it might
 free something. A struct whose pointers are all `_Static`, `_Unchecked` or functions frees nothing, so it may be now
 (`clang/test/Frontend/safe-c-static-globals.c`).
+
+## Static bounds (2026-12-14)
+
+No edit: no annotation that exists closes a site (port-specification.md). 17 sites are unproven (`../census.sh`), and 6
+other errors (the atomics, above) keep lwrb out of static mode.
+
+| | |
+|---|---|
+| Left, an invariant on `_Atomic` fields | 394 (`buff->buff[w_ptr]`), 434 and 837 (`buff->buff[r_ptr]`), 622 and 706 (`&buff->buff[ptr]`, `ptr` from `r_ptr` or `w_ptr`): each needs `r_ptr < size` or `w_ptr < size`, which every store keeps, but `_Invariant(r_ptr < size && w_ptr < size)` is an error, since an `_Invariant` names no `lwrb_sz_atomic_t` field |
+| Left, a bound lost at `?:` | the 12 `memcpy` errors at 237, 244, 330, 337, 489 and 495: `BUF_MIN` is a `?:`, and the census line drops the count there (`gone@...:ConditionalOperator`); the copies also need `w_ptr <= size` or `r_ptr <= size` |
