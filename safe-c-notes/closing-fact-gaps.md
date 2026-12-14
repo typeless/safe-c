@@ -181,12 +181,12 @@ port-specification.md's.
 | Port | Before | After | Edits |
 |---|---|---|---|
 | puff | 25 | 21 | an `_Invariant`, an initializer, a test rewritten so it cannot wrap |
-| cJSON | 146 | 121 (114 after a size check, Phase 2) | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
+| cJSON | 146 | 121 (104 after a size check and an index walk, Phase 2) | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
 | inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
 | stb_image | 582 | 551 (452 after Phase 2 step 1, 418 after the element bound) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
 | lwrb | 17 | 17 | none (6 `other` errors, before and after) |
 | parson | 158 | 158 | none: the invariant tried raised the count |
-| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 761 after cJSON's size check) | |
+| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk) | |
 
 Sites left by a gap the existing annotations cannot state, read at the
 site or at the pointer's declaration:
@@ -288,7 +288,7 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 | Cause | Lines | Drop points |
 |---|---|---|
 | No bound on `stbi__context`'s `img_n` | 100 | stb_image 3089, 3280, 3295, 3302, 3316, 3914, 3947 and others |
-| cJSON: probed at 8a627f1, 7 lines need `output_length` bounded; neither of its terms is (the escape counter has no bound, and the distance to the NUL has none for an `__indexable` copy), and the sum given to `ensure` can wrap; a check that can fail closes them (cJSON third edit, 121 to 114), and the cause read before, a pointer difference, is refuted as the whole cause (a reduced copy with a `__counted_by` input proves). Left: the NUL walk through an `__indexable` copy (a sentinel), and the copy loop's writes, whose bound relates the escapes of two loops (a user loop invariant, out of scope) | 9 | cJSON 1153 |
+| cJSON: probed at 8a627f1, 7 lines need `output_length` bounded; neither of its terms is (the escape counter has no bound, and the distance to the NUL has none for an `__indexable` copy), and the sum given to `ensure` can wrap; a check that can fail closes them (cJSON third edit, 121 to 114), and the cause read before, a pointer difference, is refuted as the whole cause (a reduced copy with a `__counted_by` input proves). The NUL walk through an `__indexable` copy (a sentinel) closes by an index against `strlen` (cJSON fourth edit, 114 to 104). Left: the copy loop's writes, whose bound relates the escapes of two loops (a user loop invariant, out of scope); the walk's reads were `gone` lines, not lines of this row | 9 | cJSON 1153 |
 | A sentinel in the array ends the loop (array contents) | 11 | stb_image 2008, 2020, 2109, 4269 |
 | Products or strides (`v += 8` with `i`; not isolated: `v = val + i*8` changes the text to "does not know the bounds of 'v'") | 8 | stb_image 2484 |
 | Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 and puff 696 also need a sum; not isolated) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |

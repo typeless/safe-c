@@ -184,7 +184,7 @@ an item that is not a child; Duplicate copies a constant key.
 
 ## Static bounds (2026-12-14)
 
-cJSON still builds with runtime bounds: 114 sites are unproven (`../census.sh`), 146 before. The edits and the sites they
+cJSON still builds with runtime bounds: 104 sites are unproven (`../census.sh`), 146 before. The edits and the sites they
 leave follow port-specification.md.
 
 | | |
@@ -217,3 +217,14 @@ Third edit, 121 to 114.
 | Closes | 7: 1187, one of the two at 1188 (`memcpy`), 1189, 1190, 1195, 1242, 1243 (lines before the edit) |
 | Opens | none |
 | Left | the other `memcpy` error at 1188; the walks at 1153, 1155 and 1168, and 7 reads of `*input_pointer` in the copy loop (1198, 1200 three times, 1203, 1209, 1236), which read to the string's NUL through an `__indexable` copy (a sentinel); the copy loop's 10 writes through `output_pointer` (and the `snprintf` at 1236), whose bound needs the escapes the loop meets to be those the first loop counted, a relation between two loops (not reproduced in a reduced copy; user loop invariants are out of scope) |
+
+Fourth edit, 114 to 104.
+
+| | |
+|---|---|
+| Edit | `print_string_ptr` walks the string by an index against `strlen(string)`, through `__null_terminated_to_indexable(string)`, in place of a pointer stepped to the NUL through `__unsafe_null_terminated_to_indexable(string)` (an index stepped in place of a pointer, port-specification.md class 4); `output_length` is `input_length + escape_characters`. The conversion's change is part of the same rewrite and required: with the terminator-including form even the index loop is unproven (a reduced copy). `strlen` is a new call, so a print scans the string three times (the conversion, `strlen`, the loops) where it scanned once; the speed is not measured. A differential run of 20000 random strings through both builds printed the same output |
+| Cause | the terminator-including conversion gives a bounds of unknown length, and a walk that stops at the NUL needs a fact about where the NUL is; the terminator-excluding conversion has the length `strlen` reads (static-bounds.md, the ghost length of a byte string), so an index below it is in bounds. A reduced copy shows both (the walk fails, the index loop proves) |
+| Closes | 10: the reads at 1153, 1155, 1168 in the counting loop, and 1198, 1200 (three), 1203, 1209, 1236 in the copy loop (lines before the third edit) |
+| Opens | none |
+| Left | the other `memcpy` error at 1188 (its length is `output_length`, equal to `input_length` only on that branch); the copy loop's writes through `output_pointer` (the two-loop relation above) |
+| Not made | `cJSON_Minify` (3233 to 3269, and its helpers from 3171; 23 errors) walks the same way, but it writes the terminator and reads it by lookahead (`json[from + 1]` after `/`, `json[*input + 1]` after a backslash), so its bounds must include it; its stores also kill the length `strlen` read (static-bounds.md, the ghost length), and its writes need `into <= from`, a relation between two cursors. An index against `strlen` does not reach it |

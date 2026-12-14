@@ -1120,7 +1120,8 @@ fail:
 static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const string, printbuffer * const output_buffer)
 {
     const unsigned char *input = NULL;
-    const unsigned char *input_pointer = NULL;
+    size_t input_index = 0;
+    size_t input_length = 0;
     unsigned char *output = NULL;
     unsigned char *output_pointer = NULL;
     size_t output_length = 0;
@@ -1145,14 +1146,13 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
         return true;
     }
 
-    /* the scans below read the terminator, so it must be in bounds; string is
-       const, so nothing can erase it through this view */
-    input = (const unsigned char *)__unsafe_null_terminated_to_indexable(string);
+    input = (const unsigned char *)__null_terminated_to_indexable(string);
+    input_length = strlen(string);
 
     /* set "flag" to 1 if something needs to be escaped */
-    for (input_pointer = input; *input_pointer; input_pointer++)
+    for (input_index = 0; input_index < input_length; input_index++)
     {
-        switch (*input_pointer)
+        switch (input[input_index])
         {
             case '\"':
             case '\\':
@@ -1165,7 +1165,7 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
                 escape_characters++;
                 break;
             default:
-                if (*input_pointer < 32)
+                if (input[input_index] < 32)
                 {
                     /* UTF-16 escape sequence uXXXX */
                     escape_characters += 5;
@@ -1173,7 +1173,7 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
                 break;
         }
     }
-    output_length = (size_t)(input_pointer - input) + escape_characters;
+    output_length = input_length + escape_characters;
     if (output_length > INT_MAX)
     {
         return false;
@@ -1199,18 +1199,18 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
     output[0] = '\"';
     output_pointer = output + 1;
     /* copy the string */
-    for (input_pointer = input; *input_pointer != '\0'; (void)input_pointer++, output_pointer++)
+    for (input_index = 0; input_index < input_length; (void)input_index++, output_pointer++)
     {
-        if ((*input_pointer > 31) && (*input_pointer != '\"') && (*input_pointer != '\\'))
+        if ((input[input_index] > 31) && (input[input_index] != '\"') && (input[input_index] != '\\'))
         {
             /* normal character, copy */
-            *output_pointer = *input_pointer;
+            *output_pointer = input[input_index];
         }
         else
         {
             /* character needs to be escaped */
             *output_pointer++ = '\\';
-            switch (*input_pointer)
+            switch (input[input_index])
             {
                 case '\\':
                     *output_pointer = '\\';
@@ -1237,7 +1237,7 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
                     /* escape and print as unicode codepoint */
                     /* 6 bytes: uXXXX plus the terminator snprintf adds, which the next
                        character or the closing quote overwrites */
-                    snprintf((char*)output_pointer, 6, "u%04x", *input_pointer);
+                    snprintf((char*)output_pointer, 6, "u%04x", input[input_index]);
                     output_pointer += 4;
                     break;
             }
