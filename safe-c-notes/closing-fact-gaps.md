@@ -27,8 +27,10 @@ The census does not split the 964 sites by reason. It prints a line at
 given). 435 lines end `never`, which names no cause; 156 end `merge`,
 which does not separate a join, a widening, a merge past the state cap,
 or a drop inside a loop; 5 end `call`; 2 lines have two endings. 394
-errors have no line. The census counts kinds on the slices (dependence-census.md,
-Result), but no element below has a count of the sites it would close.
+errors have no line. The census counts kinds on the slices
+(dependence-census.md, Result), but no element below has a count of the
+sites it would close. (At the plan's draft; the Phase 0 result below now
+splits all 964.)
 
 ## Requirements
 
@@ -121,6 +123,39 @@ reached through them (static-bounds.md, Conditions).
 
 Each change is census-only, behind `-safe-c-bounds-census`, and keeps the
 errors equal with the option on and off.
+
+### Phase 0 result (2026-12-14, at 7e72ccc)
+
+The 964 port errors by the census line at each one (dependence-census.md,
+D9-D11), each line in the first row that holds, in the order below.
+"Decided" says whether the census line fixes the gap row or a hand read
+must.
+
+| Census line | Sites | Gap row or next step | Decided |
+|---|---|---|---|
+| `skip bounds` | 305 | modeling: a pointer whose bounds the prover does not know; Phase 1 annotation | yes (no function gave up or had no CFG) |
+| `skip kind` | 89 | census extension: 44 terminator steps, 35 indexable arithmetic, 10 terminator searches | yes |
+| `skip form`, `skip node` | 0 | | |
+| `carried` | 128 | the loop's own write breaks the fact on the next pass, found without widening: transfer or domain, or no check in the source | hand read |
+| `unbounded` | 18 | widening, or no check in the source (stb_image 6537) | hand read |
+| `merge` | 8 | join or widening; the census did not decide | hand read |
+| `call` | 2 | call effect: at cJSON 260 and parson 1529 the call before a `memcpy` of a terminated string (`allocate_bytes`, `new_bytes`) drops the fact; a `_Writes` on the callee would frame it (`killNulsMeeting` reads it today) | yes |
+| `never` with a `gone` at a node | 69 | transfer or domain at that node, by its kind | hand read |
+| `never` with `gone` only `before` a use | 105 | a loss on a path between a definition and its use, not located | hand read |
+| `never`, `element` or `global` root, no `gone` | 99 | untracked memory, by root; all 99 also have a `param` root | by root only |
+| `never`, other roots only, no `gone` | 141 | precondition, invariant or postcondition (Phase 1), or no check in the source | Phase 1 |
+| total | 964 | | |
+
+The 141 split by roots: `call field param` 51, `call param` 31, `field
+param` 24, `param` 19, `constant param` 8, `call constant field param` 4,
+`call constant param` 4. The 24 slice lines at locations with no error
+(`__unsafe` code) are not in the table. Decided by the census: 305 + 89 +
+2 = 396 sites; by root only: 99. Owing a hand read: 128 + 18 + 8 + 69 +
+105 = 328.
+Owing Phase 1: 141. A row names the gap the census line shows, in the
+table's order of rows, not that closing it closes the site: a site can
+have more than one gap. "By root only" means the slice reads that root,
+and whether tracking it closes the site is not decided.
 
 ## Phase 1: specification with the annotations that exist
 

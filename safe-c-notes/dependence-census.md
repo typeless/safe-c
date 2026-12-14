@@ -647,20 +647,26 @@ time with the option: lz4 7.4 s, stb_image 17.5 s, parson 4.6 s, cJSON
 Skip reasons (D11), on the working tree of 2026-12-14 over the same
 ports and corpus programs (the corpus with no error limit, each program's
 output kept apart); errors are the same with the option on and off
-(ports 10 of 10, corpus 0 programs differ).
+(ports 10 of 10 with no error limit; corpus 0 programs differ, compared
+under clang's default limit of 20 errors, so later errors of a program
+are not compared).
 
 | `skip` lines | ports | corpus |
 |---|---|---|
-| `cannot prove` errors | 964 | 34,760 |
-| census and skip lines at error locations | 964 | 34,760 |
-| `skip` | 394 | 29,349 |
-| `bounds` | 305 | 28,419 |
+| `cannot prove` errors | 964 | 34,930 |
+| census and skip lines at error locations | 964 | 34,930 |
+| `skip` | 394 | 29,519 |
+| `bounds` | 305 | 28,589 |
 | `kind` | 89 | 872 |
 | `form` | 0 | 58 |
 | `node` | 0 | 0 |
 
 At every error location the lines number exactly the errors; the 24
-other port lines are at 17 `__unsafe` locations with no error. The 394
+other port lines are at 17 `__unsafe` locations with no error. 170 corpus
+errors have no source location (member accesses such as `f->d` and
+`f->n`, in 80 programs; the read one, `spatial/p/w3/c051.c`, has a
+flexible array member, and where the access comes from was not traced);
+each prints `skip bounds` at `<invalid loc>`, and the counts match. The 394
 port skips equal in number the 394 errors with no line before D11. By error text the
 port `kind` lines are 44 terminator steps, 35 indexable arithmetic and
 10 terminator searches, and the `bounds` lines are 286 subscripts,
