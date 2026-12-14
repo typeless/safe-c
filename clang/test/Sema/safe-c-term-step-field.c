@@ -213,3 +213,9 @@ void nested_other(struct wrap *w) {
     return;
   w->b.p++; // expected-error {{Safe C cannot prove 'w->b.p++' does not step past the terminator}}
 }
+
+void volatile_reader(volatile struct reader *r) {
+  if (*r->p != 'a')
+    return;
+  r->p++; // expected-error {{Safe C cannot prove 'r->p++' does not step past the terminator}}
+}

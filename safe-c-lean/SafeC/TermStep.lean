@@ -3,8 +3,9 @@
 -- the fact, as does a write of `r` or a step. Stores and calls are the type system's: each keeps every field's
 -- terminator at or after its position (`Typed`), which this model assumes and does not prove. Assumed too, and
 -- not checked here: a string is never a cursor object; a store to, or a declaration of, a local no pointer can
--- reach (its address never taken, its arrays never pointers) changes no cursor object, so the code keeps the facts
--- across it; and the prover counts every other store, call, declaration and compound literal as a `havoc`.
+-- reach (its address never taken, and no array of it ever decayed to a pointer except to be subscripted) changes no
+-- cursor object, so the code keeps the facts across it; and the prover counts every other store, call, declaration
+-- and compound literal as a `havoc`, by its classification of CFG elements, which this file cannot check.
 namespace SafeC.TermStep
 
 def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else f y

@@ -1533,3 +1533,72 @@ int fact_on_a_field_outlives_q_increment(
   }
   return 0;
 }
+
+// A field read through a pointer to a volatile struct may change between two
+// reads: a test of one read proves nothing of the next.
+struct vol_box { int n; };
+int volatile_pointee(volatile struct vol_box *r) {
+  int a[4] = {0, 0, 0, 0};
+  if (r->n < 0 || r->n >= 4)
+    return 0;
+  return a[r->n]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+// A declaration run again after a backward goto rewrites a buffer a string
+// pointer already points into: its strlen read before is no longer its length.
+struct str4 { const char *__counted_by(len) p; size_t len; };
+struct str4 whole_after_redeclaration(int k) {
+  char b0[__null_terminated 3] = "ab";
+  const char *__null_terminated a = b0;
+  size_t n = strlen(a);
+again:;
+  char buf[__null_terminated 3] = {k ? 0 : 'x', 0, 0};
+  if (k) {
+    struct str4 s = {__null_terminated_to_indexable(a), n}; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    return s;
+  }
+  k = 1;
+  a = buf;
+  n = strlen(a);
+  goto again;
+}
+
+// A compound literal run again after a backward goto rewrites the object a
+// pointer already points to: a fact on '*q' from before ends there.
+int deref_after_literal(int k) {
+  int a[4] = {0, 0, 0, 0};
+  int x0 = 1;
+  int *q = &x0;
+  if (*q < 0 || *q >= 4)
+    return 0;
+again:;
+  int *t = &(int){9};
+  if (k)
+    return a[*q]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  k = 1;
+  q = t;
+  *q = 2;
+  if (*q < 0 || *q >= 4)
+    return 0;
+  goto again;
+}
+
+// So does a declaration with an initializer of a local array that becomes a
+// pointer: a fact on '*r' from before ends there.
+int deref_after_redeclaration(int k) {
+  int a[4] = {0, 0, 0, 0};
+  int s0[2] = {0, 0};
+  int *r = s0;
+  if (*r < 0 || *r >= 4)
+    return 0;
+again:;
+  int t[2] = {9, 9};
+  if (k)
+    return a[*r]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  k = 1;
+  r = t;
+  *r = 2;
+  if (*r < 0 || *r >= 4)
+    return 0;
+  goto again;
+}

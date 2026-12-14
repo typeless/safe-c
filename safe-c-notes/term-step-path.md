@@ -77,6 +77,19 @@ taken anywhere in the function (`AddressTaken` is function-wide), or a
 volatile one, ends every fact where it is declared, even before any
 pointer reaches it. It costs no port site.
 
+After round 23, probes found two holes in the shared path facts and one
+more reach of the declaration hole, each fixed with a lit case run
+failing first: pathKey refused a field declared volatile but not a field
+read through a pointer to a volatile struct (the term fact and the
+integer facts both proved after a test); a compound literal run again
+killed no integer path fact (`*q`); the declaration hole reached the
+strlen length too (`whole_after_redeclaration`, accepted with the kill
+disabled); and round 24 found the integer facts kept across a declaration
+of a local array that becomes a pointer (`r = t`), since the integer
+kill tested only that the address was taken; a probe ran `a[9]`
+(`deref_after_redeclaration`). Locals reached through a decayed array
+count as reachable (ArrayEscaped) on both sides now.
+
 Lean: `safe-c-lean/SafeC/TermStep.lean` models cursor objects with
 fields, reached through local pointers, a store, a call, or a
 declaration or compound literal evaluated again as any change that keeps
@@ -115,7 +128,11 @@ found has the same lifecycle at the same five sites.
   these sites have their check in the source (the branch on `*reader->p`)
   and lack only a domain that names a field, which R-gap assigns to the
   prover, not to a port edit. It would change the 11 functions that take
-  a reader and the 29 lines that read the cursor.
+  a reader and the 29 lines that read the cursor. cJSON's NUL walk (closed
+  by an index rewrite, cJSON fourth edit) differs: its cursor was
+  `__indexable`, and its errors were bounds errors the prover has no
+  terminator fact for; parson's cursor is `__null_terminated`, its
+  errors are terminator steps, and the fact existed for locals.
 - The `isspace` fact (10 sites): a different fact (a library result's
   meaning), with an open question whether any locale may class 0 as
   space; its own row.

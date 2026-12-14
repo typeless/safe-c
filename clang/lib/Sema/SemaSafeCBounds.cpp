@@ -3444,7 +3444,7 @@ private:
     while (const auto *ME = dyn_cast<MemberExpr>(L)) {
       const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
       if (!FD || FD->getParent()->isUnion() ||
-          FD->getType().isVolatileQualified() || FD->getType()->isAtomicType())
+          ME->getType().isVolatileQualified() || FD->getType()->isAtomicType())
         return std::nullopt;
       Key = "." + llvm::utohexstr(uintptr_t(FD)) + Key;
       if (ME->isArrow()) {
@@ -5887,6 +5887,10 @@ private:
         if (!VD)
           continue;
         killRooted(VD);
+        if ((!isLocal(VD) || ArrayEscaped.count(VD)) && VD->getInit()) {
+          killNulsMeeting(objsOfDecl(VD));
+          killIntStore(VD->getType(), nullptr);
+        }
         if (auto It = GhostNul.find(VD); It != GhostNul.end())
           St->kill(It->second);
         if (auto It = GhostBase.find(VD); It != GhostBase.end())
@@ -5896,8 +5900,6 @@ private:
           assertLE(Term::cst(*Z), Term::var(G), 0);
           assertLE(Term::var(G), wholeOf(VD).Cnt, -1);
         }
-        if (!isLocal(VD) && VD->getInit())
-          killStore(VD->getType());
         // A VLA written in the declaration (not through a typedef, whose size
         // was taken earlier) holds the size it has now, at least 1 (Safe C
         // traps a size below 1).
@@ -5932,6 +5934,8 @@ private:
                        KillCause::Other);
     if (!E)
       return;
+    if (const auto *CL = dyn_cast<CompoundLiteralExpr>(E))
+      return killStore(CL->getType());
     if (const auto *CE = dyn_cast<CallExpr>(E))
       return transferCall(CE);
     if (const auto *BO = dyn_cast<BinaryOperator>(E);

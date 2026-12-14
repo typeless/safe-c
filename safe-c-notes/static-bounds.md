@@ -487,6 +487,23 @@ when nothing the call or store writes can overlap it:
   another object after it. Before 2026-12-12 an increment of a bidi or
   indexable local kept them, so `if (*q < n) { q++; return p[*q]; }` was
   proven and its check removed (fact_on_star_q_outlives_q_increment).
+- A compound literal writes its object each time it runs, so it is a
+  store of its type: after a backward `goto` runs it again, a pointer
+  set to it in the pass before sees the new value. Before 2026-12-14 it
+  killed nothing, so `if (*q < 4) ... goto` with `q = &(int){9}` proved
+  `a[*q]` (deref_after_literal).
+- A declaration with an initializer of a local array that becomes a
+  pointer, or of a local whose address is taken, is a store of its type
+  into that object only: it kills the integer paths a store of the type
+  kills, and the terminators of what may point into the object (not
+  another array's), before the declared object's own facts (its
+  terminator). Before 2026-12-14 such an array, declared again after a
+  backward `goto`, killed nothing (deref_after_redeclaration), and the
+  address-taken case killed every terminator.
+- A field read through a pointer to a volatile struct (`r->n` with
+  `volatile struct box *r`) is no path: two reads may differ. Before
+  2026-12-14 only a field declared volatile was refused, so a test of
+  `r->n` proved a later `a[r->n]` (volatile_pointee).
 
 The value domain gained, for the same programs:
 
