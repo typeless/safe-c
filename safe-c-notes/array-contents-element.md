@@ -35,10 +35,19 @@ and replaced by its own row with the probed cause (below).
   (`typedef struct { int v; } _Invariant(0 <= v && v < 4)`), with the
   four reads through a pointer to the element, closes the 35 with no
   prover change (452 to 418, and 413 with the P2 fact). It changes the
-  field's type and its five uses, which port-specification.md's two
-  allowed rewrites exclude, and contracts go in annotations, not source
-  edits (port-specification.md, edit classes). A mask `& 3` or a test at
-  each read is excluded the same way.
+  field's type and its five uses. port-specification.md, Edit classes,
+  class 4 allows "Two rewrites the prover can follow with no change in
+  behavior, and no others": an index stepped in place of a pointer, and a
+  struct with an invariant built by an initializer, which is creation by
+  an initializer list (static-bounds.md, Invariants, rule 3); the wrapper
+  builds nothing by an initializer, since its elements start as the zero
+  fill of the enclosing struct. It is not class 1 either: class 1 puts an
+  `_Invariant` on a declaration the port has, and the wrapper also edits
+  the field's type and its uses. A mask `& 3` at each read (452 to 417)
+  is a rewrite outside class 4's two, and it turns an out-of-range read
+  into a wrapped index. A test at each read
+  (class 3) is a test that never fails, which the user's decision below
+  the edit classes leaves unproven.
 
 ## Form (surface comparison, 2026-12-14)
 
@@ -48,7 +57,8 @@ variable (`_Each(k, ...)`, which F1 dominates) and a field attribute
 invariant" to learn a second source: SemaSafeCBounds.cpp `invariantOf`,
 `safeCInvariantIn`, zero creation, and SemaCast.cpp's plain-data test).
 F1's own costs: `[]` parses only inside `_Invariant` (ParseExpr.cpp, the
-`[` branch; ParseDecl.cpp sets the mode for `AT_SafeCInvariant` only);
+`[` branch; ParseDecl.cpp sets the mode for `_Invariant` the way it sets
+`SafeCContractResult` for `AT_SafeCPost`);
 the condition reader rejects an element against a field or another
 element, and `[]` after anything but a field name; the leaf cast in the
 condition reader takes a subscript.
@@ -84,6 +94,14 @@ The tests the element must pass, from the same comparison:
   initializer lists); no pointer reaches an element (address, decay);
   no library writes the array. Those are the creation, address and
   `memcpy` rows of this grid.
+
+## Prediction
+
+Measured before the build, on stb_image at 452: the element alone gives
+418 (it closes the 35 and opens the store at 3226, `which < 4`); with the
+field's invariant in the state before the search loop (its own row) it
+gives 413; `other` stays 0 on every port, since a refused decay is a Sema
+error on a line the census already counts or a new error, never a crash.
 
 ## Problem
 
