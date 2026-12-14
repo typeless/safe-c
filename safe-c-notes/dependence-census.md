@@ -477,13 +477,14 @@ of the widened `for (i = 0; i < cell_capacity; i++)` head at 577, so D9
 walks it as a block that is not widened (the fact was not identified
 by hand).
 In the corpus, the 54 lines that D8 ended `merge` and `never` end
-`never` alone for the same reason. The 8 port lines left at `merge` (puff 287,
+`never` alone (lines paired by location; none read by hand). The 8 port lines left at `merge` (puff 287,
 716, 732; stb_image 2007-2009, 6536 and 6537 at the inner `while` head
 6488) meet an inner widened head in
 a pass or a pass that gave up (the line does not say which), so the
-census did not decide them. stb_image 6537:13, `revbuf[--revind]`, prints `unbounded@6536:17`, as
-Phase 0 item 1 expected; 6540, the last `revbuf[--revind]`, prints the
-same. The stb_image lines at the
+census did not decide them. stb_image 6537:13, `revbuf[--revind]`, prints `unbounded@6536:17`, and
+so does 6540, the last `revbuf[--revind]`. `revind` starts at 4096, so
+any K below that gives `unbounded` there; the ending does not decide
+between a widening loss and no check in the source. The stb_image lines at the
 `for (k = FAST_BITS + 1; ; ++k)` heads (2122 and 4274, two each) and
 4440 print `carried`. No port `call` line has a kill event on a location the walk
 reads; the 3 corpus `call` lines all have one. Check time with the
@@ -558,23 +559,24 @@ runs a head's passes each time a walk meets it).
     The `merge@` endings in this item are the D8 build's.
   - merge kinds and loop passes (D9): every line's `drop` field stated
     before the build. Seen failing first: the widening case printed
-    `merge@` where `widen@` was expected (`widen` was cut after the
-    design review; the case now gives `unbounded@`). With D9: the
-    `n = m` case gives `carried@` at the head; the eight kill cases and
-    the store case give `call+kill@`; the two terminator cases stay
-    `call@`. The loop-with-`touch()` case first gave `call+kill@` at its
-    loop test, a call (`read_flag()`); after the code review its test is
-    a parameter, it is `kill_in_a_loop_shows_at_the_call`, and its CHECK,
-    changed first and seen failing, gives `call+kill@` at `touch()`.
-    Added: `swapped_in_the_loop` and `counted_without_a_check`
-    (`unbounded@`; with an array of 8,
-    `counted_past_eight_elements_in_eight_passes` gives `carried@`, and a
-    probe with 9 gives `unbounded@`), `joined_sum` (`plain@`), `joined_past_the_cap` (`cap@`; the
-    review's control with three flags gives `plain@`), and
-    `inner_loop_in_a_pass` (`merge@` at the inner head). This case and
-    the case with 8 elements passed when first run. No lit case prints `plain@` at a loop head inside a pass or
-    `merge@` from a pass that gave up; the review could not produce the
-    first.
+    `merge@` where `widen@` was expected (`widen` was cut after the design
+    review; the case now gives `unbounded@`). With D9: the `n = m` case
+    gives `carried@` at the head; the eight kill cases and the store case
+    give `call+kill@`; the two terminator cases stay `call@`. The
+    loop-with-`touch()` case first gave `call+kill@` at its loop test, a
+    call (`read_flag()`); after the code review its test is a parameter,
+    it is `kill_in_a_loop_shows_at_the_call`, and its CHECK, changed first
+    and seen failing, gives `call+kill@` at `touch()`. Added:
+    `swapped_in_the_loop` and `counted_without_a_check` (`unbounded@`;
+    with an array of 8, `counted_past_eight_elements_in_eight_passes`
+    gives `carried@`, and with 9,
+    `counted_past_nine_elements_in_eight_passes` gives `unbounded@`, so
+    the two pin K = 8), `joined_sum` (`plain@`), `joined_past_the_cap`
+    (`cap@`; the review's control with three flags gives `plain@`), and
+    `inner_loop_in_a_pass` (`merge@` at the inner head). This case and the
+    cases with 8 and 9 elements passed when first run. No lit case prints
+    `plain@` at a loop head inside a pass or `merge@` from a pass that
+    gave up; the review could not produce the first.
   - No lit case prints `step`, `gaveup`, `mismatch` or `none`.
 - With the option on, the ports census and the Safe C lit tests give the
   same errors as without it.

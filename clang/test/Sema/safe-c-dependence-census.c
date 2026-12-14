@@ -368,6 +368,15 @@ int counted_past_eight_elements_in_eight_passes(void) {
 }
 // CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/5 drop carried@[[@LINE-4]]:10{{$}}
 
+int counted_past_nine_elements_in_eight_passes(void) {
+  int a[9] = {0};
+  unsigned long i = 0;
+  while (read_flag())
+    i++;
+  return a[i];
+}
+// CHECK: safe-c-census: {{.*}}safe-c-dependence-census.c:[[@LINE-2]]:10 slice 4/5 drop unbounded@[[@LINE-4]]:10{{$}}
+
 int joined_past_the_cap(const unsigned char *__counted_by(n) p,
                         unsigned long n, unsigned long i, unsigned long j) {
   int f1 = 0, f2 = 0, f3 = 0, f4 = 0;
