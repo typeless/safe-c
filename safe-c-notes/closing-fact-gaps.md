@@ -83,7 +83,8 @@ CFG node to a hand read. Every later element cites its count from it
    that drops it: `call` for a call or a store outside the locals,
    `step` for another write. D8 carries a local write and does not test
    it as a drop, so a fact the loop's own writes break ends at the head
-   (`carried` in D9) until item 2's first-loss node names the write. D8
+   (`carried` in D9), and no Phase 0 item names the loop's own write
+   on a `carried` line. D8
    classes a call by its node, and the prover also drops facts at a call
    through kills that record no event (dependence-census.md, D8), so a
    `call` ending also prints whether a `killPaths` event is there; R4
