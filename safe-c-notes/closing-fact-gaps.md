@@ -261,7 +261,8 @@ corpus sign-off rule).
 | Global and module invariants | untracked memory | none counted |
 | Facts on array contents (every `a[k]` below n), as a domain or an annotation form, chosen in its design note | untracked memory | stb_image 2955, 2986 (`n = z->order[0]` or `z->order[k]`, and `ha`, read from array elements; the lines hold other unproven accesses too); `a[i].pos` gets an invariant only for the write checked (static-bounds.md, Invariants) |
 | Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | stb_image 5215 and 5301 need `img_n <= 3` from `img_n & 1` and `img_n <= 4` (Phase 2 step 1); parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, which holds only when `json_object_get_cell_ix` sets `*out_found` (Phase 1 result) |
-| Products of two variables and by a constant | domain | 37 sites (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
+| Products by a constant: `k*x + c` against a count `k*y` (`out_n = 2*w` with `i < w`) | domain | 15 sites: stb_image `hv_2`'s 6 `out` sites (3507-3519, count `2*w`), 2484's 8 reads (`v += 8` with `i < 8`), cJSON `ensure`'s `total * 2`; not yet reviewed |
+| Products of two variables (`j * x * img_n` against `img_n * x * y`; `i*hs + j` against `w * hs`) | domain | 36 sites: stb_image's 26 `src` reads in `stbi__convert_format` and the 10 `out` writes in the resample kernels, whose count is `w * hs` with `hs` a parameter; about 92 more likely (Phase 1 result, Not examined); not yet reviewed. Reduced copies (2026-12-14): neither kind can be stated today. A `_Pre` refuses `2 * w`; a test `if (i*2 >= n) return` does not prove `out[i*2]`, since `i*2` is not a term; an index stepped by 2 (`j += 2`) does not prove `out[j]` against `n` with `n` twice the loop bound; only an additive rewrite with tests on each offset proves (`off += row`, `k += img_n`, each tested against `n`). So both rows need terms with a constant factor first, and the second also products of terms |
 | An annotation that a result points into an argument's bounds, as a new form chosen in its design note | modeling | inih 11 (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
 | Wrapped intervals | transfer | none counted |
 | Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |
@@ -332,6 +333,28 @@ pass `2 << (flags & 7)`: 551 to 550. `_Invariant(0 <= scan_n && scan_n
 left: products (37 counted), cJSON's offsets (16 loop lines), array
 contents and sentinels, shifts; widening at a loop head and parity
 close 4 writes. Rows of 4 lines or fewer are left out of the order.
+
+The `gone` lines, read at 28b701e (802 sites): 166 lines whose fact a
+node or a point before the site drops, in 56 groups by the last drop
+point. The ten largest hold 91 (2983 and 3053 share a row), read by hand and not isolated by probe
+except where a count is given:
+
+| Lines | Drop point | Cause read |
+|---|---|---|
+| 23 | stb_image 2983, 3053 | `n = z->order[k]`, an array element (array contents) |
+| 15 | stb_image 4046 | `co1`, `co2`, `co3` are `stbi__jpeg_out_row`'s result or `stbi__no_row`, and the result type states no bounds (the result-points-into-argument row); a copy that calls `stbi__jpeg_out_row` without the `?:` closes 1 and changes the other texts to "does not know the bounds" |
+| 10 | cJSON 1016 | `input_pointer` walks to `input_end`, a relation between two pointers (3 lines); `*output_pointer++` (7) is bounded by `input_end - content - skipped_bytes`, a relation of three terms |
+| 10 | parson 581 | 4 need `count <= item_capacity` (the invariant on `json_object_t` closes them and gives 158 to 162, parson/PORT.md); 6 index the new arrays with the mask or against the new capacities |
+| 8 | cJSON 1165 | a walk to the string's NUL (array contents) |
+| 8 | parson 733 | 4 `j & (cell_capacity - 1)` (bit-field transfers); 2 `cells[j] < item_capacity` (array contents); 2 `i` from `json_object_get_cell_ix` (the 688 and 716 row) |
+| 6 | stb_image 3503 | `hv_2`'s slice of `2*w` (products by a constant) |
+| 6 | stb_image 4389 | the copy's `zout` and `dist` after `stbi__zexpand`, a result bound through a parameter's field |
+| 5 | stb_image 4784 | `memcpy` of `width * filter_bytes`, a product |
+
+No group hides a contract the way `img_n` did: the one contract probed
+here opens more than it closes. With the loop rows, array contents (the
+`z->order` reads, sentinels and NUL walks: 42 lines, 44 with parson 733) and products (11
+lines here; 51 counted sites, about 92 likely) lead the Phase 2 order.
 
 ## Every phase
 
