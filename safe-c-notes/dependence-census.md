@@ -347,8 +347,10 @@ call inside a loop prints `merge` at the head (guarded facts not seen
 either). The three `lost` port lines that end `merge` outside the
 widened `for (k ...)` head, read by hand, are loop heads whose loops write
 the index (stb_image 4440, `lencodes[n++]` in `while (n < ntot)`; 6536
-and 6537, `revbuf[--revind]`), with no call in the loop that the fact
-needs. D6's `kill` names a
+and 6537, `g->prefix[cur]` and `g->suffix[cur]` in a loop that writes
+`cur = g->prefix[cur]`, an array element; their head is the outer loop's
+at 6486), with no call in the loop that the fact needs. `revbuf[--revind]`
+at 6537 is not a `lost` line. D6's `kill` names a
 kill on the slice, not a drop: parson's `array->items[ix]` (2136) is
 counted by `capacity` while the code compares `ix` with `count`, and
 `count <= capacity` is never known; lwrb's second copies (244, 337, 495)
@@ -368,8 +370,10 @@ loop head, `for (k = FAST_BITS + 1; ; ++k)`.
 Three of the 61 five-kind `never` lines, read by hand: at parson 742
 (`object->cells[j]`), `j = (j + 1) & (cell_capacity - 1)` masks with a
 non-constant, a write the prover does not follow; at stb_image 2955
-(`z->img_comp[n]`, `z->fast_ac[ha]`) and 2986, `n = z->order[0]` and
-`ha` are read from array elements, which are untracked. In each the
+(`z->img_comp[n]`, `z->fast_ac[ha]`) and 2986, `n` (`z->order[0]` at
+2944, `z->order[k]` for 2986) and `ha` are read from array elements,
+which are untracked; both lines hold more unproven accesses than these
+(`z->dequant[z->img_comp[n].tq]`, the `huff_dc` and `huff_ac` sums). In each the
 comparisons in the source (the loop tests on `i`, `j`, `x`; read from the
 code, not from the census) do not bound the failing index, so the fact
 holds on no path.
@@ -431,8 +435,9 @@ skip, parson took 37.8 s with the option.
     first: `touch()` after `length = strlen(string)` and `length > m`
     gives `call@` at `touch()` (was `step@`, the call records no kill
     event). Added after the advisor's review: the same with a store
-    `c->pos = 0` in place of `touch()` gives `call@` at the store (seen
-    failing at 30d63d9 with `merge@`). Two cases pin faults made and
+    `c->pos = 0` in place of `touch()`, `terminator_after_a_store`, gives
+    `call@` at the store (seen failing with `merge@` on an earlier build
+    of this work; which commit that build was is not recorded). Two cases pin faults made and
     fixed inside that follow-up, failing only on its unpushed builds: a
     write `r = next_slot()` in the block before the test `r == w` is
     carried (gives `never`; was `call@` at the call, the walk not passing
