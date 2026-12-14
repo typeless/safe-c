@@ -260,13 +260,15 @@ corpus sign-off rule).
 | `callEffect` uses `_Writes` for path facts: a call kills only the paths whose objects meet the listed arguments' objects (`callWrites` feeds only `killNulsMeeting` today; `checkWrites` checks the callee's body); then `_Writes` names fields and globals | call effect | parson 2136: `array->items[ix]` is counted by `capacity` and the code compares `ix` with `count`. With `_Invariant(count <= capacity)` a reduced copy proves the access before the call `json_value_free(...)` and not after it (`drop call@` at the call): the call kills the path fact `ix < count`. Its callee would need a `_Writes` its body passes. The 5 port `call` lines are not evidence: 3 are lz4 lines in `__unsafe` code, and cJSON 260 and parson 1529 lose a terminator fact (`killNulsMeeting`), which `_Writes` already frames |
 | Global and module invariants | untracked memory | none counted |
 | Facts on array contents (every `a[k]` below n), as a domain or an annotation form, chosen in its design note | untracked memory | stb_image 2955, 2986 (`n = z->order[0]` or `z->order[k]`, and `ha`, read from array elements; the lines hold other unproven accesses too); `a[i].pos` gets an invariant only for the write checked (static-bounds.md, Invariants) |
-| Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, which holds only when `json_object_get_cell_ix` sets `*out_found` (Phase 1 result) |
+| Bit-field transfers (`x & m <= m` for unsigned x and m; `j & (c - 1) < c` needs `c != 0`) and congruences | transfer | stb_image 5215 and 5301 need `img_n <= 3` from `img_n & 1` and `img_n <= 4` (Phase 2 step 1); parson 742, `cells[j]` after `j = (j + 1) & (cell_capacity - 1)`; the same line's `cells[i]` needs `i = cell` bounded, which holds only when `json_object_get_cell_ix` sets `*out_found` (Phase 1 result) |
 | Products of two variables and by a constant | domain | 37 sites (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
 | An annotation that a result points into an argument's bounds, as a new form chosen in its design note | modeling | inih 11 (Phase 1 result); added after the design review of Phase 1, not yet reviewed |
 | Wrapped intervals | transfer | none counted |
 | Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |
 | Widening: thresholds exist; delayed widening, narrowing after the widened fixpoint, and lookahead widening are new | widening | none counted. The widened heads stb_image 2109 and 4269 have no test on the index in the loop, so they are sites with no check in the source |
 | Path splitting at a chosen branch until a later merge | join | none counted |
+| A flag's states kept apart at a loop head (today a block that a back edge reaches holds one state), or a flag's written values as widening thresholds | join, widening | stb_image 5234, 5292, 5301, the writes that block the `img_n` invariant, and 5209 (`pal_len`) (Phase 2 step 1); not yet reviewed |
+| Shifts: `1 << x` and `2 << (x & 7)` with x bounded, and `_Post` bounds that name a shift | transfer | 8 loop-row lines (Phase 2 step 1); not yet reviewed |
 | SSA form for locals | bookkeeping | none counted |
 | An SMT query where the domain gives up | bookkeeping | none counted |
 
@@ -276,6 +278,51 @@ other pointer writes the path (the ownership checker does not give one);
 the ownership facts in the bounds pass, which runs in Sema before the
 ownership check on ClangIR; and port counts taken with ownership on
 (`ports/census.sh` runs with `-mllvm -safe-c-ownership=false`).
+
+### Phase 2 step 1: the loop rows (2026-12-14)
+
+The `carried`, `unbounded` and `merge` rows hold 169 lines at
+2f71e5e, from 31 points where a fact drops. Read by hand and by probe:
+
+| Cause | Lines | Drop points |
+|---|---|---|
+| No bound on `stbi__context`'s `img_n` | 100 | stb_image 3089, 3280, 3295, 3302, 3316, 3914, 3947 and others |
+| cJSON: the offset is a pointer difference | 16 | cJSON 1153 |
+| A sentinel in the array ends the loop (array contents) | 11 | stb_image 2008, 2020, 2109, 4269 |
+| Products or strides (`v += 8` with `i`; not isolated: `v = val + i*8` changes the text to "does not know the bounds of 'v'") | 8 | stb_image 2484 |
+| Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 and puff 696 also need a sum; not isolated) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |
+| cJSON: the count `n + 1` can wrap | 5 | cJSON 443 |
+| A strict bound from `!=` after a search loop | 4 | stb_image 3220 |
+| Sums of two variables | 3 | puff 284, 731 |
+| `scan_n` written before its check | 3 | stb_image 2976, 3046, 3217 |
+| No check in the source | 3 | stb_image 6536 |
+| A counter with no bound of its own, tied to another (`k++` while `num_bits -= 8`) | 2 | stb_image 4474 |
+| A fact from an earlier pass of the chunk loop (`pal_len <= 256`) | 1 | stb_image 5208 |
+| A field fact killed by a call (`i < img_n` and `img_n == 3` across `stbi__get8(s)`) | 1 | stb_image 3280 (`rgb[i]`) |
+| parson `count <= capacity` (call effect) | 1 | parson 819 |
+| Not read | 3 | stb_image 5147, 6488 |
+
+The `carried` label in the census does not say the loop's own write
+broke the fact here: the bound was never there. `_Invariant(0 <= img_n
+&& img_n <= 4)` on `stbi__context` takes stb_image from 551 to 455 (other
+0): it closes 100 census lines and opens 4 writes, so it is not made.
+5234 and 5292 write `pal_img_n`, which the chunk loop sets to 0, 3 or 4;
+the values are lost at the loop head (5147): the prover keeps one state
+there, and widening drops a bound that no threshold holds (thresholds
+come only from two-way branch conditions, so the chunk loop's `switch`
+gives none); a branch on `pal_img_n > 4` in the loop, as a stand-in for a
+threshold, closes both. 5215 needs `img_n <= 3` from `img_n & 1`; a test
+`img_n > 3` as a stand-in closes it. 5301 (`++img_n` under `has_trans`)
+stays open with both stand-ins: it needs `has_trans` to carry
+`img_n <= 3` across the loop head. Each stand-in is a test that never
+fails, so none is made (the decision of 2026-12-14).
+
+Two other contracts were probed and not made. `_Pre(num_entries <= 256)`
+on `stbi__gif_parse_colortable` closes 3 and opens its 2 callers, which
+pass `2 << (flags & 7)`: 551 to 550. `_Invariant(0 <= scan_n && scan_n
+<= 4)` on `stbi__jpeg` closes 3 and opens 3214, which writes
+`stbi__get8(s)` to `scan_n` before the check: 551 to 549, and closing
+3214 needs a rewrite.
 
 ## Every phase
 
