@@ -72,7 +72,7 @@ Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, al
 | all, against the original with its NEON kernels | 0.62x |
 | the port's sources built without Safe C (`CONFIG=system`) | 0.97x |
 
-The Static bounds edits (2026-12-14) change no speed: the same bench gives 0.85x for all images against the original without SIMD both at 7e72ccc, before them, and after them (0.80x and 0.79x against NEON). The table above is older than both.
+The Static bounds edits (2026-12-14) change no speed: the same bench gives 0.85x for all images against the original without SIMD both at 7e72ccc, before them, and after them (0.80x and 0.79x against NEON). After the fifth edit (551 to 452) it is 0.85x again (0.81x against NEON). The table above is older than both.
 
 Hot functions without run-time checks (`__unsafe _No_bounds_checks`, the escape Safe C has for an audited hot loop,
 like Rust's `get_unchecked`), same bench, output still identical on all 109 images. Not applied in the port; measured on
@@ -160,7 +160,7 @@ around it: `stbi__png.idata` carries a count instead of bounds. Not fixed here (
 
 ## Static bounds (2026-12-14)
 
-stb_image still builds with runtime bounds: 551 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
+stb_image still builds with runtime bounds: 452 sites are unproven (`../census.sh`), 582 before. The edits and the sites they
 leave follow port-specification.md; the contracts are in `stb_image.h`, since the types-file form fails for this port (port-specification.md, Prerequisites by port).
 
 | | |
@@ -205,3 +205,12 @@ Fourth edit, 553 to 551, and the other contracts the errors suggest (each tried 
 | Tried, not made | `_Invariant(0 <= tq && tq < 4)` on `struct stbi__jpeg_comp`, for `dequant[tq]` at 2955, 2986, 3098: closes nothing and opens the write at 3288, which stores `stbi__get8(s)` before testing it, 554 |
 | Not made | `_Invariant(0 <= depth && depth < 9)` on `stbi__png`, for 5221: false, since `depth` is 16 for a 16-bit PNG; 5221 is on the path where `depth` is not 16, a fact on a field tested at 5163 before calls |
 | Tried, not made | `__counted_by_or_null(img_n * x * y)` on `stbi__convert_format`'s `data`, for the `src` reads: 551 to 554. 26 `src` reads (1739-1750) no longer say the bounds of `src` are unknown and say instead the prover does not know where `src` points: its offset is `j * x * img_n`, a product; the four callers open |
+
+Fifth edit, 551 to 452: bounds the decoder's component counts. Without the `img_n` invariant the count is 548, without the `scan_n` invariant 454, without the `_Pre` 453.
+
+| | |
+|---|---|
+| Edit | `_Invariant(0 <= img_n && img_n <= 4)` on `stbi__context`; `_Invariant(0 <= scan_n && scan_n <= 4)` on `stbi__jpeg`; `_Pre(num_entries <= 256)` on `stbi__gif_parse_colortable` |
+| Cause | loops over the components (`k < decode_n`, `i < s->img_n`, `k < z->scan_n`) index 4-element arrays with no bound on the count; the census files most of them as `carried` (closing-fact-gaps.md, Phase 2 step 1) |
+| Closes | 106: 100 census lines from the drop points 3089, 3280, 3295, 3302, 3316, 3914, 3947 and 3220 (`img_n`); 2977, 3047, 3226 (`scan_n`); 6394, 6395, 6396 (`num_entries`) |
+| Opens | 7. 5234 and 5292 write `pal_img_n`, which the chunk loop sets to 0, 3 or 4, and the prover loses at the loop head; 5215 needs `img_n <= 3` from `img_n & 1`; 5301 needs `has_trans` to carry `img_n <= 3` across the loop head; 3214 writes `stbi__get8(s)` to `scan_n` before testing it (on failure the field keeps the bad value, and no reader runs after: the decoders run only after `stbi__process_scan_header` succeeds, 3424); 6428 and 6680 pass `2 << (flags & 7)`. Each holds in the source. Gap rows: widening at a loop head, bit-field transfers, shifts (closing-fact-gaps.md) |

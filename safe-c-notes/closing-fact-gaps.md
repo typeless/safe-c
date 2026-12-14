@@ -183,10 +183,10 @@ port-specification.md's.
 | puff | 25 | 21 | an `_Invariant`, an initializer, a test rewritten so it cannot wrap |
 | cJSON | 146 | 121 | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
 | inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
-| stb_image | 582 | 551 | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
+| stb_image | 582 | 551 (452 after Phase 2 step 1) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
 | lwrb | 17 | 17 | none (6 `other` errors, before and after) |
 | parson | 158 | 158 | none: the invariant tried raised the count |
-| total | 964 | 901 | |
+| total | 964 | 901 (802 after Phase 2 step 1) | |
 
 Sites left by a gap the existing annotations cannot state, read at the
 site or at the pointer's declaration:
@@ -267,7 +267,7 @@ corpus sign-off rule).
 | Sums of two variables, `x + y <= c` (octagons). The domain keeps differences of two values, which zones also give | domain | none counted; heatshrink's `sink` was rewritten for this before it reached 0 (static-bounds.md, Prover changes that came with contracts) |
 | Widening: thresholds exist; delayed widening, narrowing after the widened fixpoint, and lookahead widening are new | widening | none counted. The widened heads stb_image 2109 and 4269 have no test on the index in the loop, so they are sites with no check in the source |
 | Path splitting at a chosen branch until a later merge | join | none counted |
-| A flag's states kept apart at a loop head (today a block that a back edge reaches holds one state), or a flag's written values as widening thresholds | join, widening | stb_image 5234, 5292, 5301, the writes that block the `img_n` invariant, and 5209 (`pal_len`) (Phase 2 step 1); not yet reviewed |
+| Widening at a loop head that depends on the order states arrive in (a block that a back edge reaches holds one state); candidates: a flag's states kept apart there, or a flag's written values as thresholds, chosen in its design note | join, widening | stb_image 5234, 5292, 5301, the writes that block the `img_n` invariant, and 5209 (`pal_len`) (Phase 2 step 1); not yet reviewed |
 | Shifts: `1 << x` and `2 << (x & 7)` with x bounded, and `_Post` bounds that name a shift | transfer | 8 loop-row lines (Phase 2 step 1); not yet reviewed |
 | SSA form for locals | bookkeeping | none counted |
 | An SMT query where the domain gives up | bookkeeping | none counted |
@@ -305,24 +305,33 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 The `carried` label in the census does not say the loop's own write
 broke the fact here: the bound was never there. `_Invariant(0 <= img_n
 && img_n <= 4)` on `stbi__context` takes stb_image from 551 to 455 (other
-0): it closes 100 census lines and opens 4 writes, so it is not made.
+0): it closes 100 census lines and opens 4 writes. It is made, with the
+two contracts below, as stb_image's fifth edit (551 to 452), since
+`unproven` drops and `other` stays 0 (the Phase 1 rule); its 4 writes
+and the 3 the other two contracts open stay unproven (7, stb_image/PORT.md).
 5234 and 5292 write `pal_img_n`, which the chunk loop sets to 0, 3 or 4;
-the values are lost at the loop head (5147): the prover keeps one state
-there, and widening drops a bound that no threshold holds (thresholds
-come only from two-way branch conditions, so the chunk loop's `switch`
-gives none); a branch on `pal_img_n > 4` in the loop, as a stand-in for a
+the values are lost at the loop head (5147). A reduced copy
+(`for (;;)`, an `unsigned char` set to 0, 3 or 4, then written to an
+invariant field) proves with two branches writing 3 and 4, and fails with
+a `switch`, with one more branch (even an empty one), or with other
+values (3 and 2), so the result depends on the order states arrive at
+the loop head, where the prover keeps one state and widens; the cause is
+not yet located, and the copy cannot say the real loop fails the same way; a branch on `pal_img_n > 4` in the loop, as a stand-in for a
 threshold, closes both. 5215 needs `img_n <= 3` from `img_n & 1`; a test
 `img_n > 3` as a stand-in closes it. 5301 (`++img_n` under `has_trans`)
 stays open with both stand-ins: it needs `has_trans` to carry
 `img_n <= 3` across the loop head. Each stand-in is a test that never
 fails, so none is made (the decision of 2026-12-14).
 
-Two other contracts were probed and not made. `_Pre(num_entries <= 256)`
+Two other contracts were probed and made with it. `_Pre(num_entries <= 256)`
 on `stbi__gif_parse_colortable` closes 3 and opens its 2 callers, which
 pass `2 << (flags & 7)`: 551 to 550. `_Invariant(0 <= scan_n && scan_n
 <= 4)` on `stbi__jpeg` closes 3 and opens 3214, which writes
 `stbi__get8(s)` to `scan_n` before the check: 551 to 549, and closing
-3214 needs a rewrite.
+3214 needs a rewrite. With the three, the order of Phase 2 by sites
+left: products (37 counted), cJSON's offsets (16 loop lines), array
+contents and sentinels, shifts; widening at a loop head and parity
+close 4 writes. Rows of 4 lines or fewer are left out of the order.
 
 ## Every phase
 

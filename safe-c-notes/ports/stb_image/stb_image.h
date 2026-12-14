@@ -818,7 +818,7 @@ typedef struct _View
    const stbi_uc *__counted_by(buflen) buffer;
    int buflen;
    int pos;
-} stbi__context;
+} _Invariant(0 <= img_n && img_n <= 4) stbi__context;
 
 
 // initialize a memory-decode context
@@ -1983,7 +1983,7 @@ typedef struct
    stbi__idct_kernel *idct_block_kernel;
    stbi__ycbcr_kernel *YCbCr_to_RGB_kernel;
    resample_row_func resample_row_hv_2_kernel;
-} stbi__jpeg;
+} _Invariant(0 <= scan_n && scan_n <= 4) stbi__jpeg;
 
 static int stbi__build_huffman(stbi__huffman *h, const int *__counted_by(16) count)
 {
@@ -6387,7 +6387,7 @@ static int stbi__gif_test(stbi__context *s)
    return r;
 }
 
-static void stbi__gif_parse_colortable(stbi__context *s, stbi_uc pal[256][3], int num_entries)
+static void stbi__gif_parse_colortable(stbi__context *s, stbi_uc pal[256][3], int num_entries) _Pre(num_entries <= 256)
 {
    int i;
    for (i=0; i < num_entries; ++i) {
