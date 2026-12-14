@@ -1174,6 +1174,10 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
         }
     }
     output_length = (size_t)(input_pointer - input) + escape_characters;
+    if (output_length > INT_MAX)
+    {
+        return false;
+    }
 
     output = ensure(output_buffer, output_length + sizeof("\"\""));
     if (output == NULL)

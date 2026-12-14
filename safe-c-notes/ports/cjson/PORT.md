@@ -184,7 +184,7 @@ an item that is not a child; Duplicate copies a constant key.
 
 ## Static bounds (2026-12-14)
 
-cJSON still builds with runtime bounds: 121 sites are unproven (`../census.sh`), 146 before. The edits and the sites they
+cJSON still builds with runtime bounds: 114 sites are unproven (`../census.sh`), 146 before. The edits and the sites they
 leave follow port-specification.md.
 
 | | |
@@ -207,3 +207,13 @@ Second edit, 131 to 121.
 | Closes | 10: 2938, 2943, 2979, 2984, 3020, 3025, 3068, 3073, 3150, 3154 |
 | Opens | none |
 | Tried, not made | `__counted_by_or_null(1)` on the same locals: 136; it closes 5 of the 10 and opens 10 (`a->child`'s bounds unknown, and `n` and `newchild` not shown to point to a whole element) |
+
+Third edit, 121 to 114.
+
+| | |
+|---|---|
+| Edit | `print_string_ptr` returns false when `output_length` is above `INT_MAX`, before it calls `ensure` (a check the source lacks, port-specification.md class 3) |
+| Cause | `ensure` gets `output_length + 3`, and neither term of `output_length` is bounded: `escape_characters` is a counter with no bound of its own (up to 5 per character), and the distance to the NUL has no bound for an `__indexable` copy, unlike a `__counted_by` pointer. The sum can wrap, and `ensure`'s own test of `needed > INT_MAX` comes after it. A string with `output_length` above `INT_MAX` already made `ensure` return NULL and the function return false, so results change only where the sum wrapped. That wrap is reachable with a 32-bit `size_t` (a string of control characters above about 715 MB): `ensure` then returned a small buffer and the writes at `output_length + 1` and `+ 2` went past it, an upstream heap overflow. With a 64-bit `size_t` it needs a string above about 3e18 bytes |
+| Closes | 7: 1187, one of the two at 1188 (`memcpy`), 1189, 1190, 1195, 1242, 1243 (lines before the edit) |
+| Opens | none |
+| Left | the other `memcpy` error at 1188; the walks at 1153, 1155 and 1168, and 7 reads of `*input_pointer` in the copy loop (1198, 1200 three times, 1203, 1209, 1236), which read to the string's NUL through an `__indexable` copy (a sentinel); the copy loop's 10 writes through `output_pointer` (and the `snprintf` at 1236), whose bound needs the escapes the loop meets to be those the first loop counted, a relation between two loops (not reproduced in a reduced copy; user loop invariants are out of scope) |
