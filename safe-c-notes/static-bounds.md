@@ -542,8 +542,9 @@ when nothing the call or store writes can overlap it:
   counts as such an element too: the CFG holds only the sizes of VLA
   types written directly (deref_after_store_in_vla_operand,
   deref_after_store_in_vla_typeof). A size with no side effects keeps
-  the facts (field_after_vla_declaration). A write of a local there is still
-  unseen (cir-prover.md, Decision and build).
+  the facts (field_after_vla_declaration). A write of a local, an escape
+  or a jump there is rejected by a rule instead (cir-prover.md, Decision
+  and build).
 
 The value domain gained, for the same programs:
 

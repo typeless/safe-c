@@ -140,7 +140,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (160; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (161; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -299,6 +299,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `vla-pointer` | the length in this pointer's type (%0) is not checked against what it points to; use a pointer to the element with '__counted_by(n)' |
 | `vla-pointers` | a variable-length array is not zeroed, and %0 holds pointers, which would be garbage; use a fixed size, or 'calloc' |
 | `vla-type-name` | a run-time array length in a cast or compound literal's type is not checked; give the length to a local variable-length array, or use a pointer to the element |
+| `vla-type-write` | a write or a jump in an expression that a run-time array length's type evaluates is not checked; do it in a statement before it |
 | `void-over-pointers` | %0 holds pointers, and as a 'void *' kept here its bytes could be overwritten (memcpy, memset, read), forging them; keep the pointer's own type, use 'const void *' if it is only read, or pass it directly in the call that needs 'void *' |
 | `when-duplicate` | tag value %0 is claimed by both %1 and %2; each value must name one live member |
 | `when-missing` | member %0 of a tagged union does not say when it is live; add '_When(VALUE)' with the tag values for which it holds data |

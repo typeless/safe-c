@@ -316,6 +316,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "a run-time array length in a cast or compound literal's type is not "
      "checked; give the length to a local variable-length array, or use a "
      "pointer to the element"},
+    {"vla-type-write", SafeCErrorInUnsafeToo,
+     "a write or a jump in an expression that a run-time array length's type "
+     "evaluates is not checked; do it in a statement before it"},
     {"offsetof-index", SafeCError,
      "'offsetof' with an index known only at run time is not supported; use "
      "a constant index, or add the element's offset times its size"},
@@ -2007,6 +2010,103 @@ public:
   bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
     if (E->getTypeSourceInfo()->getType()->isVariablyModifiedType())
       S.SafeCDiag(E->getBeginLoc(), "vla-type-name");
+    if (typeWrites(E->getTypeSourceInfo()->getType(), false))
+      diagStaticOnlyWrite(E->getBeginLoc());
+    return true;
+  }
+  /// A write or a jump the static bounds prover would not see. Run-time
+  /// bounds keep every check, so there it is harmless.
+  void diagStaticOnlyWrite(SourceLocation Loc) {
+    if (!S.getLangOpts().SafeCRuntimeBounds)
+      S.SafeCDiag(Loc, "vla-type-write");
+  }
+  /// An expression CodeGen evaluates for T writes. With HeldChain, the sizes
+  /// of the arrays T is directly made of are left out: the CFG holds them.
+  bool typeWrites(QualType T, bool HeldChain) {
+    while (T->isVariablyModifiedType()) {
+      const Type *Ty = T.getTypePtr();
+      if (isa<TypedefType, AutoType, DecltypeType>(Ty))
+        return false;
+      if (const auto *TE = dyn_cast<TypeOfExprType>(Ty))
+        return writesIn(TE->getUnderlyingExpr());
+      if (const auto *VAT = dyn_cast<VariableArrayType>(Ty);
+          VAT && !HeldChain && writesIn(VAT->getSizeExpr()))
+        return true;
+      if (const auto *AT = dyn_cast<ArrayType>(Ty)) {
+        T = AT->getElementType();
+        continue;
+      }
+      HeldChain = false;
+      if (const auto *PT = dyn_cast<PointerType>(Ty))
+        T = PT->getPointeeType();
+      else if (const auto *BT = dyn_cast<BlockPointerType>(Ty))
+        T = BT->getPointeeType();
+      else if (const auto *AdT = dyn_cast<AdjustedType>(Ty))
+        T = AdT->getAdjustedType();
+      else if (const auto *FT = dyn_cast<FunctionType>(Ty))
+        T = FT->getReturnType();
+      else if (const auto *AtT = dyn_cast<AtomicType>(Ty))
+        T = AtT->getValueType();
+      else
+        T = T.getSingleStepDesugaredType(S.Context);
+    }
+    return false;
+  }
+  bool declTypeWrites(const Decl *D, bool HeldChain) {
+    if (const auto *PVD = dyn_cast<ParmVarDecl>(D))
+      return typeWrites(PVD->getOriginalType(), false);
+    if (const auto *VD = dyn_cast<VarDecl>(D))
+      return typeWrites(VD->getType(), HeldChain);
+    const auto *TD = dyn_cast<TypedefNameDecl>(D);
+    return TD && typeWrites(TD->getUnderlyingType(), HeldChain);
+  }
+  /// St, run where no checker looks, assigns, steps, calls, runs assembly
+  /// or jumps, itself or in a type it evaluates.
+  bool writesIn(const Stmt *St) {
+    if (!St)
+      return false;
+    if (isa<CallExpr, GCCAsmStmt, MSAsmStmt, AtomicExpr, VAArgExpr, GotoStmt,
+            IndirectGotoStmt, ReturnStmt, BreakStmt, ContinueStmt>(St))
+      return true;
+    if (const auto *BO = dyn_cast<BinaryOperator>(St);
+        BO && BO->isAssignmentOp())
+      return true;
+    if (const auto *UO = dyn_cast<UnaryOperator>(St);
+        UO && UO->isIncrementDecrementOp())
+      return true;
+    if (const auto *DS = dyn_cast<DeclStmt>(St);
+        DS && llvm::any_of(DS->decls(), [this](const Decl *D) {
+          return declTypeWrites(D, false);
+        }))
+      return true;
+    QualType T;
+    if (const auto *EC = dyn_cast<ExplicitCastExpr>(St))
+      T = EC->getTypeAsWritten();
+    else if (const auto *CL = dyn_cast<CompoundLiteralExpr>(St))
+      T = CL->getTypeSourceInfo()->getType();
+    else if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(St);
+             UE && UE->isArgumentType())
+      T = UE->getArgumentType();
+    if (!T.isNull() && typeWrites(T, false))
+      return true;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(St);
+        OVE && writesIn(OVE->getSourceExpr()))
+      return true;
+    return llvm::any_of(St->children(),
+                        [this](const Stmt *C) { return writesIn(C); });
+  }
+  bool VisitUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *E) {
+    if ((E->getKind() == UETT_SizeOf || E->getKind() == UETT_CountOf) &&
+        S.Context.getAsVariableArrayType(E->getTypeOfArgument()) &&
+        (E->isArgumentType()
+             ? typeWrites(E->getArgumentType(), E->getKind() == UETT_SizeOf)
+             : writesIn(E->getArgumentExpr())))
+      diagStaticOnlyWrite(E->getBeginLoc());
+    return true;
+  }
+  bool VisitTypedefNameDecl(TypedefNameDecl *TD) {
+    if (declTypeWrites(TD, true))
+      diagStaticOnlyWrite(TD->getLocation());
     return true;
   }
   void checkContractConversion(const CastExpr *C) {
@@ -2041,6 +2141,9 @@ public:
     if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
         EC && EC->getTypeAsWritten()->isVariablyModifiedType())
       S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
+    if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
+        EC && typeWrites(EC->getTypeAsWritten(), false))
+      diagStaticOnlyWrite(C->getBeginLoc());
     // An array field of a packed struct decays to a pointer that may not be
     // aligned for its element (memory round 10; '&s.x' is caught where clang
     // warns). Any packed struct or field on the way counts.
@@ -2158,6 +2261,8 @@ public:
   bool VisitVarDecl(VarDecl *VD) {
     if (VD->hasAttr<FormatAttr>())
       S.SafeCDiag(VD->getLocation(), "format-pointer");
+    if (declTypeWrites(VD, true))
+      diagStaticOnlyWrite(VD->getLocation());
     if (VD->isLocalVarDecl() && S.Context.getAsVariableArrayType(VD->getType())) {
       // Leaving its block also gives back what 'alloca' took in it.
       SawVLA = VD->getLocation();

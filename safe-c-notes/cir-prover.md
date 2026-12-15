@@ -249,21 +249,14 @@ that writes memory, and an external one is trusted. A decay or an address
 taken in a `sizeof` operand of such a type is an escape: the walk
 records both there and classifies no obligation.
 
-Open, not fixed: a write of a local or a parameter there, which no
-memory kill reaches; and an address taken or an array decayed there
-outside a `sizeof` operand, in any `typeof`, typedef or declaration form,
-such as `typeof(vl[(r = &t[0], 0)]) row;`, `typeof(vl[(r = t, 0)]) row;`,
-`typedef int (*PT)[(r = &t[0], n)];`, in `_Countof(int[(r = &t[0], n)])`
-or in `sizeof(__typeof__(int[(r = &t[0], n)]))`, which no escape walk
-reaches, so a redeclared `t` keeps `*r`'s fact (plain clang reads
-`*r = 9`). Clearing every fact at such an element, as a throwaway
-build did, rejects the local writes but not the escapes: with
-`int *__single r` the loop form stays accepted. Measured on the same
-throwaway build, a rule that rejects a
-write in an expression evaluated for a variably modified type would
-fire on no port, on 19 corpus programs that are rejected already, and
-on the lit cases of this section; a volatile read in a size must not
-count as a write there. Accepted, and plain clang prints `i=9`:
+Closed by a rule (2026-12-15, user decision): with static bounds, Safe C
+rejects a write (assignment, increment, a call, `pure` or not, an
+atomic operation, `va_arg`, inline assembly) or a jump (`goto`,
+`return`, `break`, `continue`) in an expression that a variably
+modified type makes CodeGen evaluate, outside the sizes of the arrays a
+declaration's or a `sizeof`'s type is directly made of, which the CFG
+holds; in `__unsafe` code too (safe-c-vla-type-write.c). Before it,
+these were accepted and went out of bounds at run time:
 
 ```c
 int f(int n) {
@@ -277,14 +270,25 @@ int f(int n) {
 }
 ```
 
-The same holds for `typeof(*(i = 9, vl)) row;`, for
-`sizeof(__typeof__(int[(i = 9, n)]))`, for inline assembly in a
-statement expression there, and for `n = -5` there breaking a
-`_Post(n > 0)`. An access there is accepted by `-fsyntax-only` and fails
-at code generation ("unproven bounds check reached code generation").
-The offsetof index and
-block bodies, which the walk also skips, are refused by Safe C
-elsewhere.
+- a write of a local or a parameter there (`i = 9`; `n = -5` breaking a
+  `_Post(n > 0)`), which no memory kill reaches;
+- an address taken or an array decayed there outside a `sizeof` operand,
+  in any `typeof`, typedef, `_Countof` or `sizeof` of a type
+  (`typeof(vl[(r = &t[0], 0)]) row;`), which no escape walk reaches, so a
+  redeclared `t` kept `*r`'s fact;
+- a `goto` out of a statement expression there, which the CFG does not
+  hold, so a fact from the skipped path held after the label.
+
+Measured on a throwaway build before the rule: clearing every fact at
+such an element rejects the local writes but not the escapes (with
+`int *__single r` the loop form stays accepted); the rule fires on no
+port and on 19 corpus programs that were rejected already. A volatile
+read is not a write there. With run-time bounds every access keeps its
+check, so the rule does not apply. The memory kill and the escape walk
+above stay as a second line behind the rule. An access there is
+accepted by `-fsyntax-only` and fails at code generation ("unproven
+bounds check reached code generation"). The offsetof index and block
+bodies, which the walk also skips, are refused by Safe C elsewhere.
 
 ## Not taken
 
