@@ -296,6 +296,27 @@ the ownership facts in the bounds pass, which runs in Sema before the
 ownership check on ClangIR; and port counts taken with ownership on
 (`ports/census.sh` runs with `-mllvm -safe-c-ownership=false`).
 
+### R7 count: sites a body loop invariant closes (2026-12-15, at d4cb096)
+
+The census's loop rows (`carried`, `unbounded`, `merge`) hold 57 lines.
+Each candidate was probed in a scratch copy by writing the invariant's
+assumption as a check that returns at the top of the loop body (what
+the prover would know after the cut), then the census of that file:
+
+| Site | Invariant | Result |
+|---|---|---|
+| stb_image 5209 `palette[i*4+3]` | `pal_len <= 256` on the PNG chunk loop | closes 1 (418 to 417); inductive: the only write is `c.length / 3` after `c.length > 768` returns, which the prover bounds |
+| stb_image 4475, 4482 `header[k++]` | `0 <= k && k <= 3` | closes 2, but not inductive alone; the inductive form `a->num_bits + 8*k <= 32` closes nothing (a sum of a path and a scaled local) |
+| puff 287 `*next++` | `next == h->count + len && len + left <= 14` | closes nothing (a pointer relation and a sum) |
+| puff 716, 732 `lengths[index++]` | `index + symbol + 1 <= nlen + ndist` | closes nothing (a sum of three variables) |
+| stb_image 3224 `img_comp[which]` | `which <= s->img_n` | not a loop invariant: the head joins the entry state, which has no fact on the path |
+| cJSON 1192-1234 | the escapes of a prefix | facts on array contents |
+| the rest | | shifts, products, sentinels, call kills inside the body, no check in the source |
+
+In the present domain R7 closes 1 port site. The others need a sum of
+two or three variables or a scaled sum (the octagon or zone row), and
+an invariant would then state the fact those elements cannot infer.
+
 ### Phase 2 step 1: the loop rows (2026-12-14)
 
 The `carried`, `unbounded` and `merge` rows hold 169 lines at
