@@ -234,8 +234,17 @@ prover sees no other side effect there. `unknownWrite` named
 `UnaryExprOrTypeTraitExpr` and casts as writing nothing, which was A's
 error: a store `*p = 9` in `sizeof(vl[(*p = 9, 0)])` (with
 `int vl[n][n]`) kept `*p`'s fact. Such an element now kills every
-memory fact (deref_after_store_in_vla_operand,
-deref_after_store_in_vla_typeof); census 739. A decay or an address
+memory fact when an expression CodeGen evaluates there has side effects,
+counting the variably modified types nested in it, which
+`HasSideEffects` skips (deref_after_store_in_vla_operand,
+deref_after_store_in_vla_typeof, deref_after_store_in_nested_vla_sizeof,
+deref_after_store_in_nested_vla_operand);
+`int vl[m]` keeps them (field_after_vla_declaration); census 739. Safe C
+refuses the cast, `va_arg` and parameter forms that carry an
+expression with side effects, before the prover. `HasSideEffects` counts a
+call to a `pure` or `const` function as free of effects, so such a call
+there keeps the facts; Safe C refuses a definition of such a function
+that writes memory, and an external one is trusted. A decay or an address
 taken in a `sizeof` operand of such a type is an escape: the walk
 records both there and classifies no obligation.
 
@@ -259,7 +268,7 @@ The same holds for `typeof(*(i = 9, vl)) row;`, for
 statement expression there, and for `n = -5` there breaking a
 `_Post(n > 0)`. An access there is accepted by `-fsyntax-only` and fails
 at code generation ("unproven bounds check reached code generation").
-Parameters with such types were not probed. The offsetof index and
+The offsetof index and
 block bodies, which the walk also skips, are refused by Safe C
 elsewhere.
 

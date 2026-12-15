@@ -1232,3 +1232,16 @@ unsigned long size_of_vla_type(void) {
   int m[4] = {1, 2, 3, 4};
   return sizeof(int[m[0]]) + sizeof(int(*)[m[0]]) + _Alignof(int[m[0]]);
 }
+
+// A variable-length array whose size writes nothing keeps the facts on
+// memory.
+struct vla_box { int n; int k; };
+int vla_box_a[4];
+int field_after_vla_declaration(struct vla_box *r, int m) {
+  if (m < 1 || m > 4)
+    return 0;
+  if (r->k < 0 || r->k >= 4)
+    return 0;
+  int vl[m];
+  return vla_box_a[r->k] + (int)sizeof vl;
+}

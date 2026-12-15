@@ -5905,24 +5905,82 @@ private:
     dropSnapshots();
   }
 
-  /// S, a CFG element, is of a class no sorter names and not reviewed as
-  /// writing nothing, or carries a variably modified type, whose
-  /// expressions CodeGen evaluates and the CFG holds only in part: it may
-  /// write any memory.
-  static bool unknownWrite(const Stmt *S) {
+  /// An expression CodeGen evaluates for T, the sizes of its variable-length
+  /// arrays and the operands of its typeof, has side effects. A typedef's
+  /// were evaluated at the typedef.
+  bool evaluatedTypeWrites(QualType T) const {
+    while (T->isVariablyModifiedType()) {
+      const Type *Ty = T.getTypePtr();
+      if (isa<TypedefType, AutoType, DecltypeType>(Ty))
+        return false;
+      if (const auto *TE = dyn_cast<TypeOfExprType>(Ty))
+        return evaluatesWrite(TE->getUnderlyingExpr());
+      if (const auto *VAT = dyn_cast<VariableArrayType>(Ty);
+          VAT && VAT->getSizeExpr() && evaluatesWrite(VAT->getSizeExpr()))
+        return true;
+      if (const auto *AT = dyn_cast<ArrayType>(Ty))
+        T = AT->getElementType();
+      else if (const auto *PT = dyn_cast<PointerType>(Ty))
+        T = PT->getPointeeType();
+      else if (const auto *BT = dyn_cast<BlockPointerType>(Ty))
+        T = BT->getPointeeType();
+      else if (const auto *AdT = dyn_cast<AdjustedType>(Ty))
+        T = AdT->getAdjustedType();
+      else if (const auto *FT = dyn_cast<FunctionType>(Ty))
+        T = FT->getReturnType();
+      else if (const auto *AtT = dyn_cast<AtomicType>(Ty))
+        T = AtT->getValueType();
+      else
+        T = T.getSingleStepDesugaredType(Ctx);
+    }
+    return false;
+  }
+
+  /// E has side effects, counting those of the variably modified types in
+  /// it, which HasSideEffects skips.
+  bool evaluatesWrite(const Expr *E) const {
+    return E->HasSideEffects(Ctx) || nestedTypeWrites(E);
+  }
+
+  bool nestedTypeWrites(const Stmt *S) const {
+    if (!S)
+      return false;
     if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
       return (UE->getKind() == UETT_SizeOf ||
               UE->getKind() == UETT_CountOf) &&
-             UE->getTypeOfArgument()->isVariablyModifiedType();
+             Ctx.getAsVariableArrayType(UE->getTypeOfArgument()) &&
+             (UE->isArgumentType()
+                  ? evaluatedTypeWrites(UE->getArgumentType())
+                  : evaluatesWrite(UE->getArgumentExpr()));
+    QualType T;
     if (const auto *CE = dyn_cast<ExplicitCastExpr>(S))
-      return CE->getType()->isVariablyModifiedType();
-    if (const auto *DS = dyn_cast<DeclStmt>(S))
-      return llvm::any_of(DS->decls(), [](const Decl *Dc) {
-        if (const auto *VD = dyn_cast<VarDecl>(Dc))
-          return VD->getType()->isVariablyModifiedType();
-        const auto *TD = dyn_cast<TypedefNameDecl>(Dc);
-        return TD && TD->getUnderlyingType()->isVariablyModifiedType();
-      });
+      T = CE->getType();
+    else if (const auto *CL = dyn_cast<CompoundLiteralExpr>(S))
+      T = CL->getType();
+    if (!T.isNull() && evaluatedTypeWrites(T))
+      return true;
+    if (const auto *DS = dyn_cast<DeclStmt>(S);
+        DS && llvm::any_of(DS->decls(), [this](const Decl *Dc) {
+          if (const auto *VD = dyn_cast<VarDecl>(Dc))
+            return evaluatedTypeWrites(VD->getType());
+          const auto *TD = dyn_cast<TypedefNameDecl>(Dc);
+          return TD && evaluatedTypeWrites(TD->getUnderlyingType());
+        }))
+      return true;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S);
+        OVE && nestedTypeWrites(OVE->getSourceExpr()))
+      return true;
+    return llvm::any_of(S->children(),
+                        [this](const Stmt *C) { return nestedTypeWrites(C); });
+  }
+
+  /// S, a CFG element, is of a class no sorter names and not reviewed as
+  /// writing nothing, or evaluates an expression with side effects for a
+  /// variably modified type, which the CFG holds only in part: it may
+  /// write any memory.
+  bool unknownWrite(const Stmt *S) const {
+    if (isa<UnaryExprOrTypeTraitExpr, ExplicitCastExpr, DeclStmt>(S))
+      return nestedTypeWrites(S);
     return !isa<DeclStmt, CompoundLiteralExpr, CallExpr, GCCAsmStmt,
                 MSAsmStmt, BinaryOperator, UnaryOperator, InitListExpr,
                 ImplicitValueInitExpr, NoInitExpr, DesignatedInitUpdateExpr,

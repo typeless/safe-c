@@ -537,11 +537,12 @@ when nothing the call or store writes can overlap it:
   not the terminator (step_after_atomic_store). Over the lit suite, the
   ports and the corpus, the classes that write and reached no arm were
   atomic operations and `va_arg`; the ports' count did not change. A
-  `sizeof`, `_Countof`, explicit cast or declaration whose type is
-  variably modified counts as such an element too: CodeGen evaluates the
-  expressions in the type, and the CFG holds only the sizes of VLA types
-  written directly (deref_after_store_in_vla_operand,
-  deref_after_store_in_vla_typeof). A write of a local there is still
+  `sizeof`, `_Countof`, explicit cast or declaration whose variably
+  modified type makes CodeGen evaluate an expression with side effects
+  counts as such an element too: the CFG holds only the sizes of VLA
+  types written directly (deref_after_store_in_vla_operand,
+  deref_after_store_in_vla_typeof). A size with no side effects keeps
+  the facts (field_after_vla_declaration). A write of a local there is still
   unseen (cir-prover.md, Decision and build).
 
 The value domain gained, for the same programs:
