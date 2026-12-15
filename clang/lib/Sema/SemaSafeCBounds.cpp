@@ -504,12 +504,30 @@ static void widen(State &New, const State &Old, const Thresholds &Cands) {
 // and Y a parameter, 'return', a field or nothing (0). A caller proves exactly
 // these atoms and the callee assumes exactly them.
 
+/// The same local, or the same path of fields from one.
+static bool sameLValue(const Expr *A, const Expr *B) {
+  if (!A || !B)
+    return A == B;
+  A = A->IgnoreParenImpCasts();
+  B = B->IgnoreParenImpCasts();
+  if (const auto *DA = dyn_cast<DeclRefExpr>(A)) {
+    const auto *DB = dyn_cast<DeclRefExpr>(B);
+    return DB && DA->getDecl() == DB->getDecl();
+  }
+  const auto *MA = dyn_cast<MemberExpr>(A), *MB = dyn_cast<MemberExpr>(B);
+  return MA && MB && MA->getMemberDecl() == MB->getMemberDecl() &&
+         MA->isArrow() == MB->isArrow() &&
+         sameLValue(MA->getBase(), MB->getBase());
+}
+
 struct CLeaf {
-  enum Kind : uint8_t { None, Param, Field, Result, Each } K = None;
+  enum Kind : uint8_t { None, Param, Field, Result, Each, Local } K = None;
   unsigned Idx = 0;
   const FieldDecl *FD = nullptr;
+  /// A loop _Invariant's operand: a local, a parameter, or a field of one.
+  const Expr *LV = nullptr;
   bool operator==(const CLeaf &O) const {
-    return K == O.K && Idx == O.Idx && FD == O.FD;
+    return K == O.K && Idx == O.Idx && FD == O.FD && sameLValue(LV, O.LV);
   }
 };
 
@@ -754,7 +772,8 @@ public:
 
   std::optional<CLeaf> leaf(const Expr *E) {
     auto L = name(E);
-    if (!L || L->K == CLeaf::Result || L->K == CLeaf::Each)
+    if (!L || L->K == CLeaf::Result || L->K == CLeaf::Each ||
+        L->K == CLeaf::Local)
       return L;
     const auto *DRE = cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     if (!DRE->getDecl()->getType()->isIntegralOrEnumerationType())
@@ -764,6 +783,8 @@ public:
 
   /// What E names, if it is a leaf.
   std::optional<CLeaf> name(const Expr *E) {
+    if (K == SafeCContractKind::Loop)
+      return local(E);
     if (const auto *ASE =
             dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts()))
       return element(ASE);
@@ -816,6 +837,35 @@ public:
 private:
   using Lin = llvm::SmallVector<std::pair<CLeaf, int64_t>, 4>;
   llvm::SmallVector<std::pair<CLeaf, const Expr *>, 2> EachUses;
+
+  /// A loop _Invariant's operand: an integer local or parameter, or a field
+  /// reached from one through '.' and '->'.
+  std::optional<CLeaf> local(const Expr *E) {
+    const Expr *L = E->IgnoreParenImpCasts();
+    const Expr *B = L;
+    while (const auto *ME = dyn_cast<MemberExpr>(B)) {
+      const auto *F = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      if (!F || F->getParent()->isUnion())
+        return failLeaf(E, CErr::Form);
+      if (F->isBitField())
+        return failLeaf(E, CErr::BitField);
+      if (F->getType().isVolatileQualified() || F->getType()->isAtomicType())
+        return failLeaf(E, CErr::Volatile);
+      B = ME->getBase()->IgnoreParenImpCasts();
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(B);
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    if (!VD || !VD->hasLocalStorage() || isResultDecl(VD) || isEachDecl(VD))
+      return failLeaf(E, CErr::Form);
+    if (VD->getType().isVolatileQualified() || VD->getType()->isAtomicType())
+      return failLeaf(E, CErr::Volatile);
+    if (!L->getType()->isIntegralOrEnumerationType())
+      return failLeaf(E, CErr::Type);
+    CLeaf Lf;
+    Lf.K = CLeaf::Local;
+    Lf.LV = L;
+    return Lf;
+  }
 
   std::optional<CLeaf> element(const ArraySubscriptExpr *ASE) {
     const auto *Idx =
@@ -1139,16 +1189,18 @@ enum class OblKind {
   TermAssign,
   TermFromIndexable,
   // Contracts: a call to a function with _Pre, a return from one with _Post,
-  // a write to a field an _Invariant names, an initializer of such a struct.
+  // a write to a field an _Invariant names, an initializer of such a struct,
+  // a loop's _Invariant.
   Pre,
   Post,
   InvWrite,
   InvInit,
+  LoopInv,
 };
 
 static bool isContract(OblKind K) {
   return K == OblKind::Pre || K == OblKind::Post || K == OblKind::InvWrite ||
-         K == OblKind::InvInit;
+         K == OblKind::InvInit || K == OblKind::LoopInv;
 }
 
 struct Obligation {
@@ -1278,6 +1330,10 @@ public:
       return;
     if (const auto *RS = dyn_cast<ReturnStmt>(S))
       Returns.push_back(RS);
+    if (const auto *AS = dyn_cast<AttributedStmt>(S))
+      for (const Attr *A : AS->getAttrs())
+        if (const auto *IA = dyn_cast<SafeCInvariantAttr>(A))
+          Obls.push_back({IA->getCond(), OblKind::LoopInv, AS});
     if (const auto *DS = dyn_cast<DeclStmt>(S))
       for (const Decl *Dc : DS->decls())
         if (const auto *VD = dyn_cast<VarDecl>(Dc);
@@ -1515,6 +1571,8 @@ struct Failure {
   int Terminated = -1;
   const RecordDecl *ZeroRecord = nullptr;
   const Expr *Element = nullptr;
+  /// A loop _Invariant's operand the state keeps no facts on.
+  const Expr *Operand = nullptr;
 };
 
 class Analyzer {
@@ -3604,6 +3662,28 @@ private:
               Unsequenced.insert(R);
   }
 
+  /// The variable that holds an integer local, or a path of fields from one,
+  /// when the state keeps facts on it.
+  std::optional<VarId> keptVar(const Expr *L) {
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
+      const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+      std::optional<VarId> V = VD ? intVar(VD) : std::nullopt;
+      if (V)
+        addRange(*V, VD->getType());
+      return V;
+    }
+    if (!isa<MemberExpr>(L) || !L->getType()->isIntegralOrEnumerationType())
+      return std::nullopt;
+    const VarDecl *Root = nullptr;
+    auto K = pathKey(L, Root);
+    if (!K)
+      return std::nullopt;
+    const auto *FD = dyn_cast<FieldDecl>(cast<MemberExpr>(L)->getMemberDecl());
+    VarId V = pathVar(*K, L->getType(), Root, FD);
+    if (FD)
+      assumeInvariantAt(*K, FD, Root);
+    return V;
+  }
   /// The current value of an integer lvalue.
   Term evalLValue(const Expr *L) {
     L = L->IgnoreParens();
@@ -3618,23 +3698,10 @@ private:
           if (pathKey(ME, Root))
             return elementRead(ASE, FD);
         }
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
-      if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl()))
-        if (auto V = intVar(VD)) {
-          addRange(*V, VD->getType());
-          return Term::var(*V);
-        }
-    } else if (isa<MemberExpr>(L) &&
-               L->getType()->isIntegralOrEnumerationType()) {
-      const VarDecl *Root = nullptr;
-      if (auto K = pathKey(L, Root)) {
-        const auto *FD =
-            dyn_cast<FieldDecl>(cast<MemberExpr>(L)->getMemberDecl());
-        VarId V = pathVar(*K, L->getType(), Root, FD);
-        if (FD)
-          assumeInvariantAt(*K, FD, Root);
-        return Term::var(V);
-      }
+    if (isa<DeclRefExpr>(L) || (isa<MemberExpr>(L) &&
+                                 L->getType()->isIntegralOrEnumerationType())) {
+      if (auto V = keptVar(L))
+        return Term::var(*V);
     } else if (const auto *UO = dyn_cast<UnaryOperator>(L);
                UO && UO->getOpcode() == UO_Deref &&
                L->getType()->isIntegralOrEnumerationType() &&
@@ -6023,6 +6090,13 @@ private:
   }
 
   void transfer(const Stmt *St0) {
+    if (const auto *AS = dyn_cast<AttributedStmt>(St0)) {
+      for (const Attr *A : AS->getAttrs())
+        if (const auto *IA = dyn_cast<SafeCInvariantAttr>(A))
+          assumeCond(loopCond(IA->getCond()),
+                     [&](const CLeaf &L) { return loopLeaf(L); });
+      return;
+    }
     const auto *E = dyn_cast<Expr>(St0);
     if (isa<DeclStmt>(St0) && unknownWrite(St0)) {
       killNuls();
@@ -6406,8 +6480,31 @@ private:
       return proveInvWrite(E, F);
     case OblKind::InvInit:
       return proveInvInit(cast<InitListExpr>(E), F);
+    case OblKind::LoopInv: {
+      CCond C = loopCond(E);
+      for (const CCmp &Cmp : C)
+        for (const CAtom &A : Cmp.Atoms)
+          for (const CLeaf *L : {&A.X, &A.Y})
+            if (L->K == CLeaf::Local && !keptVar(L->LV)) {
+              F.Operand = L->LV;
+              return false;
+            }
+      return proveCond(C, [&](const CLeaf &L) { return loopLeaf(L); }, F);
+    }
     }
     return false;
+  }
+  /// A loop _Invariant's condition, as Sema read it.
+  CCond loopCond(const Expr *Cond) {
+    CondReader R(Ctx, SafeCContractKind::Loop, ContractOwner());
+    CCond C;
+    R.read(Cond, C);
+    return C;
+  }
+  Term loopLeaf(const CLeaf &L) {
+    std::optional<VarId> V =
+        L.K == CLeaf::Local ? keptVar(L.LV) : std::nullopt;
+    return V ? Term::var(*V) : Term();
   }
 
   /// A string literal, from its start, holds its terminator: its last element
@@ -7014,6 +7111,13 @@ void Analyzer::run() {
         if (const auto *Cond = dyn_cast_or_null<Expr>(
                 B->getTerminatorCondition(/*StripParens=*/false)))
           Collect(Cond);
+    for (const Obligation &O : Col.Obls)
+      if (O.Kind == OblKind::LoopInv)
+        for (const CCmp &Cmp : loopCond(O.E))
+          for (const CAtom &A : Cmp.Atoms)
+            if (!A.NE)
+              Record(A.X.K == CLeaf::None ? Term::cst(0) : loopLeaf(A.X),
+                     A.Y.K == CLeaf::None ? Term::cst(0) : loopLeaf(A.Y), A.C);
     dropTemps();
   }
 
@@ -7502,6 +7606,7 @@ std::optional<SourceLocation> Analyzer::report(const Obligation &O,
   case OblKind::Post:
   case OblKind::InvWrite:
   case OblKind::InvInit:
+  case OblKind::LoopInv:
     return reportContract(O, F);
   }
 }
@@ -7636,6 +7741,18 @@ std::optional<SourceLocation> Analyzer::reportContract(const Obligation &O,
     return cast<ReturnStmt>(O.At)->getReturnLoc();
   }
   switch (O.Kind) {
+  case OblKind::LoopInv: {
+    if (F.Operand) {
+      S.SafeCDiag(F.Operand->getExprLoc(), "contract-loop-operand")
+          << text(F.Operand);
+      return F.Operand->getExprLoc();
+    }
+    CCond C = loopCond(E);
+    if (I >= C.size() || !C[I].Src)
+      return std::nullopt;
+    S.SafeCDiag(C[I].Src->getExprLoc(), "contract-loop") << text(C[I].Src);
+    return C[I].Src->getExprLoc();
+  }
   case OblKind::Pre: {
     const auto *CE = cast<CallExpr>(E);
     ContractOwner Callee = calleeContractDecl(CE);
@@ -8891,7 +9008,8 @@ static std::string srcText(Sema &S, const Expr *E) {
 
 bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
                                    Expr *Cond) {
-  if (K != SafeCContractKind::Invariant && !protoOf(D)) {
+  if (K != SafeCContractKind::Invariant && K != SafeCContractKind::Loop &&
+      !protoOf(D)) {
     S.SafeCDiag(Cond->getExprLoc(), "contract-target");
     return false;
   }
@@ -8948,7 +9066,7 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
       return false;
     }
   }
-  if (const auto *FD = dyn_cast<FunctionDecl>(D)) {
+  if (const auto *FD = dyn_cast_if_present<FunctionDecl>(D)) {
     // Only Safe C code calls a function, and only directly: main is called
     // by the system.
     if (K == SafeCContractKind::Pre && FD->isMain()) {

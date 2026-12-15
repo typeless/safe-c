@@ -32,12 +32,14 @@ class VarDecl;
 /// and records the verdicts in ASTContext::SafeCBoundsVerdicts.
 void checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 
-/// Contracts: _Pre and _Post on a function, _Invariant on a struct.
-enum class SafeCContractKind { Pre, Post, Invariant };
+/// Contracts: _Pre and _Post on a function, _Invariant on a struct or at the
+/// top level of a loop body.
+enum class SafeCContractKind { Pre, Post, Invariant, Loop };
 
 /// Whether Cond is a condition the prover reads (comparisons joined by '&&' of
 /// sums and differences of parameters, 'return' or fields, and constants);
-/// reports it if not. D is the function or struct it is written on.
+/// reports it if not. D is the function or struct it is written on, null for
+/// a loop's, whose condition names locals, parameters and their fields.
 bool checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K, Expr *Cond);
 
 

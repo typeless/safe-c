@@ -198,10 +198,10 @@ port-specification.md's.
 | puff | 25 | 21 (16 after the shift step, 13 after the step through a difference, Phase 2) | an `_Invariant`, an initializer, a test rewritten so it cannot wrap; a `_Pre` and a `_Post` on `bits()` in its first types file |
 | cJSON | 146 | 121 (104 after a size check and an index walk, Phase 2) | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
 | inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
-| stb_image | 582 | 551 (452 after Phase 2 step 1, 418 after the element bound, 412 after the shift step) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
+| stb_image | 582 | 551 (452 after Phase 2 step 1, 418 after the element bound, 412 after the shift step, 411 after a loop invariant) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
 | lwrb | 17 | 17 | none (6 `other` errors, before and after) |
 | parson | 158 | 158 (146 after the terminator step through a field, Phase 2) | none: the invariant tried raised the count |
-| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk, 739 after the terminator step through a field, 728 after the shift step, 725 after the step through a difference) | |
+| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk, 739 after the terminator step through a field, 728 after the shift step, 725 after the step through a difference, 724 after R7) | |
 
 Sites left by a gap the existing annotations cannot state, read at the
 site or at the pointer's declaration:
@@ -313,7 +313,9 @@ the prover would know after the cut), then the census of that file:
 | cJSON 1192-1234 | the escapes of a prefix | facts on array contents |
 | the rest | | shifts, products, sentinels, call kills inside the body, no check in the source |
 
-In the present domain R7 closes 1 port site. The others need a sum of
+In the present domain R7 closes 1 port site (built 2026-12-15:
+stb_image 5209 with `_Invariant(pal_len <= 256);` in the chunk loop, 412
+to 411). The others need a sum of
 two or three variables or a scaled sum (the octagon or zone row), and
 an invariant would then state the fact those elements cannot infer.
 puff 190:35, 190:49 and 194 need no invariant: with the test at 184
@@ -339,7 +341,7 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 | `scan_n` written before its check | 3 | stb_image 2976, 3046, 3217 |
 | No check in the source | 3 | stb_image 6536 |
 | A counter with no bound of its own, tied to another (`k++` while `num_bits -= 8`) | 2 | stb_image 4474 |
-| A fact from an earlier pass of the chunk loop (`pal_len <= 256`) | 1 | stb_image 5208 |
+| A fact from an earlier pass of the chunk loop (`pal_len <= 256`). Built 2026-12-15 as R7, a loop invariant in the port (412 to 411) | 1 | stb_image 5208 |
 | A field fact killed by a call (`i < img_n` and `img_n == 3` across `stbi__get8(s)`) | 1 | stb_image 3280 (`rgb[i]`) |
 | parson `count <= capacity` (call effect) | 1 | parson 819 |
 | Not read | 3 | stb_image 5147, 6488 |

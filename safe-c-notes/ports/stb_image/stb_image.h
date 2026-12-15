@@ -5145,6 +5145,7 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
    if (scan == STBI__SCAN_type) return 1;
 
    for (;;) {
+      _Invariant(pal_len <= 256);
       stbi__pngchunk c = stbi__get_chunk_header(s);
       switch (c.type) {
          case STBI__PNG_TYPE('C','g','B','I'):

@@ -224,3 +224,12 @@ Sixth edit, 452 to 418: bounds each element of the scan's component order, with 
 | Closes | 35: 31 `img_comp[n]` subscripts in the four block decoders (2949 to 3058) and the 4 calls at 2955, 2986, 3024, 3058 |
 | Opens | 1. 3226 stores `which` to `z->order[i]`; `which < 4` holds after the search loop at 3220 (`which <= s->img_n` from the loop, `which != s->img_n` from the test at 3223, and `img_n <= 4`), but the field's invariant is not in the state before the loop, whose first read of `s->img_n` is its own test (array-contents-element.md) |
 | Not reached | 12 errors on lines 2955 to 3058 need bounds on `ha`, `hd` and `tq`, fields of an `img_comp[]` element, stored before they are tested (3224, 3225, 3288) |
+
+Seventh edit, 412 to 411: a loop invariant (static-bounds.md, Loop invariants).
+
+| | |
+|---|---|
+| Edit | `_Invariant(pal_len <= 256);` at the top of the PNG chunk loop (5148) |
+| Cause | the PLTE chunk sets `pal_len = c.length / 3` after `c.length > 256*3` returns, and the tRNS chunk of a later pass indexes `palette[i*4+3]` for `i < c.length <= pal_len`; the loop head's join dropped the bound |
+| Closes | 1: 5210 (`palette[i*4+3]`) |
+| Opens | none |

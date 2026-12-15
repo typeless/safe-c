@@ -140,7 +140,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (161; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (165; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -180,10 +180,14 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `const-end` | %0 would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number ends |
 | `constructor-needs-unsafe` | a '%0' function runs before or after 'main', in an order the linker picks, so it can run before the program's startup checks (that every struct the files pass between them has one definition); mark it '__unsafe', or call it from 'main' |
 | `contract-big` | '%0' is too large for a contract |
-| `contract-cond` | '%0' cannot be in %select{a _Pre\|a _Post\|an _Invariant}1 condition, which compares %select{parameters\|parameters and 'return'\|fields of the struct}1, integer constants and 'sizeof', added and subtracted, joined by '&&' |
+| `contract-cond` | '%0' cannot be in %select{a _Pre\|a _Post\|an _Invariant\|a loop's _Invariant}1 condition, which compares %select{parameters\|parameters and 'return'\|fields of the struct\|locals, parameters and fields reached from them}1, integer constants and 'sizeof', added and subtracted, joined by '&&' |
 | `contract-each` | '%0' bounds every element of '%1', so it may be compared only with integer constants |
 | `contract-field` | '%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads\|it is a flexible array member, whose length the struct does not fix}1 |
 | `contract-late` | %0 gets a contract after it is used or defined; what was checked before here did not use it; put it on a declaration before the first use |
+| `contract-loop` | Safe C cannot prove '%0' on each arrival at this _Invariant: the first from the code before the loop, each other from the invariant and the pass before it |
+| `contract-loop-operand` | Safe C keeps no facts on '%0' (a local whose address is taken, or a value reached through more than one pointer), so a loop's _Invariant cannot name it |
+| `contract-loop-pass` | every pass of a loop goes through its _Invariant: %select{this 'continue' skips it\|a 'goto' to this label could skip it}0 |
+| `contract-loop-place` | '_Invariant(cond);' goes at the top level of a loop body, in braces |
 | `contract-main` | main is called by the system, which proves no _Pre |
 | `contract-post` | Safe C cannot prove '%0' at this return from %1 |
 | `contract-post-end` | %0 can reach the end of its body without a return, where its _Post is not proven |
@@ -192,11 +196,11 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `contract-pre-convert` | this function has a _Pre, which a call through the converted pointer would not prove; call it directly, or declare the pointer with the same _Pre and _Post |
 | `contract-pre-unnamed` | Safe C cannot prove '%0' for this call |
 | `contract-return-type` | 'return' in a _Post names the result of %0, which is not an integer |
-| `contract-shape` | each comparison in a %select{_Pre\|_Post\|_Invariant}0 may relate at most two values, each used once, and constants (as in 'off + 4 <= n') |
+| `contract-shape` | each comparison in a %select{_Pre\|_Post\|_Invariant\|_Invariant}0 may relate at most two values, each used once, and constants (as in 'off + 4 <= n') |
 | `contract-target` | _Pre and _Post apply to a function or a pointer to a function |
 | `contract-terminated` | _Terminated takes a parameter or 'return' that points to bytes |
 | `contract-type` | '%0' is not an integer: contracts compare integers |
-| `contract-unused` | this comparison names no %select{parameter\|parameter or 'return'\|field}0, so it says nothing about %select{a call\|a call\|the struct}0 |
+| `contract-unused` | this comparison names no %select{parameter\|parameter or 'return'\|field\|local or parameter}0, so it says nothing about %select{a call\|a call\|the struct\|the loop}0 |
 | `contract-writes` | %select{_Writes\|_WritesZero}0 takes pointer parameters |
 | `contract-writes-body` | %0 may store through memory its _Writes does not list |
 | `contract-writes-zero` | %0 stores a value other than 0 through '%1', which _WritesZero lists |

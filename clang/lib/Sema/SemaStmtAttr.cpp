@@ -10,6 +10,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SemaSafeCBounds.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/EvaluatedExprVisitor.h"
 #include "clang/Basic/TargetInfo.h"
@@ -818,6 +819,13 @@ static Attr *ProcessStmtAttribute(Sema &S, Stmt *St, const ParsedAttr &A,
     return S.CreateAnnotationAttr(A);
   case ParsedAttr::AT_Atomic:
     return handleAtomicAttr(S, St, A, Range);
+  case ParsedAttr::AT_SafeCInvariant: {
+    Expr *Cond = A.getArgAsExpr(0);
+    if (!Cond ||
+        !checkSafeCContractAttr(S, nullptr, SafeCContractKind::Loop, Cond))
+      return nullptr;
+    return ::new (S.Context) SafeCInvariantAttr(S.Context, A, Cond);
+  }
   default:
     if (Attr *AT = nullptr; A.getInfo().handleStmtAttribute(S, St, A, AT) !=
                             ParsedAttrInfo::NotHandled) {

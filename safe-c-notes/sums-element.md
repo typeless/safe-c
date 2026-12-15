@@ -1,7 +1,8 @@
 # Sums and loop invariants: the R7 element (design note, 2026-12-15)
 
-Status: reviewed 2026-12-15 (design attorney: OVER-BUILT), then cut by
-a measurement (Step through a difference, below). The user approved
+Status: built 2026-12-15 (C4, static-bounds.md, Loop invariants);
+reviewed 2026-12-15 (design attorney: OVER-BUILT), then cut by a
+measurement (Step through a difference, below). The user approved
 building R7 together with sums of variables (2026-12-15, "go ahead" on
 "build it with sums, because alone it closes only 1 site"). Decision:
 C1, C2 and C3 are dropped; C4 is built with `_Pre`'s condition forms

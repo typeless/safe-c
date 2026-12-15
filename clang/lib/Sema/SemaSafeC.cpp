@@ -607,13 +607,15 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
     // Contracts (SemaSafeCBounds.cpp): _Pre, _Post and _Invariant.
     {"contract-cond", SafeCError,
-     "'%0' cannot be in %select{a _Pre|a _Post|an _Invariant}1 condition, "
-     "which compares %select{parameters|parameters and 'return'|fields of "
-     "the struct}1, integer constants and 'sizeof', added and subtracted, "
+     "'%0' cannot be in %select{a _Pre|a _Post|an _Invariant|a loop's "
+     "_Invariant}1 condition, which compares %select{parameters|parameters "
+     "and 'return'|fields of the struct|locals, parameters and fields reached "
+     "from them}1, integer constants and 'sizeof', added and subtracted, "
      "joined by '&&'"},
     {"contract-shape", SafeCError,
-     "each comparison in a %select{_Pre|_Post|_Invariant}0 may relate at most "
-     "two values, each used once, and constants (as in 'off + 4 <= n')"},
+     "each comparison in a %select{_Pre|_Post|_Invariant|_Invariant}0 may "
+     "relate at most two values, each used once, and constants (as in 'off + "
+     "4 <= n')"},
     {"contract-type", SafeCError,
      "'%0' is not an integer: contracts compare integers"},
     {"contract-terminated", SafeCError,
@@ -640,8 +642,22 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "integer constants"},
     {"contract-big", SafeCError, "'%0' is too large for a contract"},
     {"contract-unused", SafeCError,
-     "this comparison names no %select{parameter|parameter or 'return'|field}0"
-     ", so it says nothing about %select{a call|a call|the struct}0"},
+     "this comparison names no %select{parameter|parameter or 'return'|field|"
+     "local or parameter}0, so it says nothing about %select{a call|a call|the "
+     "struct|the loop}0"},
+    {"contract-loop", SafeCError,
+     "Safe C cannot prove '%0' on each arrival at this _Invariant: the first "
+     "from the code before the loop, each other from the invariant and the "
+     "pass before it"},
+    {"contract-loop-operand", SafeCError,
+     "Safe C keeps no facts on '%0' (a local whose address is taken, or a "
+     "value reached through more than one pointer), so a loop's _Invariant "
+     "cannot name it"},
+    {"contract-loop-place", SafeCError,
+     "'_Invariant(cond);' goes at the top level of a loop body, in braces"},
+    {"contract-loop-pass", SafeCError,
+     "every pass of a loop goes through its _Invariant: %select{this "
+     "'continue' skips it|a 'goto' to this label could skip it}0"},
     {"contract-return-type", SafeCError,
      "'return' in a _Post names the result of %0, which is not an integer"},
     {"contract-main", SafeCError,
@@ -1611,6 +1627,72 @@ public:
   /// result points at one char, so the caller cannot read it as a string, and
   /// a program that does stops at run time with no compile error (usability
   /// round 2026-11-30, the one correct program accepted and then stopped).
+  /// The loop _Invariant statements at the top level of a loop body, the one
+  /// place one may be written.
+  llvm::SmallPtrSet<const AttributedStmt *, 4> LoopInvariants;
+  static bool isLoopInvariant(const Stmt *St) {
+    const auto *AS = dyn_cast<AttributedStmt>(St);
+    return AS && hasSpecificAttr<SafeCInvariantAttr>(AS->getAttrs());
+  }
+  /// The first 'continue' of the enclosing loop in St.
+  static const Stmt *continueIn(const Stmt *St) {
+    if (isa<ContinueStmt>(St))
+      return St;
+    if (isa<WhileStmt, DoStmt, ForStmt>(St))
+      return nullptr;
+    for (const Stmt *C : St->children())
+      if (const Stmt *Found = C ? continueIn(C) : nullptr)
+        return Found;
+    return nullptr;
+  }
+  /// The first label in St a jump from outside St could reach: a label, or a
+  /// case of a switch that encloses St.
+  static const Stmt *entryIn(const Stmt *St, bool InSwitch) {
+    if (isa<LabelStmt>(St) || (isa<SwitchCase>(St) && !InSwitch))
+      return St;
+    InSwitch = InSwitch || isa<SwitchStmt>(St);
+    for (const Stmt *C : St->children())
+      if (const Stmt *Found = C ? entryIn(C, InSwitch) : nullptr)
+        return Found;
+    return nullptr;
+  }
+  void loopBody(const Stmt *Body) {
+    const auto *CS = dyn_cast_or_null<CompoundStmt>(Body);
+    if (!CS || !llvm::any_of(CS->body(), isLoopInvariant))
+      return;
+    const Stmt *Skip = nullptr;
+    for (const Stmt *Child : CS->body()) {
+      if (isLoopInvariant(Child)) {
+        LoopInvariants.insert(cast<AttributedStmt>(Child));
+        if (Skip) {
+          S.SafeCDiag(Skip->getBeginLoc(), "contract-loop-pass") << 0;
+          break;
+        }
+      } else if (!Skip) {
+        Skip = continueIn(Child);
+      }
+    }
+    if (const Stmt *Entry = entryIn(CS, false))
+      S.SafeCDiag(Entry->getBeginLoc(), "contract-loop-pass") << 1;
+  }
+  bool VisitWhileStmt(WhileStmt *W) {
+    loopBody(W->getBody());
+    return true;
+  }
+  bool VisitDoStmt(DoStmt *D) {
+    loopBody(D->getBody());
+    return true;
+  }
+  bool VisitForStmt(ForStmt *F) {
+    loopBody(F->getBody());
+    return true;
+  }
+  bool VisitAttributedStmt(AttributedStmt *AS) {
+    if (isLoopInvariant(AS) && !LoopInvariants.count(AS))
+      S.SafeCDiag(AS->getBeginLoc(), "contract-loop-place");
+    return true;
+  }
+
   bool VisitReturnStmt(ReturnStmt *R) {
     const Expr *RV = R->getRetValue();
     if (!RV)

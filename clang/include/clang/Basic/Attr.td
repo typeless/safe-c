@@ -4073,10 +4073,12 @@ def SafeCPost : Attr {
   let Documentation = [Undocumented];
 }
 
-// Written after the closing brace, where the fields are still in scope.
+// Written after the closing brace, where the fields are still in scope; or as
+// a statement at the top level of a loop body (a loop invariant).
 def SafeCInvariant : Attr {
   let Spellings = [GNU<"safec_invariant">];
-  let Subjects = SubjectList<[Struct]>;
+  let Subjects = SubjectList<[Struct, NullStmt], ErrorDiag,
+                             "structs and empty statements">;
   let Args = [ExprArgument<"Cond">];
   let ParseArgumentsAsUnevaluated = 1;
   let PragmaAttributeSupport = 0;

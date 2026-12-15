@@ -47,7 +47,7 @@
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
    @annotation `_Pre(cond)` | Safe C | on a function: each call must prove `cond` (with the arguments for the parameters); the body starts knowing it | a check the callee would otherwise write, moved to the callers | `unsigned rd32(const unsigned char *__counted_by(n) p, size_t n, size_t off) _Pre(off + 4 <= n);`
    @annotation `_Post(cond)` | Safe C | on a function: `return` names the result; each return must prove `cond`, and callers know it | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
-   @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
+   @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it. As a statement at the top level of a loop body: proven there on each arrival, known after it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass is rejected) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
@@ -264,6 +264,10 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
      _Invariant(cond)  after a struct's closing brace: each write to a field it
                        names proves it still holds; every such struct (a
                        parameter, a pointer's target) is known to satisfy it.
+     _Invariant(cond); at the top level of a loop body: proven where it is
+                       written, from the code before the loop and after each
+                       pass; known after it. It names locals, parameters and
+                       fields reached from them.
    A condition is comparisons joined by '&&' of sums and differences of
    parameters, 'return' or fields, and integer constants or sizeof, read as
    mathematical integers ('off + 4 <= n' does not wrap). Contracts are checked

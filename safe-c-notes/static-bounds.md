@@ -380,7 +380,40 @@ safe-c-guarded-facts-accept.c and -reject.c. Proof terms are not
 represented either: whether a condition holds in a state is decidable, so
 a term saying how adds nothing. A fact cannot be named, passed or stored;
 `_Pre`, `_Post` and `_Invariant` carry facts across calls and in
-structs.
+structs. A loop's `_Invariant` (below) states a fact in a loop, proven
+where it is written (R7, closing-fact-gaps.md).
+
+### Loop invariants
+
+Done 2026-12-15 (R7, closing-fact-gaps.md). `_Invariant(cond);` is a
+statement at the top level of a loop body, in braces:
+
+```c
+for (;;) {
+  _Invariant(pal_len <= 256);
+  ...
+}
+```
+
+The prover proves `cond` where it is written, against the state that
+reaches it: from the code before the loop on the first arrival, after a
+pass on each other; after it, `cond` is known. A run that reaches it has
+`cond` already, so knowing it adds nothing unsound (safe-c-lean,
+`loop_cut`). Its comparisons are also widening thresholds at the loop
+head, so a bound a store sets on one pass (`pal_len = c.length / 3`)
+survives the head's join.
+
+The condition is a `_Pre`'s, with locals, parameters and fields reached
+from them through `.` and `->` in place of parameters. A global is an
+error at the statement; a local whose address is taken and a value
+reached through two pointers are errors in the prover, which keeps no
+facts on them. It is also an error anywhere but the top level of a loop
+body, after a `continue` of its loop, and in a loop body that holds a
+label (a `goto` could skip it); every pass goes through it. It need not
+hold on entry to the loop or where the loop exits before it. Under
+`-fsafe-c-bounds=runtime` nothing proves it and nothing relies on it.
+In an `__unsafe` block it is not proven, as nothing there is; no fact
+from it reaches the code after the block.
 
 ### Library facts
 
