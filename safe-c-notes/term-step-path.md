@@ -88,7 +88,8 @@ disabled); and round 24 found the integer facts kept across a declaration
 of a local array that becomes a pointer (`r = t`), since the integer
 kill tested only that the address was taken; a probe ran `a[9]`
 (`deref_after_redeclaration`). Locals reached through a decayed array
-count as reachable (ArrayEscaped) on both sides now.
+count as reachable on both sides now (one answer since 2026-12-15,
+static-bounds.md, What a call or store kills).
 
 Lean: `safe-c-lean/SafeC/TermStep.lean` models cursor objects with
 fields, reached through local pointers, a store, a call, or a

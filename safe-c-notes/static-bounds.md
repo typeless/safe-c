@@ -504,6 +504,18 @@ when nothing the call or store writes can overlap it:
   `volatile struct box *r`) is no path: two reads may differ. Before
   2026-12-14 only a field declared volatile was refused, so a test of
   `r->n` proved a later `a[r->n]` (volatile_pointee).
+- Which locals a pointer may reach is one answer, made in one walk of
+  the body: a local whose address is taken, or with an array in it that
+  becomes a pointer other than to be subscripted, through `.` members of
+  structs and unions. Every store, call and declaration kill asks it. A
+  decayed array still keeps its own facts (its terminator after
+  `snprintf`): a store through a pointer reaches them through the
+  pointer's objects. Before 2026-12-15 the answer was two sets that each
+  kill site tested on its own: an assignment to a whole local (`s = o`)
+  asked only the first, so a fact on `*p` with `p = s.arr` held across it
+  (deref_after_struct_assignment); and the decay walk stopped at a union
+  member, so `deref_after_redeclaration` with the array in a union was
+  accepted (deref_after_union_redeclaration).
 
 The value domain gained, for the same programs:
 

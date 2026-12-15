@@ -1239,6 +1239,10 @@ class Collector {
 public:
   llvm::SmallVector<Obligation, 32> Obls;
   llvm::DenseSet<const VarDecl *> AddressTaken;
+  /// The locals some pointer may point into: those whose address is taken,
+  /// and those with an array in them that becomes a pointer other than to
+  /// be subscripted.
+  llvm::DenseSet<const VarDecl *> PointerReachable;
   llvm::DenseSet<const Stmt *> Seen;
   /// For contracts: which callees have a _Pre, which fields an _Invariant
   /// names, which types hold a struct with one.
@@ -1281,6 +1285,13 @@ public:
     }
     if (const auto *E = dyn_cast<Expr>(S))
       classify(E, Parent);
+    if (const auto *CE = dyn_cast<ImplicitCastExpr>(S);
+        CE && CE->getCastKind() == CK_ArrayToPointerDecay) {
+      const auto *ASE = dyn_cast_or_null<ArraySubscriptExpr>(Parent);
+      if (!ASE || ASE->getBase()->IgnoreParens() != CE)
+        if (const VarDecl *VD = addressRoot(CE->getSubExpr()))
+          PointerReachable.insert(VD);
+    }
     if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
       walk(OVE->getSourceExpr(), S);
     if (const auto *GA = dyn_cast<GCCAsmStmt>(S))
@@ -1310,7 +1321,7 @@ private:
     return DRE && isa<VarDecl>(DRE->getDecl()) &&
            DRE->getType()->isPointerType();
   }
-  void markAddressTaken(const Expr *E) {
+  static const VarDecl *addressRoot(const Expr *E) {
     while (true) {
       E = E->IgnoreParenImpCasts();
       if (const auto *ME = dyn_cast<MemberExpr>(E); ME && !ME->isArrow())
@@ -1322,9 +1333,14 @@ private:
       else
         break;
     }
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-      if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl()))
-        AddressTaken.insert(VD);
+    const auto *DRE = dyn_cast<DeclRefExpr>(E);
+    return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  }
+  void markAddressTaken(const Expr *E) {
+    if (const VarDecl *VD = addressRoot(E)) {
+      AddressTaken.insert(VD);
+      PointerReachable.insert(VD);
+    }
   }
 
   void paramWrite(const Expr *L, bool Address) {
@@ -1720,6 +1736,9 @@ private:
            !VD->getType().isVolatileQualified() && !VD->hasAttr<BlocksAttr>() &&
            !Col.AddressTaken.count(VD) &&
            VD->getDeclContext() == dyn_cast<DeclContext>(D);
+  }
+  bool pointerReaches(const VarDecl *VD) const {
+    return !isLocal(VD) || Col.PointerReachable.count(VD);
   }
   std::optional<VarId> intVar(const VarDecl *VD) {
     if (!isLocal(VD) || !VD->getType()->isIntegralOrEnumerationType() ||
@@ -4728,9 +4747,6 @@ private:
       }
     }
   }
-  /// Locals with an array in them that becomes a pointer other than to be
-  /// subscripted: memory a pointer may point into.
-  llvm::DenseSet<const VarDecl *> ArrayEscaped;
   static bool paramIsConst(const CallExpr *CE, unsigned I) {
     const auto *FPT = CE->getCallee()
                           ->getType()
@@ -4739,23 +4755,6 @@ private:
     return FPT && I < FPT->getNumParams() &&
            FPT->getParamType(I)->isPointerType() &&
            FPT->getParamType(I)->getPointeeType().isConstQualified();
-  }
-  void findEscapes(const Stmt *S, const Stmt *Parent) {
-    if (!S)
-      return;
-    if (const auto *CE = dyn_cast<ImplicitCastExpr>(S);
-        CE && CE->getCastKind() == CK_ArrayToPointerDecay) {
-      const auto *ASE = dyn_cast_or_null<ArraySubscriptExpr>(Parent);
-      if (!ASE || ASE->getBase()->IgnoreParens() != CE)
-        if (const VarDecl *VD = localRoot(CE->getSubExpr()))
-          ArrayEscaped.insert(VD);
-    }
-    const Stmt *Self = isa<ParenExpr>(S) ? Parent : S;
-    // An opaque value's source is not among its children.
-    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
-      findEscapes(OVE->getSourceExpr(), Parent);
-    for (const Stmt *C : S->children())
-      findEscapes(C, Self);
   }
   /// E, a byte p[i] of a local's pointer field, is 0 and i is within p's
   /// bounds: p holds a terminator (TermPaths).
@@ -4934,8 +4933,7 @@ private:
     if (const auto *DS = dyn_cast<DeclStmt>(S)) {
       for (const Decl *Dc : DS->decls())
         if (const auto *VD = dyn_cast<VarDecl>(Dc)) {
-          if (VD->hasLocalStorage() &&
-              (!isLocal(VD) || ArrayEscaped.count(VD)))
+          if (VD->hasLocalStorage() && pointerReaches(VD))
             return dropStrings();
           dropString(VD);
         }
@@ -4952,7 +4950,7 @@ private:
       LHS = UO->getSubExpr();
     if (LHS) {
       const VarDecl *VD = localRoot(LHS);
-      if (VD && isLocal(VD) && !ArrayEscaped.count(VD)) {
+      if (VD && !pointerReaches(VD)) {
         dropString(VD);
         return;
       }
@@ -5887,7 +5885,7 @@ private:
         if (!VD)
           continue;
         killRooted(VD);
-        if ((!isLocal(VD) || ArrayEscaped.count(VD)) && VD->getInit()) {
+        if (pointerReaches(VD) && VD->getInit()) {
           killNulsMeeting(objsOfDecl(VD));
           killIntStore(VD->getType(), nullptr);
         }
@@ -5921,7 +5919,7 @@ private:
           assignPtr(VD, VD->getInit() ? evalPtr(VD->getInit()) : PtrVal());
           setObjs(VD, O);
         } else if (VD->getInit() &&
-                   (!isLocal(VD) || !VD->getType()->isPointerType())) {
+                   (pointerReaches(VD) || !VD->getType()->isPointerType())) {
           escapeInit(VD->getInit());
         }
       }
@@ -5942,7 +5940,7 @@ private:
         BO && BO->isAssignmentOp()) {
       const Expr *LHS = BO->getLHS()->IgnoreParens();
       const VarDecl *VD = localDecl(LHS);
-      if (BO->getRHS()->getType()->isPointerType() && !(VD && isLocal(VD)))
+      if (BO->getRHS()->getType()->isPointerType() && (!VD || pointerReaches(VD)))
         escape(objsOf(BO->getRHS()));
       if (VD)
         killRooted(VD);
@@ -6022,7 +6020,7 @@ private:
       }
       // A variable whose address is taken (or a global) is memory a
       // pointer may read ('*p' paths).
-      if (!VD || !isLocal(VD))
+      if (!VD || pointerReaches(VD))
         killStore(LHS->getType(), freshTarget(LHS));
       return;
     }
@@ -6084,7 +6082,7 @@ private:
         killNulsMeeting(O);
         return;
       }
-      if (!VD || !isLocal(VD))
+      if (!VD || pointerReaches(VD))
         killStore(Sub->getType(), freshTarget(Sub));
     }
   }
@@ -6649,7 +6647,6 @@ void Analyzer::run() {
   findUnsequenced(D->getBody());
   findFreshVars(D->getBody());
   findArms(D->getBody());
-  findEscapes(D->getBody(), nullptr);
   checkWrites();
   findRestrictCalls();
   deriveIndexedOffsets(D->getBody());

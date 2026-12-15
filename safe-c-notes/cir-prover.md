@@ -184,6 +184,22 @@ over reviewed uses, and folding `State::Escaped` are charged: the six
 faults do not require them. Choosing A′ over A is a trade (one type
 and four states against one classification site in place of three).
 
+## Decision and build
+
+The user approved A on 2026-12-15 ("unified escape answer (A) approved").
+Built in two steps. First, one escape answer: the Collector's walk records
+every local a pointer may reach (an address taken, an array that decays
+other than to be subscripted, through `.` members of structs and unions),
+and every kill site asks `pointerReaches`. This diverges from A as written
+in one point: `isLocal` does not ask the answer. With the decay folded in,
+`remove_tmp` (safe-c-static-bounds-accept.c:323, static-bounds.md,
+`snprintf` into a local byte array) lost its terminator fact, since a
+decayed array would no longer be tracked; `isLocal` stays the question
+whether a local's facts live in the state, and `pointerReaches` the
+question whether a store or call may write it. It closes both open faults
+and opens no port site (census 739). Second, the closed default in the
+sorters (separate).
+
 ## Not taken
 
 - An oracle gate that checks each writing CIR op against a CFG element

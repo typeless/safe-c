@@ -1602,3 +1602,31 @@ again:;
     return 0;
   goto again;
 }
+union redeclared_union { int arr[2]; int x; };
+int deref_after_union_redeclaration(int k) {
+  int a[4] = {0, 0, 0, 0};
+  union redeclared_union s0 = {{0, 0}};
+  int *r = s0.arr;
+  if (*r < 0 || *r >= 4)
+    return 0;
+again:;
+  union redeclared_union t = {{9, 9}};
+  if (k)
+    return a[*r]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  k = 1;
+  r = t.arr;
+  *r = 2;
+  if (*r < 0 || *r >= 4)
+    return 0;
+  goto again;
+}
+struct assigned_pair { int arr[2]; };
+int deref_after_struct_assignment(struct assigned_pair o) {
+  int a[4] = {0, 0, 0, 0};
+  struct assigned_pair s = {{0, 0}};
+  int *p = s.arr;
+  if (*p < 0 || *p >= 4)
+    return 0;
+  s = o;
+  return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
