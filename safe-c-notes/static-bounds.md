@@ -524,7 +524,9 @@ when nothing the call or store writes can overlap it:
   through `&t->n` (field_of_array_after_store). The first version of the
   one walk skipped every `sizeof`, so a decay in `sizeof(int[(r = t, n)])`
   or `sizeof(*(r = t, vl))` was no escape for a day
-  (deref_after_decay_in_vla_sizeof, deref_after_decay_in_vla_operand).
+  (deref_after_decay_in_vla_sizeof, deref_after_decay_in_vla_operand);
+  an address taken in an evaluated `sizeof` operand was no escape before
+  either (deref_after_address_in_vla_operand).
 - A CFG element of a class that no kill arm names and that is not on the
   reviewed list of classes that write nothing (reads, casts, literals,
   operators other than assignment and increment, returns, an

@@ -232,10 +232,14 @@ in `sizeof(*(i = 9, vl))` with `vl` a VLA of VLAs, in
 is accepted, and plain clang reads `a[9]` after each (programs in the
 session scratchpad `sc-probe`, vla_operand.c, vla_typeof.c,
 vla_typeof2.c); so is a store through a pointer there, and an access
-there fails the build ("unproven bounds check reached code generation").
-Not fixed. A decay in such an operand (`sizeof(*(r = t, vl))`) is an
-escape: the walk records the decays of a `sizeof` operand of variably
-modified type, and classifies no obligation there.
+there is accepted by `-fsyntax-only` and fails at code generation
+("unproven bounds check reached code generation"). Not fixed. A decay
+or an address taken in such an operand (`sizeof(*(r = t, vl))`,
+`sizeof(vl[(r = &t[0], 0)])`) is an escape: the walk records both in a
+`sizeof` operand of variably modified type, and classifies no
+obligation there. Inline assembly in a statement expression
+there, and a write of a parameter there (`n = -5` breaks a `_Post(n > 0)`
+that is then accepted), are unseen the same way.
 The offsetof index and block bodies, which the walk also skips, are
 refused by Safe C elsewhere.
 

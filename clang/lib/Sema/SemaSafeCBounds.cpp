@@ -1271,7 +1271,7 @@ public:
             walk(VAT->getSizeExpr(), S);
       if (!UE->isArgumentType() &&
           UE->getArgumentExpr()->getType()->isVariablyModifiedType())
-        recordDecays(UE->getArgumentExpr(), S);
+        recordEscapes(UE->getArgumentExpr(), S);
       return;
     }
     if (isa<OffsetOfExpr, BlockExpr>(S))
@@ -1319,15 +1319,18 @@ private:
       if (const VarDecl *VD = addressRoot(CE->getSubExpr()))
         PointerReachable.insert(VD);
   }
-  void recordDecays(const Stmt *S, const Stmt *Parent) {
+  void recordEscapes(const Stmt *S, const Stmt *Parent) {
     if (!S)
       return;
     recordDecay(S, Parent);
+    if (const auto *UO = dyn_cast<UnaryOperator>(S);
+        UO && UO->getOpcode() == UO_AddrOf)
+      markAddressTaken(UO->getSubExpr());
     if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
-      recordDecays(OVE->getSourceExpr(), Parent);
+      recordEscapes(OVE->getSourceExpr(), Parent);
     const Stmt *Self = isa<ParenExpr>(S) ? Parent : S;
     for (const Stmt *C : S->children())
-      recordDecays(C, Self);
+      recordEscapes(C, Self);
   }
   /// B, a subscript's base, reads a pointer variable (not an array that
   /// decays): what it points to is not the variable's storage.
