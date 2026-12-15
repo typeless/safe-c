@@ -50,6 +50,8 @@ inductive Stmt where
   | loop (a b : Expr) (s : Stmt)
   /-- `x = f(args)`, a direct call. -/
   | call (x f : Nat) (args : List Expr)
+  /-- `_Invariant(a < b);` in a loop body (closing-fact-gaps.md, R7): no effect at run time. -/
+  | invariant (a b : Expr)
 
 /-- A function with a contract over its entry state `e`: `_Pre` is `pre e`, and `_Post` is `post e r` for the
 result `r`. -/
@@ -107,6 +109,7 @@ def exec (Γ : Nat → Fn) : Nat → St → Stmt → Out
       | .lib impl _ _ => match impl (st.entry args) with
         | some r => .ok (st.set x r)
         | none => .ub
+    | .invariant _ _ => .ok st
 
 /-- One switch per rule of S this model has that keeps a program from being accepted. -/
 structure Rules where
@@ -125,8 +128,10 @@ structure Rules where
   bodyProvesPost : Bool
   /-- static-bounds.md:272: a store to an element an invariant names is proven to keep it. -/
   storeProved : Bool
+  /-- closing-fact-gaps.md, R7: a loop's `_Invariant(cond);` is proven where it is written. -/
+  invariantProved : Bool
 
-def Rules.full : Rules := ⟨true, true, true, true, true, true, true⟩
+def Rules.full : Rules := ⟨true, true, true, true, true, true, true, true⟩
 
 abbrev Assn := St → Prop
 
@@ -160,6 +165,10 @@ inductive Ok (R : Rules) (Γ : Nat → Fn) (I : Nat → Int → Prop) : Assn →
   | callUnproved : R.callProvesPre = false →
       (∀ st r m, P st → (Γ f).post (st.entry args) r → Q ({ st with mem := m }.set x r)) →
       Ok R Γ I P (.call x f args) Q
+  | invariant : (∀ st, P st → a.eval st < b.eval st) →
+      Ok R Γ I P (.invariant a b) (fun st => P st ∧ a.eval st < b.eval st)
+  | invariantUnproved : R.invariantProved = false →
+      Ok R Γ I P (.invariant a b) (fun st => P st ∧ a.eval st < b.eval st)
   | conseq : (∀ st, P' st → P st) → Ok R Γ I P s Q → (∀ st, Q st → Q' st) → Ok R Γ I P' s Q'
 
 /-- Every function is accepted: its body, started in an entry state `e` with `_Pre`, ends with `_Post`. -/
@@ -254,6 +263,8 @@ theorem sound_inv {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Ru
         obtain ⟨r, hr, hpo⟩ := hW _ impl pre post hf _ hp
         simp only [hr]; exact ⟨hpost st r st.mem hP hpo, hI⟩
     | callUnproved h => exact absurd h (by decide)
+    | invariant hc => intro st hP hI; exact ⟨⟨hP, hc st hP⟩, hI⟩
+    | invariantUnproved h => exact absurd h (by decide)
     | conseq hP _ hQ ih => intro st h hI; exact Safe.mono (fun _ h' => ⟨hQ _ h'.1, h'.2⟩) (ih st (hP st h) hI)
 
 theorem sound {Γ : Nat → Fn} {I : Nat → Int → Prop} (hΓ : Checked Rules.full Γ I) (hW : Described Γ) :
@@ -432,6 +443,39 @@ theorem need_inv :
     Ok Rules.full noFns orderBound pickPre pickRead (fun _ => True) ∧ pickPre pickBad ∧
     ¬ Inv orderBound pickBad ∧ (exec noFns 10 pickBad pickRead).isUB = true :=
   ⟨pickRead_ok _, ⟨by decide, rfl⟩, fun h => by have := h 0 0 rfl; simp [pickBad] at this, by decide⟩
+
+/-- `int a[1]; _Invariant(i < 1); _Invariant(-1 < i); a[i];` with `i = 5`. -/
+def assumed : Stmt := .seq (.invariant (.var 0) (.lit 1)) (.seq (.invariant (.lit (-1)) (.var 0)) (.access 0 (.var 0)))
+def lenOneAtFive : St := ⟨upd (fun _ => 0) 0 5, fun _ => 1, fun _ _ => 0⟩
+
+theorem need_invariantProved :
+    Ok { Rules.full with invariantProved := false } noFns noBound (fun st => st.len 0 = 1) assumed (fun _ => True) ∧
+    (exec noFns 5 lenOneAtFive assumed).isUB = true ∧
+    ¬ Ok Rules.full noFns noBound (fun st => st.len 0 = 1) assumed (fun _ => True) :=
+  ⟨.seq (.invariantUnproved rfl) (.seq (.invariantUnproved rfl)
+      (.conseq (fun _ h => h) (.access fun st h => by
+        obtain ⟨⟨h1, h2⟩, h3⟩ := h; simp only [Expr.eval] at h2 h3 ⊢; omega) fun _ _ => trivial)),
+   by decide,
+   rejected noFns_checked noFns_described (fuel := 5) (st := lenOneAtFive) rfl (noBound_inv _) (by decide)⟩
+
+/-! ## Loop invariants: proven on each arrival, assumed after (R7) -/
+
+/-- R7's cut, `while (a < b) { _Invariant(c < d); s }`: the invariant is proven on each arrival, from the
+entry facts `E` and from the facts `B` at the end of a pass, each with the loop test; the body is checked from
+the join `H` of the two with the test and the invariant added, and `H` alone need not imply the invariant. -/
+theorem loop_cut {R : Rules} {Γ : Nat → Fn} {I : Nat → Int → Prop} {E B H : Assn} {a b c d : Expr} {s : Stmt}
+    (hE : ∀ st, E st → H st) (hB : ∀ st, B st → H st)
+    (pE : ∀ st, E st → a.eval st < b.eval st → c.eval st < d.eval st)
+    (pB : ∀ st, B st → a.eval st < b.eval st → c.eval st < d.eval st)
+    (hs : Ok R Γ I (fun st => (H st ∧ a.eval st < b.eval st) ∧ c.eval st < d.eval st) s B) :
+    Ok R Γ I E (.loop a b (.seq (.invariant c d) s)) (fun st => H st ∧ ¬ a.eval st < b.eval st) := by
+  refine .conseq (P := fun st => E st ∨ B st) (fun _ h => .inl h) (.loop ?_)
+    fun st h => ⟨h.1.elim (hE st) (hB st), h.2⟩
+  refine .seq (.invariant fun st h => ?_) (.conseq (fun st h => ?_) hs fun _ h => .inr h)
+  · obtain ⟨h, hab⟩ := h
+    exact h.elim (fun h => pE st h hab) (fun h => pB st h hab)
+  · obtain ⟨⟨h, hab⟩, hcd⟩ := h
+    exact ⟨⟨h.elim (hE st) (hB st), hab⟩, hcd⟩
 
 /-! ## Contracts: a call proves `_Pre` and gets `_Post` -/
 
