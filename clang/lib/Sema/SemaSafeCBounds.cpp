@@ -1269,6 +1269,9 @@ public:
              AT; AT = dyn_cast<ArrayType>(AT->getElementType().getTypePtr()))
           if (const auto *VAT = dyn_cast<VariableArrayType>(AT))
             walk(VAT->getSizeExpr(), S);
+      if (!UE->isArgumentType() &&
+          UE->getArgumentExpr()->getType()->isVariablyModifiedType())
+        recordDecays(UE->getArgumentExpr(), S);
       return;
     }
     if (isa<OffsetOfExpr, BlockExpr>(S))
@@ -1294,13 +1297,7 @@ public:
     }
     if (const auto *E = dyn_cast<Expr>(S))
       classify(E, Parent);
-    if (const auto *CE = dyn_cast<ImplicitCastExpr>(S);
-        CE && CE->getCastKind() == CK_ArrayToPointerDecay) {
-      const auto *ASE = dyn_cast_or_null<ArraySubscriptExpr>(Parent);
-      if (!ASE || ASE->getBase()->IgnoreParens() != CE)
-        if (const VarDecl *VD = addressRoot(CE->getSubExpr()))
-          PointerReachable.insert(VD);
-    }
+    recordDecay(S, Parent);
     if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
       walk(OVE->getSourceExpr(), S);
     if (const auto *GA = dyn_cast<GCCAsmStmt>(S))
@@ -1313,6 +1310,25 @@ public:
   }
 
 private:
+  void recordDecay(const Stmt *S, const Stmt *Parent) {
+    const auto *CE = dyn_cast<ImplicitCastExpr>(S);
+    if (!CE || CE->getCastKind() != CK_ArrayToPointerDecay)
+      return;
+    const auto *ASE = dyn_cast_or_null<ArraySubscriptExpr>(Parent);
+    if (!ASE || ASE->getBase()->IgnoreParens() != CE)
+      if (const VarDecl *VD = addressRoot(CE->getSubExpr()))
+        PointerReachable.insert(VD);
+  }
+  void recordDecays(const Stmt *S, const Stmt *Parent) {
+    if (!S)
+      return;
+    recordDecay(S, Parent);
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+      recordDecays(OVE->getSourceExpr(), Parent);
+    const Stmt *Self = isa<ParenExpr>(S) ? Parent : S;
+    for (const Stmt *C : S->children())
+      recordDecays(C, Self);
+  }
   /// B, a subscript's base, reads a pointer variable (not an array that
   /// decays): what it points to is not the variable's storage.
   static bool pointerVarBase(const Expr *B) {

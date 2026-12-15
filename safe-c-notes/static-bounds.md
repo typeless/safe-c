@@ -507,22 +507,24 @@ when nothing the call or store writes can overlap it:
 - Which locals a pointer may reach is one answer, made in one walk of
   the body: a local whose address is taken, or with an array in it that
   becomes a pointer other than to be subscripted, through `.` members of
-  structs and unions, and in the size of a variable-length array type a
-  `sizeof` evaluates. Every store, call and declaration kill asks it, and
-  so does the test that keeps a path in a local's own storage (`s.f`, and
-  `t->f` of a local array `t`) across a store or call. A
-  decayed array still keeps its own facts (its terminator after
-  `snprintf`): a store through a pointer reaches them through the
-  pointer's objects. Before 2026-12-15 the answer was two sets that each
-  kill site tested on its own: an assignment to a whole local (`s = o`)
-  asked only the first, so a fact on `*p` with `p = s.arr` held across it
-  (deref_after_struct_assignment); and the decay walk stopped at a union
-  member, so `deref_after_redeclaration` with the array in a union was
-  accepted (deref_after_union_redeclaration); `t->n` of a local array of
-  structs held across a call given `t` (field_of_array_after_call) and a
-  store through `&t->n` (field_of_array_after_store); and a decay in
-  `sizeof(int[(r = t, n)])` was no escape
-  (deref_after_decay_in_vla_sizeof).
+  structs and unions, including in the size of a variable-length array
+  type a `sizeof` evaluates and in a `sizeof` operand of such a type.
+  Every store, call and declaration kill asks it, and so does the test
+  that keeps a path in a local's own storage (`s.f`, and `t->f` of a
+  local array `t`) across a store or call. A decayed array still keeps
+  its own facts (its terminator after `snprintf`): a store through a
+  pointer reaches them through the pointer's objects. Before 2026-12-15
+  the answer was two sets that each kill site tested on its own: an
+  assignment to a whole local (`s = o`) asked only the first, so a fact
+  on `*p` with `p = s.arr` held across it (deref_after_struct_assignment);
+  the decay walk stopped at a union member, so `deref_after_redeclaration`
+  with the array in a union was accepted (deref_after_union_redeclaration);
+  and the keep test asked neither, so `t->n` of a local array of structs
+  held across a call given `t` (field_of_array_after_call) and a store
+  through `&t->n` (field_of_array_after_store). The first version of the
+  one walk skipped every `sizeof`, so a decay in `sizeof(int[(r = t, n)])`
+  or `sizeof(*(r = t, vl))` was no escape for a day
+  (deref_after_decay_in_vla_sizeof, deref_after_decay_in_vla_operand).
 - A CFG element of a class that no kill arm names and that is not on the
   reviewed list of classes that write nothing (reads, casts, literals,
   operators other than assignment and increment, returns, an

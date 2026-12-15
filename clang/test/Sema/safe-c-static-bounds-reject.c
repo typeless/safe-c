@@ -1678,3 +1678,24 @@ again:;
     return 0;
   goto again;
 }
+int deref_after_decay_in_vla_operand(int k, int n) {
+  int a[4] = {0, 0, 0, 0};
+  int s0[2] = {0, 0};
+  int *r = s0;
+  if (n < 1 || n > 4)
+    return 0;
+  if (*r < 0 || *r >= 4)
+    return 0;
+again:;
+  int t[2] = {9, 9};
+  if (k)
+    return a[*r]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  k = 1;
+  int vl[n][n];
+  unsigned long sz = sizeof(*(r = t, vl));
+  (void)sz;
+  *r = 2;
+  if (*r < 0 || *r >= 4)
+    return 0;
+  goto again;
+}

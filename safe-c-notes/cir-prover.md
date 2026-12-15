@@ -207,15 +207,19 @@ element that reached no arm over the lit suite, the ports and the corpus
 (110) and `VAArgExpr` (6), and an atomic store was a hole (two lit
 cases). Census 739 after both steps.
 
-A review of both steps found two more forms of the same class, older
-than A, each fixed with a lit case run accepted first. The store and call
+A review of both steps found two more forms of the same class, each
+fixed with a lit case run accepted first. The store and call
 kills kept a path in a local's own storage when the root was not a
 pointer, without asking the escape answer, so `t->n` of a local array of
 structs `t` held across `set(t, k)` and across a store through
 `q = &t->n`; both now ask `privatePath`, which asks `pointerReaches`. And
 the Collector's walk skipped every `sizeof` operand, though a
 variable-length array type in one has its size evaluated: `r = t` in
-`sizeof(int[(r = t, n)])` was no escape; the walk now visits those size
+`sizeof(int[(r = t, n)])` was no escape (the path keep test is older
+than A; the `sizeof` gap was A's: `findEscapes` walked a `sizeof`'s
+children, which are its operand expression and the size of a VLA type
+written directly, and the Collector's walk returned at every `sizeof`;
+9f41191 rejects both programs); the walk now visits those size
 expressions, as the CFG adds them (a `sizeof` of a type, through array
 types written directly: `FindVA`, CFG.cpp); visiting more (a pointer
 to an array, `_Alignof`) made obligations the CFG never reaches,
@@ -227,10 +231,11 @@ in `sizeof(*(i = 9, vl))` with `vl` a VLA of VLAs, in
 `typeof(*(i = 9, vl)) row;`, and in `sizeof(__typeof__(int[(i = 9, n)]))`
 is accepted, and plain clang reads `a[9]` after each (programs in the
 session scratchpad `sc-probe`, vla_operand.c, vla_typeof.c,
-vla_typeof2.c); so is a store through a pointer there. The decay in
-`sizeof(*(r = t, vl))` is no escape either, so a redeclared `t` keeps
-`*r`'s fact: a walk of the operand would record it, and would also
-collect obligations inside it that the CFG never reaches. Not fixed.
+vla_typeof2.c); so is a store through a pointer there, and an access
+there fails the build ("unproven bounds check reached code generation").
+Not fixed. A decay in such an operand (`sizeof(*(r = t, vl))`) is an
+escape: the walk records the decays of a `sizeof` operand of variably
+modified type, and classifies no obligation there.
 The offsetof index and block bodies, which the walk also skips, are
 refused by Safe C elsewhere.
 
