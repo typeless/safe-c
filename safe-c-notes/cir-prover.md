@@ -250,7 +250,20 @@ taken in a `sizeof` operand of such a type is an escape: the walk
 records both there and classifies no obligation.
 
 Open, not fixed: a write of a local or a parameter there, which no
-memory kill reaches. Accepted, and plain clang prints `i=9`:
+memory kill reaches; and an address taken or an array decayed there
+outside a `sizeof` operand, in any `typeof`, typedef or declaration form,
+such as `typeof(vl[(r = &t[0], 0)]) row;`, `typeof(vl[(r = t, 0)]) row;`,
+`typedef int (*PT)[(r = &t[0], n)];`, in `_Countof(int[(r = &t[0], n)])`
+or in `sizeof(__typeof__(int[(r = &t[0], n)]))`, which no escape walk
+reaches, so a redeclared `t` keeps `*r`'s fact (plain clang reads
+`*r = 9`). Clearing every fact at such an element, as a throwaway
+build did, rejects the local writes but not the escapes: with
+`int *__single r` the loop form stays accepted. Measured on the same
+throwaway build, a rule that rejects a
+write in an expression evaluated for a variably modified type would
+fire on no port, on 19 corpus programs that are rejected already, and
+on the lit cases of this section; a volatile read in a size must not
+count as a write there. Accepted, and plain clang prints `i=9`:
 
 ```c
 int f(int n) {
