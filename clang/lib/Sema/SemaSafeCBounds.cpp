@@ -5936,8 +5936,8 @@ private:
     return false;
   }
 
-  /// E has side effects, counting those of the variably modified types in
-  /// it, which HasSideEffects skips.
+  /// E has side effects, counting those of the variably modified types and
+  /// the inline assembly in it, which HasSideEffects skips.
   bool evaluatesWrite(const Expr *E) const {
     return E->HasSideEffects(Ctx) || nestedTypeWrites(E);
   }
@@ -5945,6 +5945,8 @@ private:
   bool nestedTypeWrites(const Stmt *S) const {
     if (!S)
       return false;
+    if (isa<GCCAsmStmt, MSAsmStmt>(S))
+      return true;
     if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
       return (UE->getKind() == UETT_SizeOf ||
               UE->getKind() == UETT_CountOf) &&

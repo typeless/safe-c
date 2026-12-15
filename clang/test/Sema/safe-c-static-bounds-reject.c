@@ -1764,3 +1764,14 @@ int deref_after_store_in_nested_vla_operand(int n, int *p) {
   (void)sz;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+int deref_after_asm_in_vla_operand(int n, int *p) {
+  int a[4] = {0, 0, 0, 0};
+  if (n < 1 || n > 4)
+    return 0;
+  if (*p < 0 || *p >= 4)
+    return 0;
+  int vl[n][n];
+  unsigned long sz = sizeof(*({ __unsafe { __asm__("" : "=m"(*p)); } vl; }));
+  (void)sz;
+  return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

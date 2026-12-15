@@ -235,8 +235,9 @@ prover sees no other side effect there. `unknownWrite` named
 error: a store `*p = 9` in `sizeof(vl[(*p = 9, 0)])` (with
 `int vl[n][n]`) kept `*p`'s fact. Such an element now kills every
 memory fact when an expression CodeGen evaluates there has side effects,
-counting the variably modified types nested in it, which
-`HasSideEffects` skips (deref_after_store_in_vla_operand,
+counting the variably modified types and the inline assembly nested in
+it, which `HasSideEffects` skips (deref_after_asm_in_vla_operand,
+deref_after_store_in_vla_operand,
 deref_after_store_in_vla_typeof, deref_after_store_in_nested_vla_sizeof,
 deref_after_store_in_nested_vla_operand);
 `int vl[m]` keeps them (field_after_vla_declaration); census 739. Safe C
