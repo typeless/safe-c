@@ -60,13 +60,18 @@ splits all 964.)
 - R7 (user, 2026-12-15): "user-stated facts for loop invariants shall be
   supported (But _Where is not the best keyword choice imo)". It reverses
   the 2026-12-14 exclusion and narrows R3 for loops: a fact the user
-  states at a loop is proven, not assumed (on entry, and after each pass
-  of the body from the fact and the loop's test), and then holds at the
-  head. `_Where` stays removed as a statement anywhere (static-bounds.md,
-  Stated facts (removed)). Keyword (user, 2026-12-15, "option 1
-  agreed"): `_Invariant(cond)` in loop position, as in
-  `while (i < n) _Invariant(i <= len) { ... }`; the position separates it
-  from a struct's `_Invariant`.
+  states in a loop is proven, not assumed, and then holds where it is
+  written. `_Where` stays removed as a statement anywhere
+  (static-bounds.md, Stated facts (removed)). Keyword (user, 2026-12-15,
+  "option 1 agreed"): `_Invariant`, whose position separates it from a
+  struct's. Placement (user, 2026-12-15, "the body form agreed", after a
+  comparison with SPARK's `pragma Loop_Invariant`): a statement
+  `_Invariant(cond);` at the top level of the loop body, as in
+  `for (;;) { c = next(); if (!c) break; _Invariant(i <= len); ... }`.
+  It is proven where it is written, on the first arrival from the loop
+  entry and on each arrival after a pass; it need not hold on entry to
+  the loop or where the loop exits before it. Every pass of the loop
+  goes through it (no `goto` around it).
 
 Constraints the plan keeps: proofs come from the source only, and an
 unproven access is an error that names the check to write
