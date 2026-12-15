@@ -63,7 +63,10 @@ splits all 964.)
   states at a loop is proven, not assumed (on entry, and after each pass
   of the body from the fact and the loop's test), and then holds at the
   head. `_Where` stays removed as a statement anywhere (static-bounds.md,
-  Stated facts (removed)); the keyword is open.
+  Stated facts (removed)). Keyword (user, 2026-12-15, "option 1
+  agreed"): `_Invariant(cond)` in loop position, as in
+  `while (i < n) _Invariant(i <= len) { ... }`; the position separates it
+  from a struct's `_Invariant`.
 
 Constraints the plan keeps: proofs come from the source only, and an
 unproven access is an error that names the check to write
@@ -296,7 +299,7 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 | Cause | Lines | Drop points |
 |---|---|---|
 | No bound on `stbi__context`'s `img_n` | 100 | stb_image 3089, 3280, 3295, 3302, 3316, 3914, 3947 and others |
-| cJSON: probed at 8a627f1, 7 lines need `output_length` bounded; neither of its terms is (the escape counter has no bound, and the distance to the NUL has none for an `__indexable` copy), and the sum given to `ensure` can wrap; a check that can fail closes them (cJSON third edit, 121 to 114), and the cause read before, a pointer difference, is refuted as the whole cause (a reduced copy with a `__counted_by` input proves). The NUL walk through an `__indexable` copy (a sentinel) closes by an index against `strlen` (cJSON fourth edit, 114 to 104). Left: the copy loop's writes, whose bound relates the escapes of two loops (a user loop invariant, out of scope); the walk's reads were `gone` lines, not lines of this row | 9 | cJSON 1153 |
+| cJSON: probed at 8a627f1, 7 lines need `output_length` bounded; neither of its terms is (the escape counter has no bound, and the distance to the NUL has none for an `__indexable` copy), and the sum given to `ensure` can wrap; a check that can fail closes them (cJSON third edit, 121 to 114), and the cause read before, a pointer difference, is refuted as the whole cause (a reduced copy with a `__counted_by` input proves). The NUL walk through an `__indexable` copy (a sentinel) closes by an index against `strlen` (cJSON fourth edit, 114 to 104). Left: the copy loop's writes, whose bound relates the escapes of two loops (a user loop invariant, R7); the walk's reads were `gone` lines, not lines of this row | 9 | cJSON 1153 |
 | A sentinel in the array ends the loop (array contents) | 11 | stb_image 2008, 2020, 2109, 4269 |
 | Products or strides (`v += 8` with `i`; not isolated: `v = val + i*8` changes the text to "does not know the bounds of 'v'") | 8 | stb_image 2484 |
 | Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 and puff 696 also need a sum; not isolated) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |
