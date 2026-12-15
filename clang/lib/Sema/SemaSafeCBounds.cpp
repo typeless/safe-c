@@ -1263,17 +1263,13 @@ public:
     if (!S || !Seen.insert(S).second)
       return;
     if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
-      QualType T = UE->getTypeOfArgument();
-      while (true) {
-        if (const ArrayType *AT = T->getAsArrayTypeUnsafe()) {
+      if (UE->getKind() == UETT_SizeOf && UE->isArgumentType())
+        for (const auto *AT =
+                 dyn_cast<ArrayType>(UE->getArgumentType().getTypePtr());
+             AT; AT = dyn_cast<ArrayType>(AT->getElementType().getTypePtr()))
           if (const auto *VAT = dyn_cast<VariableArrayType>(AT))
             walk(VAT->getSizeExpr(), S);
-          T = AT->getElementType();
-        } else if (T->isPointerType())
-          T = T->getPointeeType();
-        else
-          return;
-      }
+      return;
     }
     if (isa<OffsetOfExpr, BlockExpr>(S))
       return;

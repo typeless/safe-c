@@ -216,7 +216,23 @@ structs `t` held across `set(t, k)` and across a store through
 the Collector's walk skipped every `sizeof` operand, though a
 variable-length array type in one has its size evaluated: `r = t` in
 `sizeof(int[(r = t, n)])` was no escape; the walk now visits those size
-expressions. Census 739.
+expressions, as the CFG adds them (a `sizeof` of a type, through array
+types written directly: `FindVA`, CFG.cpp); visiting more (a pointer
+to an array, `_Alignof`) made obligations the CFG never reaches,
+rejected as unknown bounds. Census 739.
+
+Open, found by the second review: an expression CodeGen evaluates and the
+CFG does not hold, so the prover never sees its side effects. `i = 9`
+in `sizeof(*(i = 9, vl))` with `vl` a VLA of VLAs, in
+`typeof(*(i = 9, vl)) row;`, and in `sizeof(__typeof__(int[(i = 9, n)]))`
+is accepted, and plain clang reads `a[9]` after each (programs in the
+session scratchpad `sc-probe`, vla_operand.c, vla_typeof.c,
+vla_typeof2.c); so is a store through a pointer there. The decay in
+`sizeof(*(r = t, vl))` is no escape either, so a redeclared `t` keeps
+`*r`'s fact: a walk of the operand would record it, and would also
+collect obligations inside it that the CFG never reaches. Not fixed.
+The offsetof index and block bodies, which the walk also skips, are
+refused by Safe C elsewhere.
 
 ## Not taken
 

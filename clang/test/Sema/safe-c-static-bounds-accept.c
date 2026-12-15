@@ -1225,3 +1225,10 @@ int many_independent_flags(const unsigned char *__counted_by(n) p, unsigned long
     s += p[7];
   return s;
 }
+
+// Only a sizeof of an array type evaluates its sizes: the sizes in a
+// pointer to one, or in _Alignof's operand, never run.
+unsigned long size_of_vla_type(void) {
+  int m[4] = {1, 2, 3, 4};
+  return sizeof(int[m[0]]) + sizeof(int(*)[m[0]]) + _Alignof(int[m[0]]);
+}
