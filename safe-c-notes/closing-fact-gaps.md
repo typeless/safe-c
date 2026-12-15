@@ -45,8 +45,8 @@ splits all 964.)
   congruence and bit-field domains; wrapped intervals; octagons or
   zones on small variable packs; array partitioning and content
   domains; trace partitioning; widening thresholds, delayed widening,
-  narrowing and lookahead widening; user loop invariants (excluded, see
-  Excluded); SSA form for locals; an SMT query as a fallback.
+  narrowing and lookahead widening; user loop invariants (R7); SSA form
+  for locals; an SMT query as a fallback.
 - R3 (static-bounds.md, Stated facts (removed); user, 2026-12-12): "If
   there needs a proof/fact, it should be provided by a dominating node
   (like a if control statement)".
@@ -57,6 +57,13 @@ splits all 964.)
   before fixing; never patch by assumption."
 - R6 (user, 2026-12-14): "Lean first", answering "A Lean proof before an
   element that keeps more facts".
+- R7 (user, 2026-12-15): "user-stated facts for loop invariants shall be
+  supported (But _Where is not the best keyword choice imo)". It reverses
+  the 2026-12-14 exclusion and narrows R3 for loops: a fact the user
+  states at a loop is proven, not assumed (on entry, and after each pass
+  of the body from the fact and the loop's test), and then holds at the
+  head. `_Where` stays removed as a statement anywhere (static-bounds.md,
+  Stated facts (removed)); the keyword is open.
 
 Constraints the plan keeps: proofs come from the source only, and an
 unproven access is an error that names the check to write
@@ -374,8 +381,5 @@ is unproven with no product, a gap of its own.
 
 ## Excluded
 
-User loop invariants (user, 2026-12-14: "A. _Where is dropped", choosing
-to exclude them under R3). A loop the prover cannot prove needs a check
-written in the code. If Phase 0 finds a site whose needed fact is in the
-domain, is not a fact on memory, and no automatic element finds, the
-question goes back to the user with that site.
+Nothing at present. User loop invariants were excluded from 2026-12-14
+("A. _Where is dropped") to 2026-12-15, when R7 brought them back.
