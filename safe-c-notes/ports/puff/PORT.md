@@ -65,3 +65,14 @@ follow port-specification.md.
 | Left, sum of two variables | 190:35 (the read `s->in[s->incnt++]`), 190:49 (its invariant write) and 194 (`s->incnt += len`): after `inlen - incnt >= len`, `while (len--)` steps `incnt` and `len` together; 190:13 (`s->out[s->outcnt++]`) needs the same of `outcnt` and `outlen` |
 | Left, a relation no annotation states | 474: `outcnt <= outlen` holds only while `out != NULL`; with `out == NULL` puff counts the output and `outcnt` passes `outlen` |
 | Against the original (`test/diff.c`) | 20,000 of 20,000 the same |
+
+## Static bounds (2026-12-15)
+
+16 sites are unproven, 21 before.
+
+| | |
+|---|---|
+| Edit | `safe-c/puff.c.h`, the port's first types file: `_Pre(0 <= need && need <= 13)` and `_Post(0 <= return && return <= 8191)` on `bits()`; `test-ports.sh` passes it with `-include` |
+| Cause | `bits()`'s result had no bound, so `nlen`, `ndist` and the repeat counts had none, and `index + symbol <= nlen + ndist` could not hold; the prover proves the `_Post` from the mask `(1L << need) - 1` once a shift of a constant by a bounded count is bounded |
+| Closes | 515, 716, 722, 732, 741 |
+| Left | 697: `ncode = bits(s, 4) + 4` needs the result below `1 << need`, which a `_Post` cannot state |

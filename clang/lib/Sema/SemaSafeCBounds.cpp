@@ -3879,6 +3879,24 @@ private:
         }
       return Term::var(T);
     }
+    case BO_Shl:
+    case BO_ShlAssign: {
+      // c << n for a constant c >= 0 is in [c << lo, c << hi] when n is in
+      // [lo, hi] and c << hi stays below the type's maximum.
+      VarId T = tempFor(Key, Ty);
+      addRange(T, Ty);
+      if (!L.isConst() || L.C < 0 || !R.Known || R.V == Zero || R.S != 1)
+        return Term::var(T);
+      auto Lo = St->lb(R.V), Hi = St->ub(R.V);
+      int64_t NLo, NHi;
+      if (!Lo || !Hi || addOv(*Lo, R.C, NLo) || addOv(*Hi, R.C, NHi) ||
+          NLo < 0 || NHi >= 62 || (L.C >> (62 - NHi)) != 0 ||
+          (L.C << NHi) > typeMax(Ty))
+        return Term::var(T);
+      assertLE(Term::cst(L.C << NLo), Term::var(T), 0);
+      assertLE(Term::var(T), Term::cst(L.C << NHi), 0);
+      return Term::var(T);
+    }
     case BO_Div:
     case BO_DivAssign:
     case BO_Shr:

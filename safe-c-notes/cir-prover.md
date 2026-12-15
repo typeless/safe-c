@@ -341,3 +341,10 @@ assignment (the probe failed earlier).
 - Whether CIR and classic CodeGen order unsequenced operands the same
   way (the user left unsequenced code accepted); the Sema CFG has the
   same question.
+- Two front-end crashes the rule's review found (2026-12-15, at
+  bda9625; not caused by the rule, the stacks are in Sema before the
+  checker), each with `int a[4];` and `int i = 0;` in `f(int n)`:
+  `int vl[n][n]; sizeof(vl[__builtin_memset(&i, 9, 4) != 0])` crashes
+  in `TreeTransform<FieldRebinder>::TransformOffsetOfExpr`, reached from
+  `TransformToPotentiallyEvaluated`; `int (*q)(int x[(i=9,n)]) = 0;`
+  crashes in `Sema::ActOnPopScope` (`DiagnoseUnusedButSetDecl`).

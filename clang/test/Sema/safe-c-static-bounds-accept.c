@@ -50,6 +50,22 @@ int remainder_and_mask(unsigned x, int c) {
   return a[x % 10] + b[x & 15] + t[(unsigned char)c];
 }
 
+// A constant shifted by a bounded count, and a mask made from it.
+int shifted_mask(long val, int need) {
+  int t[8192] = {0};
+  if (need < 0 || need > 13)
+    return 0;
+  return t[(1 << need) - 1] + t[(int)(val & ((1L << need) - 1))];
+}
+
+// A shift count with a constant offset, and an unsigned constant.
+int shift_count_offset(int n) {
+  int t[16] = {0};
+  if (n < 1 || n > 4)
+    return 0;
+  return t[1 << (n - 1)] + t[(1U << n) - 1];
+}
+
 // Division of a bounded index.
 int halves(int i) {
   int a[10] = {0};

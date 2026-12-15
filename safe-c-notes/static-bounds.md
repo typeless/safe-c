@@ -679,6 +679,10 @@ The value domain gained, for the same programs:
   is at most x's upper bound shifted, as `x / c` already was, so `token >>
   4` of a byte is at most 15. At or above the width the count is masked by
   the hardware (`int x >> 32` reads as x), so no such bound.
+- `c << n` for a constant c not negative and n in [lo, hi], with lo not
+  negative and `c << hi` at most its type's maximum, is in
+  [`c << lo`, `c << hi`], so `(1L << need) - 1` with need at most 13 is
+  at most 8191. A shift that could reach the sign bit gets no bound.
 - A bound on a difference `x - y` is also asserted between x and y, so it
   survives a join with a state that had no such variable; `two_before_end`
   (`i - argc == -2`, then `argv[i + 1]`) proves.

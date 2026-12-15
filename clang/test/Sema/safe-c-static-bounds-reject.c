@@ -60,6 +60,27 @@ int negative_remainder(int x) {
   return a[x % 10]; // expected-error {{Safe C cannot prove 'x % 10 >= 0'}} expected-note {{check it}}
 }
 
+int shift_past_end(int n) {
+  int a[16] = {0};
+  if (n < 0 || n > 4)
+    return 0;
+  return a[1 << n]; // expected-error {{Safe C cannot prove '1 << n < 16'}} expected-note {{check it}}
+}
+
+int shift_count_unbounded_below(int n) {
+  int a[16] = {0};
+  if (n > 3)
+    return 0;
+  return a[1 << n]; // expected-error {{for 'a[1 << n]'}} expected-note {{check it}}
+}
+
+int shift_into_sign_bit(int n) {
+  int a[16] = {0};
+  if (n < 0 || n > 31)
+    return 0;
+  return a[(1 << n) >> 28]; // expected-error {{for 'a[(1 << n) >> 28]'}} expected-note {{check it}}
+}
+
 int narrow_wrap(void) {
   int a[128] = {0};
   signed char c = 127;

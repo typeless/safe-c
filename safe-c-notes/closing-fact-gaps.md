@@ -195,13 +195,13 @@ port-specification.md's.
 
 | Port | Before | After | Edits |
 |---|---|---|---|
-| puff | 25 | 21 | an `_Invariant`, an initializer, a test rewritten so it cannot wrap |
+| puff | 25 | 21 (16 after the shift step, Phase 2) | an `_Invariant`, an initializer, a test rewritten so it cannot wrap; a `_Pre` and a `_Post` on `bits()` in its first types file |
 | cJSON | 146 | 121 (104 after a size check and an index walk, Phase 2) | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
 | inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
-| stb_image | 582 | 551 (452 after Phase 2 step 1, 418 after the element bound) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
+| stb_image | 582 | 551 (452 after Phase 2 step 1, 418 after the element bound, 412 after the shift step) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
 | lwrb | 17 | 17 | none (6 `other` errors, before and after) |
 | parson | 158 | 158 (146 after the terminator step through a field, Phase 2) | none: the invariant tried raised the count |
-| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk, 739 after the terminator step through a field) | |
+| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk, 739 after the terminator step through a field, 728 after the shift step) | |
 
 Sites left by a gap the existing annotations cannot state, read at the
 site or at the pointer's declaration:
@@ -308,7 +308,7 @@ the prover would know after the cut), then the census of that file:
 | stb_image 5209 `palette[i*4+3]` | `pal_len <= 256` on the PNG chunk loop | closes 1 (418 to 417); inductive: the only write is `c.length / 3` after `c.length > 768` returns, which the prover bounds |
 | stb_image 4475, 4482 `header[k++]` | `0 <= k && k <= 3` | closes 2, but not inductive alone; the inductive form `a->num_bits + 8*k <= 32` closes nothing (a sum of a path and a scaled local) |
 | puff 287 `*next++` | `next == h->count + len && len + left <= 14` | closes nothing (a pointer relation and a sum) |
-| puff 716, 732 `lengths[index++]` | `index + symbol + 1 <= nlen + ndist` | closes nothing (a sum of three variables) |
+| puff 716, 732 `lengths[index++]` | `index + symbol + 1 <= nlen + ndist` | closes nothing; the cause was not a sum: `bits()`'s result had no bound, and with a `_Post` on it and the shift step both close with no invariant (2026-12-15) |
 | stb_image 3224 `img_comp[which]` | `which <= s->img_n` | not a loop invariant: the head joins the entry state, which has no fact on the path |
 | cJSON 1192-1234 | the escapes of a prefix | facts on array contents |
 | the rest | | shifts, products, sentinels, call kills inside the body, no check in the source |
@@ -328,10 +328,10 @@ The `carried`, `unbounded` and `merge` rows hold 169 lines at
 | cJSON: probed at 8a627f1, 7 lines need `output_length` bounded; neither of its terms is (the escape counter has no bound, and the distance to the NUL has none for an `__indexable` copy), and the sum given to `ensure` can wrap; a check that can fail closes them (cJSON third edit, 121 to 114), and the cause read before, a pointer difference, is refuted as the whole cause (a reduced copy with a `__counted_by` input proves). The NUL walk through an `__indexable` copy (a sentinel) closes by an index against `strlen` (cJSON fourth edit, 114 to 104). Left: the copy loop's writes, whose bound relates the escapes of two loops (a user loop invariant, R7); the walk's reads were `gone` lines, not lines of this row | 9 | cJSON 1153 |
 | A sentinel in the array ends the loop (array contents) | 11 | stb_image 2008, 2020, 2109, 4269 |
 | Products or strides (`v += 8` with `i`; not isolated: `v = val + i*8` changes the text to "does not know the bounds of 'v'") | 8 | stb_image 2484 |
-| Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 and puff 696 also need a sum; not isolated) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |
+| Shifts: `1 << x`, `2 << (x & 7)`, and the bound of `stbi__zreceive`'s and `bits`'s result, a mask `(1 << n) - 1` (4436 also needs a sum, not isolated; puff 696 needs the result below `1 << need`, which a `_Post` cannot state). Built 2026-12-15 as the shift step: a constant shifted by a bounded count; with `bits()`'s `_Post` it closes stb_image 6428, 6477, 6478, 6542, 6543, 6680 and puff 515, 716, 722, 732, 741 (739 to 728) | 8 | stb_image 4429, 4436, 6393, 6476; puff 696 |
 | cJSON: the count `n + 1` can wrap | 5 | cJSON 443 |
 | A strict bound from `!=` after a search loop: the field's invariant is not in the state before the loop, whose first read of the field is its own test (array-contents-element.md) | 5 | stb_image 3220 (4 lines), and the store at 3226 the element bound opened; a probe with a read of `s->img_n` before the loop and the element wrapped in a struct gave 413, not yet measured with the element bound |
-| Sums of two variables | 3 | puff 284, 731 |
+| Sums of two variables | 3 | puff 284, 731 (731 closed by the shift step with no sum, 2026-12-15) |
 | `scan_n` written before its check | 3 | stb_image 2976, 3046, 3217 |
 | No check in the source | 3 | stb_image 6536 |
 | A counter with no bound of its own, tied to another (`k++` while `num_bits -= 8`) | 2 | stb_image 4474 |
