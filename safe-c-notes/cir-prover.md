@@ -1,6 +1,8 @@
 # A bounds prover on ClangIR (investigation)
 
-Status, 2026-12-15: an investigation. Nothing here is built. It answers the
+Status, 2026-12-15: an investigation of the prover at 9f41191, whose line
+numbers and set names the sections up to Verdicts use; candidate A was
+then approved and built (Decision and build). It answers the
 user's question "if we make the prover work on the CIR level, the
 structure of data and control flow seem more explicit. Am I missing
 something?" and "lets investigate a CIR design for the prover".
@@ -27,8 +29,8 @@ the struct assignment run with plain clang reads index 9 of `a[4]`):
 | a fact on `*r` kept across an initialized local array declared again (`deref_after_redeclaration`, 9f41191) | the same, in `transfer`'s `DeclStmt` arm |
 | a fact on `*q` kept across a compound literal run again (`deref_after_literal`, 9f41191) | no arm: the element killed nothing |
 | facts on `r->n` with `volatile struct box *r` (`volatile_pointee`, 9f41191) | `pathKey` tested the field's declared type, not the access type |
-| a fact on `*p`, `p = s.arr`, kept across `s = o` (open) | the assignment arm kills a bare local's paths only when `isLocal` is false, and `isLocal` does not read `ArrayEscaped` (:6025, :1718-1723) |
-| `deref_after_redeclaration` with a union holding the array (open) | `localRoot` returns null through a union member (:4717), so `findEscapes` records no escape (:4750) |
+| a fact on `*p`, `p = s.arr`, kept across `s = o` (open at 9f41191) | the assignment arm kills a bare local's paths only when `isLocal` is false, and `isLocal` does not read `ArrayEscaped` (:6025, :1718-1723) |
+| `deref_after_redeclaration` with a union holding the array (open at 9f41191) | `localRoot` returns null through a union member (:4717), so `findEscapes` records no escape (:4750) |
 
 Four are an escape answer that says "private" for a local that escaped:
 a kill site that asked one set and not the other, or a list of escaping
@@ -122,7 +124,6 @@ reaches one of the six.
   statement class; a class not on a reviewed list of classes that write
   nothing kills every memory fact. The volatile test on the access type
   is built (9f41191).
-  The volatile test on the access type is built (9f41191).
 - **B. A prover on CIR.** CIRGen emits one marker op per access
   obligation (12 kinds), with an identity that maps to the `Expr` and the
   operands the proof needs (pointer, index, count or terminator, as
@@ -205,6 +206,17 @@ element that reached no arm over the lit suite, the ports and the corpus
 (89 class and operator keys); the writers among them were `AtomicExpr`
 (110) and `VAArgExpr` (6), and an atomic store was a hole (two lit
 cases). Census 739 after both steps.
+
+A review of both steps found two more forms of the same class, older
+than A, each fixed with a lit case run accepted first. The store and call
+kills kept a path in a local's own storage when the root was not a
+pointer, without asking the escape answer, so `t->n` of a local array of
+structs `t` held across `set(t, k)` and across a store through
+`q = &t->n`; both now ask `privatePath`, which asks `pointerReaches`. And
+the Collector's walk skipped every `sizeof` operand, though a
+variable-length array type in one has its size evaluated: `r = t` in
+`sizeof(int[(r = t, n)])` was no escape; the walk now visits those size
+expressions. Census 739.
 
 ## Not taken
 

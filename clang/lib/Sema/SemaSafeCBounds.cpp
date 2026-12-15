@@ -1262,7 +1262,20 @@ public:
   void walk(const Stmt *S, const Stmt *Parent) {
     if (!S || !Seen.insert(S).second)
       return;
-    if (isa<UnaryExprOrTypeTraitExpr, OffsetOfExpr, BlockExpr>(S))
+    if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
+      QualType T = UE->getTypeOfArgument();
+      while (true) {
+        if (const ArrayType *AT = T->getAsArrayTypeUnsafe()) {
+          if (const auto *VAT = dyn_cast<VariableArrayType>(AT))
+            walk(VAT->getSizeExpr(), S);
+          T = AT->getElementType();
+        } else if (T->isPointerType())
+          T = T->getPointeeType();
+        else
+          return;
+      }
+    }
+    if (isa<OffsetOfExpr, BlockExpr>(S))
       return;
     if (const auto *RS = dyn_cast<ReturnStmt>(S))
       Returns.push_back(RS);
@@ -1739,6 +1752,12 @@ private:
   }
   bool pointerReaches(const VarDecl *VD) const {
     return !isLocal(VD) || Col.PointerReachable.count(VD);
+  }
+  /// I is a path in a local's own storage ('s.f', 't->f' of an array t)
+  /// that no pointer reaches: no call or store through a pointer writes it.
+  bool privatePath(const VarInfo &I) const {
+    return !I.Deref && I.Root && !I.Root->getType()->isPointerType() &&
+           !pointerReaches(I.Root);
   }
   std::optional<VarId> intVar(const VarDecl *VD) {
     if (!isLocal(VD) || !VD->getType()->isIntegralOrEnumerationType() ||
@@ -2556,8 +2575,7 @@ private:
     if (W == LibcWrites::Unknown || InUnsafeCode)
       return killPaths(
           [&](const VarInfo &I) {
-            return InUnsafeCode || !I.Root ||
-                   I.Root->getType()->isPointerType() || I.Deref;
+            return InUnsafeCode || !privatePath(I);
           },
           KillCause::CallOrStore);
     killPaths([](const VarInfo &I) { return I.Deref; },
@@ -5635,9 +5653,7 @@ private:
     killPaths([&](const VarInfo &I) {
       if (InUnsafeCode)
         return true;
-      // A field of a local struct whose address is never taken (isLocal):
-      // no pointer reaches its bytes.
-      if (!I.Deref && I.Root && !I.Root->getType()->isPointerType())
+      if (privatePath(I))
         return false;
       if (Fresh && outsideFresh(I))
         return false;

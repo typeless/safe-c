@@ -1639,3 +1639,42 @@ int read_after_atomic_store(struct atomic_box *r, _Atomic int *q) {
   atomic_store(q, 9);
   return a[r->m]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+struct boxed_count { int n; };
+void set_count(struct boxed_count *b, int k);
+int field_of_array_after_call(int k) {
+  int a[4] = {0, 0, 0, 0};
+  struct boxed_count t[2] = {{0}, {0}};
+  if (t->n < 0 || t->n >= 4)
+    return 0;
+  set_count(t, k);
+  return a[t->n]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+int field_of_array_after_store(int k) {
+  int a[4] = {0, 0, 0, 0};
+  struct boxed_count t[2] = {{0}, {0}};
+  int *q = &t->n;
+  if (t->n < 0 || t->n >= 4)
+    return 0;
+  *q = k;
+  return a[t->n]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+int deref_after_decay_in_vla_sizeof(int k, int n) {
+  int a[4] = {0, 0, 0, 0};
+  int s0[2] = {0, 0};
+  int *r = s0;
+  if (n < 1 || n > 4)
+    return 0;
+  if (*r < 0 || *r >= 4)
+    return 0;
+again:;
+  int t[2] = {9, 9};
+  if (k)
+    return a[*r]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+  k = 1;
+  unsigned long sz = sizeof(int[(r = t, n)]);
+  (void)sz;
+  *r = 2;
+  if (*r < 0 || *r >= 4)
+    return 0;
+  goto again;
+}
