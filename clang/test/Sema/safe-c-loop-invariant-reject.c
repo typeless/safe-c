@@ -187,6 +187,21 @@ out:
   goto again;
 }
 
+int names_no_operand(unsigned k) {
+  while (k--) {
+    _Invariant(1 <= 2); // expected-error {{this comparison names no local or parameter, so it says nothing about the loop}}
+  }
+  return 0;
+}
+
+int volatile_operand(unsigned k) {
+  volatile unsigned v = 0;
+  while (k--) {
+    _Invariant(v <= 4); // expected-error {{'v' cannot be in an _Invariant: it is volatile or atomic}}
+  }
+  return 0;
+}
+
 int on_declaration(unsigned n) {
   while (n--) {
     _Invariant(n <= 15) int j = 0; // expected-error {{'_Invariant' attribute only applies to structs and empty statements}}

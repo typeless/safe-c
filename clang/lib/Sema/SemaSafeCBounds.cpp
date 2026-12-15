@@ -7114,10 +7114,13 @@ void Analyzer::run() {
     for (const Obligation &O : Col.Obls)
       if (O.Kind == OblKind::LoopInv)
         for (const CCmp &Cmp : loopCond(O.E))
-          for (const CAtom &A : Cmp.Atoms)
-            if (!A.NE)
+          for (const CAtom &A : Cmp.Atoms) {
+            int64_t Below = A.C;
+            if (!A.NE || !addOv(A.C, -1, Below))
               Record(A.X.K == CLeaf::None ? Term::cst(0) : loopLeaf(A.X),
-                     A.Y.K == CLeaf::None ? Term::cst(0) : loopLeaf(A.Y), A.C);
+                     A.Y.K == CLeaf::None ? Term::cst(0) : loopLeaf(A.Y),
+                     Below);
+          }
     dropTemps();
   }
 

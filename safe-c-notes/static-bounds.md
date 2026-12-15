@@ -412,8 +412,10 @@ body, after a `continue` of its loop, and in a loop body that holds a
 label (a `goto` could skip it); every pass goes through it. It need not
 hold on entry to the loop or where the loop exits before it. Under
 `-fsafe-c-bounds=runtime` nothing proves it and nothing relies on it.
-In an `__unsafe` block it is not proven, as nothing there is; no fact
-from it reaches the code after the block.
+In an `__unsafe` block it is not proven and is still known after it,
+the code after the block included: as for the other contracts, keeping it
+there is the programmer's job. Unlike a `_Pre` or `_Post`, nothing on the
+safe side checks it, so it is an assumption for the rest of the function.
 
 ### Library facts
 

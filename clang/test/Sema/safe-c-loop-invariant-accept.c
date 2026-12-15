@@ -104,3 +104,28 @@ int case_reset(unsigned k) {
   }
   return s;
 }
+
+// An atom '!=' bounds the head's join as '<' does.
+int skip_four(unsigned k) {
+  int a[4] = {0};
+  unsigned i = 0;
+  int s = 0;
+  while (k--) {
+    _Invariant(i != 4 && i <= 4);
+    s += a[i];
+    i = 1;
+  }
+  return s;
+}
+
+// In __unsafe code the invariant is trusted, as the other contracts are.
+int trusted(unsigned i) {
+  int a[4] = {0};
+  __unsafe {
+    for (;;) {
+      _Invariant(i <= 3);
+      break;
+    }
+  }
+  return a[i];
+}

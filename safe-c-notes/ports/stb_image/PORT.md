@@ -225,11 +225,11 @@ Sixth edit, 452 to 418: bounds each element of the scan's component order, with 
 | Opens | 1. 3226 stores `which` to `z->order[i]`; `which < 4` holds after the search loop at 3220 (`which <= s->img_n` from the loop, `which != s->img_n` from the test at 3223, and `img_n <= 4`), but the field's invariant is not in the state before the loop, whose first read of `s->img_n` is its own test (array-contents-element.md) |
 | Not reached | 12 errors on lines 2955 to 3058 need bounds on `ha`, `hd` and `tq`, fields of an `img_comp[]` element, stored before they are tested (3224, 3225, 3288) |
 
-Seventh edit, 412 to 411: a loop invariant (static-bounds.md, Loop invariants).
+Seventh edit, 412 to 409: a loop invariant (static-bounds.md, Loop invariants).
 
 | | |
 |---|---|
-| Edit | `_Invariant(pal_len <= 256);` at the top of the PNG chunk loop (5148) |
-| Cause | the PLTE chunk sets `pal_len = c.length / 3` after `c.length > 256*3` returns, and the tRNS chunk of a later pass indexes `palette[i*4+3]` for `i < c.length <= pal_len`; the loop head's join dropped the bound |
-| Closes | 1: 5210 (`palette[i*4+3]`) |
+| Edit | `_Invariant(pal_len <= 256 && pal_img_n <= 4);` at the top of the PNG chunk loop (5148) |
+| Cause | the PLTE chunk sets `pal_len = c.length / 3` after `c.length > 256*3` returns, and the tRNS chunk of a later pass indexes `palette[i*4+3]` for `i < c.length <= pal_len`; the IHDR and tRNS chunks set `pal_img_n` to 3 or 4, and a later pass stores it to `s->img_n`, whose invariant needs at most 4. The loop head's join dropped both bounds |
+| Closes | 3: 5210 (`palette[i*4+3]`); 5235 and 5293 (`s->img_n = pal_img_n`, two of the sites the fifth edit opened) |
 | Opens | none |
