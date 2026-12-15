@@ -516,6 +516,16 @@ when nothing the call or store writes can overlap it:
   (deref_after_struct_assignment); and the decay walk stopped at a union
   member, so `deref_after_redeclaration` with the array in a union was
   accepted (deref_after_union_redeclaration).
+- A CFG element of a class that no kill arm names and that is not on the
+  reviewed list of classes that write nothing (reads, casts, literals,
+  operators other than assignment and increment, returns, an
+  initializer's parts) kills every path and terminator fact, as inline
+  assembly does. Before 2026-12-15 such an element killed nothing: an
+  `atomic_store` through a pointer kept the fact on `r->m` it may write
+  (read_after_atomic_store) and the fact that a string's first byte is
+  not the terminator (step_after_atomic_store). Over the lit suite, the
+  ports and the corpus, the classes that write and reached no arm were
+  atomic operations and `va_arg`; the ports' count did not change.
 
 The value domain gained, for the same programs:
 

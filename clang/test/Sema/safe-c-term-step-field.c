@@ -219,3 +219,13 @@ void volatile_reader(volatile struct reader *r) {
     return;
   r->p++; // expected-error {{Safe C cannot prove 'r->p++' does not step past the terminator}}
 }
+#include <stdatomic.h>
+void step_after_atomic_store(void) {
+  char b[__null_terminated 2] = "x";
+  const char *__null_terminated p = b;
+  _Atomic char *__single q = (_Atomic char *)b;
+  if (*p != 'x')
+    return;
+  atomic_store(q, 0);
+  p++; // expected-error {{Safe C cannot prove 'p++' does not step past the terminator}}
+}

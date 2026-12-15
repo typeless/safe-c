@@ -197,8 +197,14 @@ in one point: `isLocal` does not ask the answer. With the decay folded in,
 decayed array would no longer be tracked; `isLocal` stays the question
 whether a local's facts live in the state, and `pointerReaches` the
 question whether a store or call may write it. It closes both open faults
-and opens no port site (census 739). Second, the closed default in the
-sorters (separate).
+and opens no port site (census 739). Second, the closed default: one
+predicate, `unknownWrite`, true for a CFG element of a class no sorter
+names and not on the reviewed list of classes that write nothing; the
+three sorters kill everything for it. The list came from logging every
+element that reached no arm over the lit suite, the ports and the corpus
+(89 class and operator keys); the writers among them were `AtomicExpr`
+(110) and `VAArgExpr` (6), and an atomic store was a hole (two lit
+cases). Census 739 after both steps.
 
 ## Not taken
 

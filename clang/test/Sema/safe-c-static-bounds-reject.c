@@ -1630,3 +1630,12 @@ int deref_after_struct_assignment(struct assigned_pair o) {
   s = o;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+#include <stdatomic.h>
+struct atomic_box { int m; };
+int read_after_atomic_store(struct atomic_box *r, _Atomic int *q) {
+  int a[4] = {0, 0, 0, 0};
+  if (r->m < 0 || r->m >= 4)
+    return 0;
+  atomic_store(q, 9);
+  return a[r->m]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

@@ -4939,7 +4939,7 @@ private:
         }
       return;
     }
-    if (isa<CompoundLiteralExpr>(S))
+    if (isa<CompoundLiteralExpr>(S) || unknownWrite(S))
       return dropStrings();
     const Expr *LHS = nullptr;
     if (const auto *BO = dyn_cast<BinaryOperator>(S);
@@ -5872,6 +5872,22 @@ private:
     dropSnapshots();
   }
 
+  /// S, a CFG element, is of a class no sorter names and not reviewed as
+  /// writing nothing: it may write any memory.
+  static bool unknownWrite(const Stmt *S) {
+    return !isa<DeclStmt, CompoundLiteralExpr, CallExpr, GCCAsmStmt,
+                MSAsmStmt, BinaryOperator, UnaryOperator, InitListExpr,
+                ImplicitValueInitExpr, NoInitExpr, DesignatedInitUpdateExpr,
+                CastExpr, DeclRefExpr, MemberExpr, ArraySubscriptExpr,
+                ExtVectorElementExpr, IntegerLiteral, FloatingLiteral,
+                CharacterLiteral, StringLiteral, PredefinedExpr,
+                AddrLabelExpr, UnaryExprOrTypeTraitExpr, OffsetOfExpr,
+                TypeTraitExpr, ConditionalOperator, BinaryConditionalOperator,
+                BoundsSafetyPointerPromotionExpr, TerminatedByFromIndexableExpr,
+                TerminatedByToIndexableExpr, GetBoundExpr, ForgePtrExpr,
+                MaterializeTemporaryExpr, StmtExpr, AttributedStmt, ReturnStmt,
+                RecoveryExpr>(S);
+  }
   const VarDecl *localDecl(const Expr *L) {
     const auto *DRE = dyn_cast<DeclRefExpr>(L->IgnoreParens());
     return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
@@ -5927,9 +5943,11 @@ private:
     }
     if (const auto *ILE = dyn_cast<InitListExpr>(St0))
       return escapeInit(ILE);
-    if (isa<GCCAsmStmt, MSAsmStmt>(St0))
+    if (isa<GCCAsmStmt, MSAsmStmt>(St0) || unknownWrite(St0)) {
+      killNuls();
       return killPaths([](const VarInfo &) { return true; },
                        KillCause::Other);
+    }
     if (!E)
       return;
     if (const auto *CL = dyn_cast<CompoundLiteralExpr>(E))
@@ -6363,6 +6381,11 @@ private:
       armDone(Elt);
       nonTermAfter(Elt);
       snprintfAfter(Elt);
+    }
+    if (unknownWrite(Elt)) {
+      for (auto &[UO, H] : HeldIncs)
+        St->kill(H.Old);
+      HeldIncs.clear();
     }
     if (const auto *E = dyn_cast<Expr>(Elt))
       if (auto K = storageKey(writtenLValue(E))) {
