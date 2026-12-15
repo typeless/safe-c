@@ -3202,16 +3202,19 @@ private:
     if (St->ub(T.V) ||
         proveLE(T.C <= 0 ? Term::var(T.V) : T, Term::cst(Big), 0))
       return true;
-    for (auto &[K, C] : St->D) {
-      if (State::fst(K) != T.V || State::snd(K) == Zero)
-        continue;
-      VarId Y = State::snd(K);
-      int64_t R;
-      if (!addOv(C, T.C, R) && R <= 0 && !Vars[Y].Ty.isNull() &&
-          maxWithin(Vars[Y].Ty, Ty))
-        return true;
-    }
-    return false;
+    llvm::SmallVector<VarId, 4> Above;
+    for (auto &[K, C] : St->D)
+      if (State::fst(K) == T.V)
+        Above.push_back(State::snd(K));
+    if (auto It = Deps.find(T.V); It != Deps.end())
+      for (auto [Dv, C] : It->second) {
+        const DerivedInfo &I = DerivedOf.find(Dv)->second;
+        Above.push_back(I.X == T.V ? I.Y : I.X);
+      }
+    return llvm::any_of(Above, [&](VarId Y) {
+      return Y != Zero && !Vars[Y].Ty.isNull() && maxWithin(Vars[Y].Ty, Ty) &&
+             proveLE(T, Term::var(Y), 0);
+    });
   }
   /// Converting T, a value of type From, to To keeps it: To holds all of
   /// From, or From is signed and T is not negative.

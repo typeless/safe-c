@@ -195,13 +195,13 @@ port-specification.md's.
 
 | Port | Before | After | Edits |
 |---|---|---|---|
-| puff | 25 | 21 (16 after the shift step, Phase 2) | an `_Invariant`, an initializer, a test rewritten so it cannot wrap; a `_Pre` and a `_Post` on `bits()` in its first types file |
+| puff | 25 | 21 (16 after the shift step, 13 after the step through a difference, Phase 2) | an `_Invariant`, an initializer, a test rewritten so it cannot wrap; a `_Pre` and a `_Post` on `bits()` in its first types file |
 | cJSON | 146 | 121 (104 after a size check and an index walk, Phase 2) | a count on `ensure`'s result, its first test rewritten; `__single` on five locals |
 | inih | 36 | 33 | an `_Invariant`; a `_Pre` in its first types file |
 | stb_image | 582 | 551 (452 after Phase 2 step 1, 418 after the element bound, 412 after the shift step) | counts on the resample kernels' inputs; five `_Pre`; a `_Pre` on the resampler pointer; an `_Invariant` |
 | lwrb | 17 | 17 | none (6 `other` errors, before and after) |
 | parson | 158 | 158 (146 after the terminator step through a field, Phase 2) | none: the invariant tried raised the count |
-| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk, 739 after the terminator step through a field, 728 after the shift step) | |
+| total | 964 | 901 (802 after Phase 2 step 1, 768 after the element bound, 751 after cJSON's size check and index walk, 739 after the terminator step through a field, 728 after the shift step, 725 after the step through a difference) | |
 
 Sites left by a gap the existing annotations cannot state, read at the
 site or at the pointer's declaration:
@@ -316,6 +316,10 @@ the prover would know after the cut), then the census of that file:
 In the present domain R7 closes 1 port site. The others need a sum of
 two or three variables or a scaled sum (the octagon or zone row), and
 an invariant would then state the fact those elements cannot infer.
+puff 190:35, 190:49 and 194 need no invariant: with the test at 184
+rewritten (class 3) they close once a step past a bound read through a
+difference proves (sums-element.md, Step through a difference; 728 to
+725).
 
 ### Phase 2 step 1: the loop rows (2026-12-14)
 

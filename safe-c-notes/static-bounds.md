@@ -559,6 +559,11 @@ The value domain gained, for the same programs:
 - `a + b` of unsigned type does not wrap when the sum is at most a variable
   of an unsigned type no wider (`old - n + w` with `w == len - old` is at
   most `len`).
+- `x + c` in a type too wide for facts fits when it is at most a variable
+  of a type no wider: one a fact bounds x by, or one that shares a
+  derived variable with x (`incnt + 1 <= inlen` after `inlen - incnt <
+  len` and `len >= 1`, where the loop's join has dropped `incnt <=
+  inlen` itself).
 - A scaled value `k * x` fits its type only when x's bounds, scaled, do: an
   upper bound alone said nothing of the product, a hole this fixed
   (`x * 1000 < 500` with x near 2^60).

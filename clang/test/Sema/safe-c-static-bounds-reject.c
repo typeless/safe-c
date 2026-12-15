@@ -291,6 +291,19 @@ void shrink_cap(struct grow2 *v) {
                    expected-note {{}}
 }
 
+// A do-while runs len + 1 times: one read past the room the test leaves.
+struct cursor2 { const unsigned char *__counted_by(cap) buf; size_t cap, pos; } _Invariant(pos <= cap); // expected-note {{the invariant is written here}}
+unsigned sum_one_past_room(struct cursor2 *c, size_t len) {
+  unsigned sum = 0;
+  if (c->cap - c->pos < len)
+    return 0;
+  do
+    sum += c->buf[c->pos++]; // expected-error {{for 'c->buf[c->pos++]'}} expected-note {{check it}} \
+                                expected-error {{after this write to 'c->pos'}} expected-note {{check the new value}}
+  while (len--);
+  return sum;
+}
+
 // A __single pointer made wide holds one element, not two.
 struct handle { int fd; };
 struct handle *_Nullable open_handle(void);

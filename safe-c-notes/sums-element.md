@@ -1,15 +1,58 @@
 # Sums and loop invariants: the R7 element (design note, 2026-12-15)
 
-Status: reviewed 2026-12-15 (design attorney: OVER-BUILT). Nothing is
-built. The user approved building R7 together with sums of variables
-(2026-12-15, "go ahead" on "build it with sums, because alone it closes
-only 1 site"). Decision, from the review below: C1, C2 and C3 are
-dropped; C4 is built with one more condition form, a value against a
-sum or a difference of two values, kept on the derived variable the
-domain has today. "Sums of variables" is read as a sum the invariant
-can state and the domain keeps, since the approval's reason was the
-site count, and no counted site needs a new domain element; the user
-can reverse that reading.
+Status: reviewed 2026-12-15 (design attorney: OVER-BUILT), then cut by
+a measurement (Step through a difference, below). The user approved
+building R7 together with sums of variables (2026-12-15, "go ahead" on
+"build it with sums, because alone it closes only 1 site"). Decision:
+C1, C2 and C3 are dropped; C4 is built with `_Pre`'s condition forms
+and no new one. The three-value form the review kept for puff 190:35
+and 190:49 is dropped: those sites, and 194, close with no invariant
+once the step past a bound read through a difference proves. "Sums of
+variables" is read as the sums the counted sites need; the user can
+reverse that reading.
+
+## Step through a difference (2026-12-15)
+
+The surface comparison (below) measured puff 190:35 and 190:49 closing
+with a bare local in the loop body and no invariant. Traced with
+dumps of the prover state at each block (temporary, not committed):
+
+- Straight line: after `inlen - incnt < len` and `len >= 1`, the store
+  `incnt + 1` was taken to wrap. `fits`, for a type too wide for facts,
+  accepted `x + c` only with a direct fact `x - y <= -c`, and the fact
+  here is on the derived variable `inlen - incnt`.
+- Loop: the head's join drops the direct fact `incnt <= inlen` (the back
+  edge holds `incnt - inlen <= 1`), so in the second pass `fits` had no
+  `y` to try, and the store killed the derived variable.
+- `fits` now asks `proveLE(x + c, y)` for each `y` that a fact bounds `x`
+  by or that shares a derived variable with `x`.
+
+With the test at 184 rewritten (class 3), puff goes 16 to 13 (190:35,
+190:49, 194), and the evidence below on locals and on `in[incnt + 1]`
+no longer holds: both prove. `sumBelowVar` takes its candidates the
+same way except the derived variables over a part; two probes found no
+program that needs them there.
+
+## Surface comparison (2026-12-15)
+
+Verdict (surface-compare agent, trigger a and c):
+- The statement: an attribute on a null statement (A), over a new
+  keyword and statement class (B), by fewer unproven equivalences: B
+  parses the struct form a second way, edits 13 header copies and about
+  19 files, and adds two allow-lists. A builtin call (C) is not possible
+  with the one macro name. A needs `SubjectList<[Struct, NullStmt],
+  ErrorDiag>`, a case in the statement attribute handler, and the
+  attribute added to the CFG, else the invariant is neither proven nor
+  assumed with no diagnostic.
+- The grammar: a third value only for the loop kind (G2) over a third
+  value for every kind (G1), whose handling would be repeated at 9 sites,
+  2 of them soundness sites. Moot after the measurement above: the loop
+  kind takes the two-value forms.
+- The loop kind's operands: locals and parameters the prover tracks
+  (not volatile, not atomic, address not taken), a path of fields from a
+  local or a parameter, constants. A global, two arrows, a local whose
+  address is taken and an array element are not kept, so they are
+  refused.
 
 ## Review result
 

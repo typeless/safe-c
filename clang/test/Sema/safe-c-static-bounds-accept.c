@@ -217,6 +217,31 @@ void grow_cap(struct grow *v) {
   v->cap = cap;
 }
 
+// A count below the room left, the difference of two size_t fields, bounds
+// the next read and the step past it.
+struct cursor { const unsigned char *__counted_by(cap) buf; size_t cap, pos; } _Invariant(pos <= cap);
+int take_within_room(struct cursor *c, size_t len) {
+  if (c->cap - c->pos < len || len < 1)
+    return -1;
+  return c->buf[c->pos++];
+}
+int skip_within_room(struct cursor *c, size_t len) {
+  if (c->cap - c->pos < len)
+    return -1;
+  if (len == 0)
+    return 0;
+  c->pos++;
+  return 0;
+}
+unsigned sum_within_room(struct cursor *c, size_t len) {
+  unsigned sum = 0;
+  if (c->cap - c->pos < len)
+    return 0;
+  while (len--)
+    sum += c->buf[c->pos++];
+  return sum;
+}
+
 // A __single pointer made wide holds one element (G3).
 struct handle { int fd; };
 struct handle *_Nullable open_handle(void);

@@ -76,3 +76,15 @@ follow port-specification.md.
 | Cause | `bits()`'s result had no bound, so `nlen`, `ndist` and the repeat counts had none, and `index + symbol <= nlen + ndist` could not hold; the prover proves the `_Post` from the mask `(1L << need) - 1` once a shift of a constant by a bounded count is bounded |
 | Closes | 515, 716, 722, 732, 741 |
 | Left | 697: `ncode = bits(s, 4) + 4` needs the result below `1 << need`, which a `_Post` cannot state |
+
+## Static bounds (2026-12-15, the copy loop)
+
+13 sites are unproven, 16 before.
+
+| | |
+|---|---|
+| Edit | the stored block's copy test `s->incnt + len > s->inlen`, which can wrap, is `s->inlen - s->incnt < len` (184) |
+| Cause | the prover kept `len <= inlen - incnt` through `while (len--)` only while a fact named `incnt <= inlen` directly; the loop's join drops that fact, and the step `incnt + 1` was then taken to wrap. It now finds `inlen` through the difference |
+| Closes | 190:35, 190:49, 194 |
+| Left | 190:13 (`s->out[s->outcnt++]`): the byte stored through `s->out` may be a byte of `outcnt` or `outlen`, since neither is in an invariant, so their facts end at each store; `outcnt <= outlen` is no invariant (474). Measured: on a copy of the port a test that cannot wrap at 187 leaves it; on a reduced copy of the loop `_Invariant(outcnt <= outlen)` proves it |
+| Against the original (`test/diff.c`) | 20,000 of 20,000 the same |
