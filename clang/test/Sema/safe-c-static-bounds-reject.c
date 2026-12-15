@@ -1720,3 +1720,25 @@ again:;
     return 0;
   goto again;
 }
+int deref_after_store_in_vla_operand(int n, int *p) {
+  int a[4] = {0, 0, 0, 0};
+  if (n < 1 || n > 4)
+    return 0;
+  if (*p < 0 || *p >= 4)
+    return 0;
+  int vl[n][n];
+  unsigned long sz = sizeof(vl[(*p = 9, 0)]);
+  (void)sz;
+  return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+int deref_after_store_in_vla_typeof(int n, int *p) {
+  int a[4] = {0, 0, 0, 0};
+  if (n < 1 || n > 4)
+    return 0;
+  if (*p < 0 || *p >= 4)
+    return 0;
+  int vl[n][n];
+  typeof(vl[(*p = 9, 0)]) row;
+  (void)row;
+  return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

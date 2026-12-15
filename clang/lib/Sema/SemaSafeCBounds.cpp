@@ -4963,6 +4963,8 @@ private:
     if (St->NonTerm.empty() && StrLen.empty() && ArrTerm.empty() &&
         St->TermPaths.empty())
       return;
+    if (isa<DeclStmt>(S) && unknownWrite(S))
+      return dropStrings();
     if (const auto *DS = dyn_cast<DeclStmt>(S)) {
       for (const Decl *Dc : DS->decls())
         if (const auto *VD = dyn_cast<VarDecl>(Dc)) {
@@ -5904,8 +5906,23 @@ private:
   }
 
   /// S, a CFG element, is of a class no sorter names and not reviewed as
-  /// writing nothing: it may write any memory.
+  /// writing nothing, or carries a variably modified type, whose
+  /// expressions CodeGen evaluates and the CFG holds only in part: it may
+  /// write any memory.
   static bool unknownWrite(const Stmt *S) {
+    if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
+      return (UE->getKind() == UETT_SizeOf ||
+              UE->getKind() == UETT_CountOf) &&
+             UE->getTypeOfArgument()->isVariablyModifiedType();
+    if (const auto *CE = dyn_cast<ExplicitCastExpr>(S))
+      return CE->getType()->isVariablyModifiedType();
+    if (const auto *DS = dyn_cast<DeclStmt>(S))
+      return llvm::any_of(DS->decls(), [](const Decl *Dc) {
+        if (const auto *VD = dyn_cast<VarDecl>(Dc))
+          return VD->getType()->isVariablyModifiedType();
+        const auto *TD = dyn_cast<TypedefNameDecl>(Dc);
+        return TD && TD->getUnderlyingType()->isVariablyModifiedType();
+      });
     return !isa<DeclStmt, CompoundLiteralExpr, CallExpr, GCCAsmStmt,
                 MSAsmStmt, BinaryOperator, UnaryOperator, InitListExpr,
                 ImplicitValueInitExpr, NoInitExpr, DesignatedInitUpdateExpr,
@@ -5926,6 +5943,10 @@ private:
 
   void transfer(const Stmt *St0) {
     const auto *E = dyn_cast<Expr>(St0);
+    if (isa<DeclStmt>(St0) && unknownWrite(St0)) {
+      killNuls();
+      killPaths([](const VarInfo &) { return true; }, KillCause::Other);
+    }
     if (const auto *DS = dyn_cast<DeclStmt>(St0)) {
       for (const Decl *Dc : DS->decls()) {
         const auto *VD = dyn_cast<VarDecl>(Dc);

@@ -225,23 +225,43 @@ types written directly: `FindVA`, CFG.cpp); visiting more (a pointer
 to an array, `_Alignof`) made obligations the CFG never reaches,
 rejected as unknown bounds. Census 739.
 
-Open, found by the second review: an expression CodeGen evaluates and the
-CFG does not hold, so the prover never sees its side effects. `i = 9`
-in `sizeof(*(i = 9, vl))` with `vl` a VLA of VLAs, in
-`typeof(*(i = 9, vl)) row;`, and in `sizeof(__typeof__(int[(i = 9, n)]))`
-is accepted, and plain clang reads `a[9]` after each (programs in the
-session scratchpad `sc-probe`, vla_operand.c, vla_typeof.c,
-vla_typeof2.c); so is a store through a pointer there, and an access
-there is accepted by `-fsyntax-only` and fails at code generation
-("unproven bounds check reached code generation"). Not fixed. A decay
-or an address taken in such an operand (`sizeof(*(r = t, vl))`,
-`sizeof(vl[(r = &t[0], 0)])`) is an escape: the walk records both in a
-`sizeof` operand of variably modified type, and classifies no
-obligation there. Inline assembly in a statement expression
-there, and a write of a parameter there (`n = -5` breaks a `_Post(n > 0)`
-that is then accepted), are unseen the same way.
-The offsetof index and block bodies, which the walk also skips, are
-refused by Safe C elsewhere.
+Expressions in a variably modified type, found by the second review.
+CodeGen evaluates them where a `sizeof` or `_Countof` operand, an
+explicit cast, a declaration, a typedef, a compound literal, a `va_arg`
+or a parameter has such a type (the `EmitVariablyModifiedType` callers);
+the CFG holds only the sizes of VLA types written directly, so the
+prover sees no other side effect there. `unknownWrite` named
+`UnaryExprOrTypeTraitExpr` and casts as writing nothing, which was A's
+error: a store `*p = 9` in `sizeof(vl[(*p = 9, 0)])` (with
+`int vl[n][n]`) kept `*p`'s fact. Such an element now kills every
+memory fact (deref_after_store_in_vla_operand,
+deref_after_store_in_vla_typeof); census 739. A decay or an address
+taken in a `sizeof` operand of such a type is an escape: the walk
+records both there and classifies no obligation.
+
+Open, not fixed: a write of a local or a parameter there, which no
+memory kill reaches. Accepted, and plain clang prints `i=9`:
+
+```c
+int f(int n) {
+  int a[4] = {0, 0, 0, 0};
+  int i = 0;
+  if (n < 1 || n > 4) return 0;
+  int vl[n][n];
+  unsigned long sz = sizeof(*(i = 9, vl));
+  (void)sz;
+  return a[i];
+}
+```
+
+The same holds for `typeof(*(i = 9, vl)) row;`, for
+`sizeof(__typeof__(int[(i = 9, n)]))`, for inline assembly in a
+statement expression there, and for `n = -5` there breaking a
+`_Post(n > 0)`. An access there is accepted by `-fsyntax-only` and fails
+at code generation ("unproven bounds check reached code generation").
+Parameters with such types were not probed. The offsetof index and
+block bodies, which the walk also skips, are refused by Safe C
+elsewhere.
 
 ## Not taken
 
