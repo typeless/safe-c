@@ -93,6 +93,27 @@ int joins(int a, int b) {
   return x + y + z;
 }
 
+// CHECK-LABEL: core nested_joins
+// CHECK: slot [[NEST:[0-9]+]] <BinaryOperator 'a == 3 && (b == 3 || (c == 0 && !d))'
+// CHECK: [[N1:%[0-9]+]] = slot [[NEST]]
+// CHECK-NEXT: store int [[N1]], 0
+// CHECK-NEXT: cond_br eq int
+// CHECK: [[N2:%[0-9]+]] = slot [[NEST]]
+// CHECK-NEXT: store int [[N2]], 1
+// CHECK-NEXT: cond_br eq int
+// CHECK: [[N3:%[0-9]+]] = slot [[NEST]]
+// CHECK-NEXT: store int [[N3]], 0
+// CHECK-NEXT: cond_br eq int
+// CHECK: [[N4:%[0-9]+]] = slot [[NEST]]
+// CHECK-NEXT: [[R4:%[0-9]+]] = ne int
+// CHECK-NEXT: store int [[N4]], [[R4]]
+// CHECK: [[N5:%[0-9]+]] = slot [[NEST]]
+// CHECK-NEXT: load int [[N5]]
+int nested_joins(int a, int b, int c, int d) {
+  int r = a == 3 && (b == 3 || (c == 0 && !d));
+  return r;
+}
+
 // CHECK-LABEL: core promoted_arm
 // CHECK: slot [[PSEL:[0-9]+]] <ConditionalOperator 'c ? &y : u'
 // CHECK: [[P1:%[0-9]+]] = slot [[PSEL]]

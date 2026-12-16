@@ -100,6 +100,7 @@ class Lowering {
   llvm::DenseMap<const Stmt *, unsigned> CopySlots;
   SafeCUnsequenced Unsequenced;
   llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
+  llvm::DenseMap<const BinaryOperator *, const Expr *> JoinOfLogical;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
   std::optional<NullabilitySafetyOptions> Nullability;
 
@@ -673,7 +674,22 @@ private:
       return;
     if (const auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isLogicalOp()) {
       slotFor(E, Ctx.IntTy);
-      JoinOfArm[BO->getRHS()->IgnoreParens()] = E;
+      llvm::SmallVector<const Expr *, 4> Operands{BO->getLHS(), BO->getRHS()};
+      while (!Operands.empty()) {
+        const auto *Inner =
+            dyn_cast<BinaryOperator>(Operands.pop_back_val()->IgnoreParens());
+        if (Inner && Inner->isLogicalOp()) {
+          JoinOfLogical[Inner] = E;
+          Operands.push_back(Inner->getLHS());
+          Operands.push_back(Inner->getRHS());
+        }
+      }
+      const Expr *Last = BO->getRHS()->IgnoreParens();
+      for (const auto *Inner = dyn_cast<BinaryOperator>(Last);
+           Inner && Inner->isLogicalOp();
+           Inner = dyn_cast<BinaryOperator>(Last))
+        Last = Inner->getRHS()->IgnoreParens();
+      JoinOfArm[Last] = E;
     } else if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
       slotFor(E, E->getType());
       for (const Expr *Arm : {CO->getTrueExpr(), CO->getFalseExpr()}) {
@@ -1122,10 +1138,13 @@ private:
     }
     const Stmt *T = B.getTerminatorStmt();
     if (const auto *BO = dyn_cast_or_null<BinaryOperator>(T);
-        BO && BO->isLogicalOp() && ExprSlots.count(BO)) {
-      Operand A = slotAddr(ExprSlots.lookup(BO), src(BO));
-      emit(Store{Ctx.IntTy, A,
-                 constant(Ctx.IntTy, BO->getOpcode() == BO_LOr ? 1 : 0)});
+        BO && BO->isLogicalOp()) {
+      const Expr *Join = ExprSlots.count(BO) ? BO : JoinOfLogical.lookup(BO);
+      if (Join) {
+        Operand A = slotAddr(ExprSlots.lookup(Join), src(Join));
+        emit(Store{Ctx.IntTy, A,
+                   constant(Ctx.IntTy, BO->getOpcode() == BO_LOr ? 1 : 0)});
+      }
     }
     if (const auto *SS = dyn_cast_or_null<SwitchStmt>(T)) {
       lowerSwitch(SS, Succs);
