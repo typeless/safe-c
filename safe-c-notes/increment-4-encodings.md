@@ -285,3 +285,42 @@ by the round's findings:
   block's own names from each arm's set and map.
 
 Open: ch3 (surface-compare dispatched).
+
+### c10 ch3 verdict (surface-compare, 2026-12-17)
+
+Verdict: T, one table from a name to its value beside `Values`, over M,
+a map in each State; ledger totals T 3, M 6 (M: two States holding
+different entries for one name, the drop record outside the State
+coupled to the join's writer, the carry, a fourth own-name filter, the
+hand-written State equality, a map change bringing the facts' widening
+forward; T: a stale entry for a name `widenAt` renames to with no hull,
+the change flag, `In`/`Out` equality no longer covering what `valueOf`
+reads). The deciding fact: a name's value has no writer that depends on
+the path; a test feeds the non-null set only, and J3's hull keeps no
+term, so the value holds of every content the name denotes, as
+`Values[R]` does for a register. Only the name's non-null mark (J10)
+depends on the path, and it stays in the State. G2 ("a value for it
+lives in the State") is withdrawn; core-language.md's "a name, which
+has no pointer value, so no pointer hull is needed" is overturned by
+c10. J6 and J7 leave the design; T2 (a change flag read by `fixpoint`)
+replaces J6.
+
+Settled for the build:
+- An entry is unset, held, or dropped. Dropped absorbs. A hull with no
+  value leaves an unset entry unset (an arm may lack a value only
+  because another name is still unset this sweep); a held entry
+  replaced by a different hull, or by no value, is dropped, at any
+  join (J8 generalized off loop heads: one rule, and an entry that
+  changes off a head can only lose a key, never prove one).
+- One writer: the join's hull of its arms' held terms; `widenAt`'s
+  rename of a cell to a name hulls the two operands it renames from
+  (the old and the new State's), through the same writer, so a renamed
+  name has no stale entry (T1).
+- Each write that changes an entry sets the flag; `fixpoint` reads it
+  as a change of the sweep. Recording runs no join and reads the table
+  of the last sweep, which wrote nothing.
+- Residual: the hull laws (an upper bound of each arm; order-free;
+  dropped absorbs; a repeat sweep writes nothing) are properties of
+  the writer; the entry grid {unset, held, dropped} x {hull equal,
+  hull differs, no value, rename} is enumerated in the RED set's unit
+  cases where a source program reaches them.
