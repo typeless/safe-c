@@ -1022,11 +1022,14 @@ A forge's bounds (review round 66): `__unsafe_forge_bidi_indexable(T *,
 a, 4)` lowered as `assume bounds(a, 4) unsafe` on a's own register, and
 `assumeBounds` leaves a register that already has a value alone, so
 the forged pointer kept a's whole object and `q[3]` was proven where
-the run traps. A forge now lowers as `narrow a, 4` followed by the
-assume on the narrow's result, so its pointer has exactly the stated
-bounds, narrower or wider than the object; a `__single` forge narrows
-to one pointee, and a forge with neither (`__terminated_by`) is an
-unknown call. Census: no key changed; corpus unchanged.
+the run traps. A forge now lowers as an unknown call on a, followed
+by `assume bounds(r, 4) unsafe` on the call's result, so its pointer
+has exactly the stated bounds, narrower or wider than the object; a
+`__single` forge assumes one pointee, and a forge with neither
+(`__terminated_by`) is the unknown call alone. A `narrow a, 4` in place
+of the call (65c0397, reordered in ddd8280) is UB in the Lean model when 4 bytes exceed a's
+bounds, and the `unsafe` trust then sat in no assume (design attorney
+round 7). Census: no key changed; corpus unchanged.
 
 A `__single` converted to a bounded pointer (review round 68): the
 conversion kept the register's bounds, so `(char *)p` for a `struct
@@ -1037,7 +1040,10 @@ Conversion`, zero bytes for an incomplete one); the lowering now emits
 that narrow. A narrow that leaves its source's bounds as they were
 gives its result the source's term, so a pointer converted on each arm
 of a join still holds one term there (corpus fz-13-13.c lost 21 keys
-without it).
+without it). Gap: on a null source CodeGen gives the converted pointer
+`[0, sizeof T)`, and Lean's `narrow` of `.int 0` is UB, so a run that
+converts a null `__single` is outside the theorem until c9
+(increment-4-encodings.md) settles how a null source lowers.
 
 P3, parameter entry (built): NullabilitySafety's per-parameter
 judgment is now the free function `paramNonnullByDefault`, beside
@@ -1175,7 +1181,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `op` add, sub, mul | `op r .add/.sub/.mul` | `op`, `opExact` (add) | one width: Lean's `wrap` has no type, signedness or size |
 | `op` div, rem, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
 | `op` with a comparison (a 0 or 1 result) | none | none | Lean's `Cond` is not a value |
-| `narrow` | `narrow r p n` | `narrow` | none; Lean's narrow is UB outside the bounds, as the C++ comment states it as an obligation |
+| `narrow` | `narrow r p n` | `narrow` | Lean's narrow is UB outside the bounds or on a non-pointer; the C++ prover gives an unproven narrow an unknown result instead, so the lowering's narrows of a `__single` conversion (null source) and of array decay or address-of (a base without its object) are outside the theorem where unproven |
 | `load`, `store` of a scalar | `load r a`, `store a v` | `load`, `store`, `storeKeeps` | a cell holds one value: no byte size, no type |
 | `havoc` of an integer | `havoc r` | `havoc` | none |
 | `havoc` of a pointer | none | none | Lean's havoc gives an integer |

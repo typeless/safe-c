@@ -199,7 +199,8 @@ int loop_inv(int n) {
 }
 
 // CHECK-LABEL: core forge
-// CHECK: assume bounds({{%[0-9]+}}, 16) unsafe
+// CHECK: [[FORGED:%[0-9]+]] = call unknown<ForgePtrExpr>(
+// CHECK-NEXT: assume bounds([[FORGED]], 16) unsafe
 int forge(void) {
   int b[4] = {0};
   int *__bidi_indexable p;

@@ -1314,19 +1314,16 @@ private:
       return lowerPromotion(PPE);
     if (const auto *FPE = dyn_cast<ForgePtrExpr>(E)) {
       Operand P = lower(FPE->getAddr());
-      Operand N;
+      std::optional<Operand> N;
       if (const Expr *Size = FPE->getSize())
         N = convert(lower(Size), Size->getType(), Ctx.getSizeType(), src(E));
       else if (uint64_t Bytes = sizeOfFixed(Ctx, E->getType()->getPointeeType());
                Bytes && E->getType()->isSinglePointerType())
         N = sizeConstant(Bytes);
-      else {
-        Reg R = newReg(src(E));
-        emit(Call{R, Unknown{E}, {std::move(P)}});
-        return R;
-      }
-      Operand R = narrow(std::move(P), N, src(E));
-      emit(Assume{InBounds{R, std::move(N)}, AssumeSource::Unsafe});
+      Reg R = newReg(src(E));
+      emit(Call{R, Unknown{E}, {std::move(P)}});
+      if (N)
+        emit(Assume{InBounds{R, std::move(*N)}, AssumeSource::Unsafe});
       return R;
     }
     if (isa<TerminatedByFromIndexableExpr>(E)) {
