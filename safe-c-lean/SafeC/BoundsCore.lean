@@ -397,4 +397,24 @@ theorem Cond.boundsOrNull_ne {st : St} {p n : Opd} (h : (Cond.boundsOrNull p n).
   revert h hne
   cases p.eval st <;> cases n.eval st <;> simp_all [Opd.eval, Val.toInt]
 
+/-- A pointer in bounds is null or in bounds. -/
+theorem Cond.bounds_boundsOrNull {st : St} {p n : Opd} (h : (Cond.bounds p n).eval st = true) :
+    (Cond.boundsOrNull p n).eval st = true := by
+  simp only [Cond.eval] at h ⊢
+  revert h
+  cases p.eval st <;> cases n.eval st <;> simp_all
+
+/-- A pointer null or in bounds for `k` bytes is null or in bounds for any `k'` from 0 to `k`. -/
+theorem Cond.boundsOrNull_mono {st : St} {p n m : Opd} {k k' : Int} (hn : n.eval st = .int k)
+    (hm : m.eval st = .int k') (h0 : 0 ≤ k') (hk : k' ≤ k)
+    (h : (Cond.boundsOrNull p n).eval st = true) : (Cond.boundsOrNull p m).eval st = true := by
+  simp only [Cond.eval, hn, hm] at h ⊢
+  revert h
+  cases p.eval st <;> simp <;> omega
+
+/-- Null is null or in bounds for any count. -/
+theorem Cond.boundsOrNull_null {st : St} {p n : Opd} {k : Int} (hp : p.eval st = .int 0)
+    (hn : n.eval st = .int k) : (Cond.boundsOrNull p n).eval st = true := by
+  simp [Cond.eval, hp, hn]
+
 end SafeC.BoundsCore

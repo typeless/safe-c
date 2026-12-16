@@ -4392,7 +4392,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
           Side &Joined = Rows[It->second].*Which;
           Joined.Present = true;
           Joined.Proven = Joined.Proven && V.Proven;
-          Joined.Kinds.push_back(V.Kind);
+          if (!llvm::is_contained(Joined.Kinds, V.Kind))
+            Joined.Kinds.push_back(V.Kind);
         }
       };
       Join(OldVerdicts, &Row::Old);

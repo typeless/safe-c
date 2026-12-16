@@ -1384,8 +1384,7 @@ private:
     if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E)) {
       for (const OpaqueValueExpr *OVE : BCE->opaquevalues())
         lower(OVE);
-      checkTrue(truth(lower(BCE->getCond()), BCE->getCond()->getType(), src(E)),
-                CheckKind::BoundsCheck, E);
+      checkBoundsCondition(BCE->getCond(), E);
       return lower(BCE->getGuardedExpr());
     }
     if (const auto *PBCE = dyn_cast<PredefinedBoundsCheckExpr>(E)) {
@@ -1584,6 +1583,94 @@ private:
     if (P.isNull() || P->isIncompleteType() || P->isFunctionType())
       return sizeConstant(0);
     return byteSize(P, Src);
+  }
+
+  /// A bounds check's condition, one conjunct at a time: `P <= upper(P)` and
+  /// `lower(P) <= P` check that P is null or the window [P, P) lies in its
+  /// bounds (a null pointer's bounds are null), `N <= upper(P) - P` the window
+  /// of N elements of the subtraction's pointee, `P == 0 || C` checks C where
+  /// P is not null, an integer comparison checks itself, and any other
+  /// conjunct checks its truth; a count wider than size_t is compared in its
+  /// own type, so its conjunct checks its truth. Each check implies its
+  /// conjunct, so the checks together imply the condition.
+  void checkBoundsCondition(const Expr *C, const Expr *E) {
+    const Expr *Bare = C->IgnoreParenImpCasts();
+    const auto *BO = dyn_cast<BinaryOperator>(Bare);
+    auto BoundOf = [](const Expr *X, GetBoundExpr::BoundKind K) -> const Expr * {
+      const auto *GB = dyn_cast<GetBoundExpr>(X->IgnoreParenCasts());
+      return GB && GB->getBoundKind() == K ? GB->getSubExpr()->IgnoreParenCasts()
+                                           : nullptr;
+    };
+    if (BO && BO->getOpcode() == BO_LAnd) {
+      checkBoundsCondition(BO->getLHS(), E);
+      checkBoundsCondition(BO->getRHS(), E);
+      return;
+    }
+    if (BO && BO->getOpcode() == BO_LOr) {
+      const Expr *Test = BO->getLHS()->IgnoreParenImpCasts();
+      const Expr *P = nullptr;
+      if (const auto *Not = dyn_cast<UnaryOperator>(Test);
+          Not && Not->getOpcode() == UO_LNot)
+        P = Not->getSubExpr();
+      else if (const auto *Eq = dyn_cast<BinaryOperator>(Test);
+               Eq && Eq->getOpcode() == BO_EQ &&
+               Eq->getRHS()->IgnoreParenCasts()->isNullPointerConstant(
+                   Ctx, Expr::NPC_ValueDependentIsNotNull))
+        P = Eq->getLHS();
+      if (P && P->getType()->isPointerType()) {
+        Operand V = lower(P);
+        unsigned Checked = newBlock(), Join = newBlock();
+        F.Blocks[Cur].Term = CondBr{
+            Compare{Cmp::Eq, P->getType(), V, constant(P->getType(), 0)}, Join,
+            Checked};
+        Cur = Checked;
+        checkBoundsCondition(BO->getRHS(), E);
+        F.Blocks[Cur].Term = Br{Join};
+        Cur = Join;
+        return;
+      }
+    }
+    if (BO && BO->getOpcode() == BO_LE) {
+      const Expr *L = BO->getLHS()->IgnoreParenCasts();
+      const Expr *R = BO->getRHS()->IgnoreParenCasts();
+      if (const Expr *P = BoundOf(R, GetBoundExpr::BK_Upper); P && P == L) {
+        check(InBoundsOrNull{lower(P), sizeConstant(0)}, CheckKind::BoundsCheck,
+              E);
+        return;
+      }
+      if (const Expr *P = BoundOf(L, GetBoundExpr::BK_Lower); P && P == R) {
+        check(InBoundsOrNull{lower(P), sizeConstant(0)}, CheckKind::BoundsCheck,
+              E);
+        return;
+      }
+      const auto *Room = dyn_cast<BinaryOperator>(R);
+      if (Room && Room->getOpcode() == BO_Sub &&
+          Room->getRHS()->getType()->isPointerType() &&
+          Ctx.getTypeSize(BO->getLHS()->getType()) <=
+              Ctx.getTypeSize(Ctx.getSizeType())) {
+        const Expr *P = BoundOf(Room->getLHS(), GetBoundExpr::BK_Upper);
+        if (P && P == Room->getRHS()->IgnoreParenCasts()) {
+          Source Src = src(E);
+          Operand N = convert(lower(BO->getLHS()), BO->getLHS()->getType(),
+                              Ctx.getSizeType(), Src);
+          Operand Bytes = op(Arith::Mul, Ctx.getSizeType(), std::move(N),
+                             byteSize(Room->getRHS()->getType()->getPointeeType(), Src),
+                             Src);
+          check(InBounds{lower(P), std::move(Bytes)}, CheckKind::BoundsCheck, E);
+          return;
+        }
+      }
+    }
+    if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
+        BO->getLHS()->getType()->isIntegralOrEnumerationType() &&
+        BO->getRHS()->getType()->isIntegralOrEnumerationType()) {
+      Operand LV = lower(BO->getLHS()), RV = lower(BO->getRHS());
+      check(Compare{std::get<Cmp>(*opKind(BO->getOpcode())),
+                    BO->getLHS()->getType(), LV, RV},
+            CheckKind::BoundsCheck, E);
+      return;
+    }
+    checkTrue(truth(lower(C), C->getType(), src(E)), CheckKind::BoundsCheck, E);
   }
 
   void checkUnlessNull(Operand P, QualType PT, Operand Size, CheckKind K,
@@ -2835,12 +2922,17 @@ struct Product {
   QualType Type;
 };
 
-/// c9: a pointer that is null or has Bounds; it has them where the state
-/// shows one of the Guards non-null, each a term that is null only when the
-/// pointer is.
+/// c9: a pointer that has Bounds where the state shows one of the Guards
+/// non-null, each a term that is null only when the pointer is; elsewhere it
+/// is null moved by Bounds' offset, so only at offset 0 is it null or in
+/// Bounds.
 struct MaybeNull {
   PointerValue Bounds;
   llvm::SmallVector<unsigned, 2> Guards;
+  bool nullOrInBounds() const {
+    return Bounds.Offset.Lo && Bounds.Offset.Hi && Bounds.Offset.Lo->isZero() &&
+           Bounds.Offset.Hi->isZero();
+  }
 };
 
 /// What the prover knows of a register: nothing, an integer, a pointer, or a
@@ -3696,6 +3788,10 @@ private:
       return;
     }
     const auto *M = std::get_if<MaybeNull>(&P);
+    if (M && !M->nullOrInBounds()) {
+      define(I.Result, {});
+      return;
+    }
     const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
     const auto *Count = std::get_if<Interval>(&N);
     std::optional<Term> Size = term(I.Size);
@@ -4317,8 +4413,21 @@ private:
                                                  llvm::APInt::Rounding::DOWN));
   }
   bool proves(const Cond &C) const {
-    if (std::holds_alternative<InBoundsOrNull>(C))
-      return false;
+    if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
+      Value P = value(B->Pointer);
+      std::optional<Term> N = term(B->Size);
+      if (!N || !S)
+        return false;
+      if (const auto *Null = std::get_if<Interval>(&P))
+        return Null->Lo && Null->Hi && Null->Lo->isZero() &&
+               Null->Hi->isZero() &&
+               std::holds_alternative<Interval>(valueOf(*S, *N));
+      const auto *M = std::get_if<MaybeNull>(&P);
+      if (M && !M->nullOrInBounds())
+        return false;
+      const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
+      return Ptr && within(*S, *Ptr, *N);
+    }
     if (const auto *B = std::get_if<InBounds>(&C)) {
       Value P = value(B->Pointer);
       const auto *Ptr = std::get_if<PointerValue>(&P);
