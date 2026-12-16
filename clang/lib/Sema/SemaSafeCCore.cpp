@@ -84,6 +84,7 @@ class Lowering {
   llvm::DenseMap<const Stmt *, Operand> Values;
   llvm::DenseMap<const Decl *, unsigned> DeclSlots;
   llvm::DenseMap<const Stmt *, unsigned> ExprSlots;
+  llvm::DenseMap<const Stmt *, unsigned> CopySlots;
   llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
 
@@ -154,7 +155,21 @@ private:
     F.Regs.push_back(Src);
     return Reg{static_cast<unsigned>(F.Regs.size() - 1)};
   }
-  void emit(Instruction I) { F.Blocks[Cur].Insts.push_back(std::move(I)); }
+  /// Emits I; a load, store or havoc of a value that is not a scalar is a
+  /// call of unknown with its operands instead.
+  void emit(Instruction I) {
+    if (const auto *L = std::get_if<Load>(&I); L && !isScalar(L->Type))
+      I = Call{L->Result, Unknown{F.Regs[L->Result.Id]}, {L->Address}};
+    else if (const auto *H = std::get_if<Havoc>(&I); H && !isScalar(H->Type))
+      I = Call{H->Result, Unknown{F.Regs[H->Result.Id]}, {}};
+    else if (const auto *St = std::get_if<Store>(&I);
+             St && !isScalar(St->Type)) {
+      const auto *V = std::get_if<Reg>(&St->Value);
+      Source Of = V ? F.Regs[V->Id] : Source();
+      I = Call{newReg(Of), Unknown{Of}, {St->Address, St->Value}};
+    }
+    F.Blocks[Cur].Insts.push_back(std::move(I));
+  }
 
   static Source src(const Stmt *St) { return Source(St); }
   static Source src(const Decl *Dc) { return Source(Dc); }
@@ -254,9 +269,36 @@ private:
         lower(O);
     Reg R = newReg(src(Construct));
     emit(Call{R, Unknown{Construct}, std::move(Args)});
-    if (const auto *E = dyn_cast<Expr>(Construct); E && E->isPRValue())
-      assumeTypeRange(R, E->getType());
+    const auto *E = dyn_cast<Expr>(Construct);
+    if (!E || !E->isPRValue())
+      return R;
+    if (isRecord(E->getType()))
+      return unknownRecord(E);
+    assumeTypeRange(R, E->getType());
     return R;
+  }
+  static bool isRecord(QualType T) {
+    return T.getAtomicUnqualifiedType()->isRecordType();
+  }
+  static bool isScalar(QualType T) {
+    return T.getAtomicUnqualifiedType()->isScalarType();
+  }
+  /// The address of a fresh slot that At owns, holding a copy of the object of
+  /// type T at Src: C passes and returns a struct by value.
+  Operand copyOut(const Stmt *At, QualType T, Operand Src) {
+    auto [It, New] = CopySlots.try_emplace(At, F.Slots.size());
+    if (New)
+      F.Slots.push_back(Slot{src(At), T, FixedSize{sizeOfFixed(T)}});
+    Operand A = slotAddr(It->second, src(At));
+    copyLeaves(A, Src, T, At);
+    return A;
+  }
+  /// The address of a slot holding E's struct or union value, whose scalar
+  /// objects hold unknown values.
+  Operand unknownRecord(const Expr *E) {
+    Operand A = slotAddr(slotFor(E, E->getType()), src(E));
+    storeHavoc(A, E->getType(), E);
+    return A;
   }
   Operand unknownChildren(const Stmt *Construct) {
     llvm::SmallVector<const Expr *, 4> Ops;
@@ -361,7 +403,10 @@ private:
       const ParmVarDecl *P = Params[I];
       Args.push_back(Reg{I});
       Operand A = slotAddr(slotFor(P, P->getType()), src(P));
-      emit(Store{P->getType(), A, Reg{I}});
+      if (isRecord(P->getType()))
+        storeHavoc(A, P->getType(), src(P));
+      else
+        emit(Store{P->getType(), A, Reg{I}});
     }
     for (unsigned I = 0; I < Params.size(); ++I)
       assumeTypeRange(Reg{I}, Params[I]->getType());
@@ -438,6 +483,8 @@ private:
       emit(Store{
           Ctx.IntTy, A,
           op(Cmp::Ne, Arm->getType(), V, constant(Arm->getType(), 0), src(J))});
+    else if (isRecord(J->getType()))
+      copyLeaves(A, V, J->getType(), J);
     else
       emit(Store{J->getType(), A, V});
   }
@@ -463,7 +510,7 @@ private:
     llvm::SmallVector<Operand, 1> Args;
     if (auto D = El.getAs<CFGAutomaticObjDtor>())
       Args.push_back(addressOfDecl(D->getVarDecl()));
-    emit(Call{R, Unknown{nullptr}, std::move(Args)});
+    emit(Call{R, Unknown{Source()}, std::move(Args)});
   }
 
   /// The CFG lists a bounds check's guarded expression but not the check, so
@@ -624,16 +671,8 @@ private:
     return op(Arith::Add, Ctx.getPointerType(L.Type.getUnqualifiedType()),
               std::move(Base), sizeConstant(L.Offset), Src);
   }
-  /// The object at Dst gets the scalar objects of the lvalue Source; a
-  /// volatile Source is read as unknown values.
-  void copyInto(Operand Dst, const Expr *Source, QualType T,
-                const Stmt *Construct) {
-    if (Source->getType().isVolatileQualified()) {
-      lower(Source);
-      storeHavoc(Dst, T, Construct);
-      return;
-    }
-    Operand Src = lower(Source);
+  /// The object of type T at Dst gets the scalar objects of the one at Src.
+  void copyLeaves(Operand Dst, Operand Src, QualType T, const Stmt *Construct) {
     llvm::SmallVector<Leaf, 8> Ls;
     if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
       emit(Call{newReg(src(Construct)), Unknown{Construct}, {Dst, Src}});
@@ -658,16 +697,16 @@ private:
       emit(Store{LT, leafAddress(A, L, src(Construct)), constant(LT, 0)});
     }
   }
-  void storeHavoc(Operand A, QualType T, const Stmt *Construct) {
+  void storeHavoc(Operand A, QualType T, Source Src) {
     llvm::SmallVector<Leaf, 8> Ls;
     if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
-      emit(Call{newReg(src(Construct)), Unknown{Construct}, {A}});
+      emit(Call{newReg(Src), Unknown{Src}, {A}});
       return;
     }
     for (const Leaf &L : Ls) {
       QualType LT = L.Type.getUnqualifiedType();
-      Operand V = havoc(LT, src(Construct));
-      emit(Store{LT, leafAddress(A, L, src(Construct)), V});
+      Operand V = havoc(LT, Src);
+      emit(Store{LT, leafAddress(A, L, Src), V});
     }
   }
 
@@ -702,9 +741,8 @@ private:
                    constant(ET, K < Units ? SL->getCodeUnit(K) : 0)});
       return;
     }
-    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
-        ICE && ICE->getCastKind() == CK_LValueToRValue && T->isRecordType()) {
-      copyInto(A, ICE->getSubExpr(), T, E);
+    if (isRecord(T)) {
+      copyLeaves(A, lower(Init), T, E);
       return;
     }
     emit(Store{T, A, lower(Init)});
@@ -795,6 +833,8 @@ private:
       Returned = std::optional<Operand>();
       return;
     }
+    if (isRecord(RV->getType()))
+      V = copyOut(RS, RV->getType(), V);
     if (const auto *FD = dyn_cast<FunctionDecl>(F.D))
       if (const FunctionProtoType *FPT = contractType(FD);
           FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty()) {
@@ -998,7 +1038,10 @@ private:
         return unknownChildren(E);
       if (E->getType()->isVoidType())
         return constant(Ctx.IntTy, 0);
-      return load(E->getType(), slotAddr(ExprSlots.lookup(CO), src(E)), src(E));
+      Operand A = slotAddr(ExprSlots.lookup(CO), src(E));
+      if (isRecord(E->getType()))
+        return A;
+      return load(E->getType(), A, src(E));
     }
     if (const auto *ILE = dyn_cast<InitListExpr>(E)) {
       if (E->getType()->isScalarType() && ILE->getNumInits() == 1)
@@ -1129,11 +1172,15 @@ private:
     switch (CE->getCastKind()) {
     case CK_LValueToRValue: {
       Operand A = lower(Sub);
+      QualType ST = Sub->getType();
+      if (isRecord(T))
+        return ST.isVolatileQualified() || ST->isAtomicType()
+                   ? unknownRecord(CE)
+                   : A;
       if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens());
           ME && T->isIntegralOrEnumerationType() && isLocalPath(ME))
         assumeInvariantAt(lower(ME->getBase()),
                           cast<FieldDecl>(ME->getMemberDecl()));
-      QualType ST = Sub->getType();
       Operand V = ST.isVolatileQualified() || ST->isAtomicType() ||
                           Sub->refersToBitField()
                       ? havoc(T, src(CE))
@@ -1732,11 +1779,12 @@ private:
     Operand V = lower(R);
     emitTerminatedAssign(BO, L);
     assumeInvariantBeforeWrite(L);
-    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(R->IgnoreParens());
-        ICE && ICE->getCastKind() == CK_LValueToRValue && T->isRecordType())
-      copyInto(A, ICE->getSubExpr(), T, BO);
-    else
-      emit(Store{T.getUnqualifiedType(), A, V});
+    if (isRecord(T)) {
+      copyLeaves(A, V, T, BO);
+      emitWriteChecks(BO, L);
+      return A;
+    }
+    emit(Store{T.getUnqualifiedType(), A, V});
     emitWriteChecks(BO, L);
     return V;
   }
@@ -1968,7 +2016,8 @@ private:
     if (!FD)
       Pointer = lower(CE->getCallee());
     for (const Expr *A : CE->arguments())
-      Args.push_back(lower(A));
+      Args.push_back(isRecord(A->getType()) ? copyOut(A, A->getType(), lower(A))
+                                            : lower(A));
     if (safeCIsCtypeCall(CE)) {
       QualType AT = CE->getArg(0)->getType();
       Operand Lo = op(Cmp::Ge, AT, Args[0], constant(AT, -1), src(CE));
@@ -2001,6 +2050,8 @@ private:
         assumeTrue(*C, AssumeSource::PostAfterCall);
     if (FD)
       assumeLibraryPost(CE, FD->getCanonicalDecl(), R, Args);
+    if (isRecord(CE->getType()))
+      return unknownRecord(CE);
     return R;
   }
 
@@ -2242,8 +2293,11 @@ private:
       OS << D->Callee->getNameAsString();
     else if (const auto *In = std::get_if<Indirect>(&I.Target))
       OS << "indirect<" << In->PointerType.getAsString() << ">";
-    else if (const Stmt *C = std::get<Unknown>(I.Target).Construct)
-      OS << "unknown<" << C->getStmtClassName() << ">";
+    else if (Source C = std::get<Unknown>(I.Target).Construct;
+             const auto *St = dyn_cast_if_present<const Stmt *>(C))
+      OS << "unknown<" << St->getStmtClassName() << ">";
+    else if (const auto *Dc = dyn_cast_if_present<const Decl *>(C))
+      OS << "unknown<" << Dc->getDeclKindName() << "Decl>";
     else
       OS << "unknown<element>";
     OS << "(";

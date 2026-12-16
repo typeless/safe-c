@@ -164,10 +164,11 @@ struct Indirect {
 };
 
 /// The function with no body and no contract that stands for a construct the
-/// lowering does not classify; Construct is null for a CFG element that is not
-/// a statement (an implicit destructor, a scope end).
+/// lowering does not classify: a statement, a parameter whose value has no
+/// scalar objects to hold it, or null for a CFG element that is not a
+/// statement (an implicit destructor, a scope end).
 struct Unknown {
-  const Stmt *Construct;
+  Source Construct;
 };
 
 using Callee = std::variant<Direct, Indirect, Unknown>;

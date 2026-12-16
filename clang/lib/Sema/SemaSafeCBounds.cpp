@@ -1140,7 +1140,6 @@ static CCond invariantOf(const ASTContext &Ctx, const RecordDecl *RD) {
   return C;
 }
 
-/// The invariant holds for all-zero fields.
 /// C names FD as a leaf of kind K.
 static bool invariantUses(const CCond &C, CLeaf::Kind K, const FieldDecl *FD) {
   CLeaf L;
@@ -1149,6 +1148,7 @@ static bool invariantUses(const CCond &C, CLeaf::Kind K, const FieldDecl *FD) {
   return llvm::any_of(C, [&](const CCmp &Cmp) { return Cmp.uses(L); });
 }
 
+/// The invariant holds for all-zero fields.
 static bool zeroSatisfies(const CCond &C) {
   for (const CCmp &Cmp : C)
     for (const CAtom &A : Cmp.Atoms)
@@ -1423,7 +1423,8 @@ private:
         if (isInvWrite(UO->getSubExpr()))
           Obls.push_back({E, OblKind::InvWrite});
       }
-      if (UO->getOpcode() == UO_Deref && safeCIsWidePointer(UO->getSubExpr()->getType()))
+      if (UO->getOpcode() == UO_Deref &&
+          safeCIsWidePointer(UO->getSubExpr()->getType()))
         Obls.push_back({E, OblKind::Deref});
       if (UO->isIncrementDecrementOp()) {
         QualType T = UO->getSubExpr()->getType();

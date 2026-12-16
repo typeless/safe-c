@@ -265,13 +265,25 @@ Step 2 as built (decisions taken while building; each can be reversed):
 - `&&`/`||` that the CFG leaves out (inside -fbounds-safety's own check
   conditions) lower to an eager and/or of the operands' truth values
   when neither operand has side effects, otherwise to `unknown`. The
-  right operand's checks are then emitted unguarded: stricter than C,
-  so step 3 may lose a proof there, never accept a wrong one.
+  right operand's checks and assumes are then emitted unguarded. For
+  checks that is stricter than C; an unguarded assume would be wrong if
+  it could be false, and review round 45 built none inside those
+  conditions (reasoned, not produced). Measured: 310 such right
+  operands in the safe-c-* tests, 0 checks in them.
 - An initializer or a struct copy is one store per scalar leaf, zero for
   leaves an init list leaves out (`char buf[4096] = ""` is 4096 stores;
   the core has no range store). A union copy, an uninitialized union or
   VLA, and a bit-field in an aggregate are `unknown`; a bit-field read
   is a `havoc`.
+- No `load`, `store` or `havoc` has a struct, union or array type: the
+  one site that builds them (`emit`) turns such an instruction into an
+  `unknown` call with its operands, which fired 0 times on the safe-c-*
+  tests (review round 45 found an aggregate `store` from a call result
+  that a one-cell-per-address reader would take as writing one field).
+  A struct rvalue is the address of its bytes; a struct call result or
+  parameter is a `havoc` per leaf; a by-value struct argument or return
+  is copied per leaf into a fresh slot, whose address is passed, so
+  the source does not escape; a union parameter is `unknown`.
 - A `check` whose condition the core cannot express (from an indexable
   to a terminated pointer, `_Terminated` contracts, an invariant on an
   array init) is `check ne(r, 0)` with r a `havoc`: step 3 cannot prove
@@ -292,6 +304,16 @@ Step 2 as built (decisions taken while building; each can be reversed):
   and both provers then assumed the invariant on the copy. Sema now
   rejects it (`invariant-volatile`, SemaSafeC.cpp, beside
   `invariant-union`); a field read through a volatile pointer stays.
+  A cast that drops volatile first (`*(struct ring *)v`, a memcpy from
+  it) is not caught; with ownership on the pointer cast is rejected
+  ("a pointer cast has no ownership rule"), so the rule's completeness
+  rests on the ownership rules, as the frame premise does.
+- Premises the step 3 prover inherits from Sema, not from the lowering:
+  the struct-invariant assume on a local whose address is taken holds
+  because Sema rejects the calls that could break it (memset to a
+  nonzero byte or to zero where zero breaks the invariant, read and
+  memcpy into it); the type-range assume holds because Sema bans the
+  punning writes that could put a value out of range.
 - Floating values and their conversions are a `havoc` of the result
   type; an int-pointer cast is `unknown`.
 - ToSingle, Deref and Member check the pointee's constant size, 1 byte

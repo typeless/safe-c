@@ -49,3 +49,26 @@ unsigned long pure_operands(int k, int n) {
   int vl[n];
   return sizeof(*({ (void)(k || n); &vl; }));
 }
+
+// CHECK-LABEL: core read_of_recovery
+// CHECK: [[A:%[0-9]+]] = call unknown<RecoveryExpr>(
+// CHECK-NEXT: = call unknown<ImplicitCastExpr>([[A]])
+// CHECK-NEXT: ret
+void read_of_recovery(int *p) { // expected-note {{pointer 'p' declared here}}
+  p++; // expected-error {{pointer arithmetic on single pointer 'p' is out of bounds}}
+}
+
+// CHECK-LABEL: core vector_copy
+// CHECK: bb0:
+// CHECK-NEXT: [[A:%[0-9]+]] = slot 0
+// CHECK-NEXT: = call unknown<ParmVarDecl>([[A]], %0)
+// CHECK: [[AA:%[0-9]+]] = slot 0
+// CHECK-NEXT: [[V:%[0-9]+]] = call unknown<ImplicitCastExpr>([[AA]])
+// CHECK-NEXT: [[B:%[0-9]+]] = slot 1
+// CHECK-NEXT: = call unknown<ImplicitCastExpr>([[B]], [[V]])
+// CHECK: ret
+typedef int v4 __attribute__((vector_size(16)));
+v4 vector_copy(v4 a) {
+  v4 b = a;
+  return b;
+}
