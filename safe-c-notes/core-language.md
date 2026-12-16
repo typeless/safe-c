@@ -561,6 +561,40 @@ Increment 2 must settle (round 9's findings, against the printed core):
 - The parameter's type-range assume follows the store of the parameter
   into its slot, so the cell is written before the value is narrowed.
 
+Prior art for increment 2 (web survey, 2026-12-16; the user allows it
+for the core's design):
+- Branch facts. CompCert's RTL branches on a condition with its
+  operands (`Icond`), not on a stored truth value, and its value
+  analysis abstracts a truth value separately (`abool`, compcert.org
+  ValueDomain). ABCD (Bodik, Gupta, Sarkar, PLDI 2000) and GreenArrays
+  (Nazaré et al., OOPSLA 2014) split a variable's live range at each
+  branch (e-SSA) so the edge's comparison becomes a fact on a new name.
+  For the core: `cond_br` on a comparison when the C condition is one
+  (Lean's `condBr` already takes a `Cond`), the truth register kept for
+  other uses.
+- Loads of locals. CompCert's SimplLocals turns a local whose address
+  is never taken into a temporary; LLVM's mem2reg does the same into
+  SSA values with phi nodes; Clam analyzes LLVM bitcode with Crab's
+  domains, and Frama-C's Eva and CompCert's ValueAnalysis keep an
+  abstract memory of blocks (bases) and offsets instead. For the core:
+  either the prover keeps a value per non-escaped cell (Eva, CompCert),
+  or the lowering promotes non-escaped slots to registers with block
+  parameters or phis, which Lean's core does not have yet.
+- Relations. Pentagons (Logozzo, Fähndrich, SAC 2008) keep an interval
+  per variable plus `x < y` between variables and proved 83% of
+  mscorlib's array accesses in Clousot; GreenArrays keeps symbolic
+  ranges per integer and a range of valid offsets per pointer (safe
+  when 0 is in it). Both are candidates for F1 beside the old
+  prover's difference bounds.
+Sources: homes.cs.washington.edu/~bodik/ucb/research/pldi00.html;
+homepages.dcc.ufmg.br/~leob/site/green-arrays/OOPSLA14.pdf;
+compcert.org/doc/html/compcert.backend.ValueDomain.html;
+arxiv.org/abs/1304.3596 (Blazy et al., CompCert's verified value
+analysis); microsoft.com/en-us/research/?p=157493 (Pentagons);
+github.com/seahorn/crab, github.com/seahorn/clam;
+frama-c.com/download/frama-c-eva-manual.pdf. Read from search
+summaries; each is read in full before a design cites it.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
