@@ -16,6 +16,7 @@
 // TO_UPSTREAM(BoundsSafety)
 #include "SemaLifetimeSafety.h"
 #include "SemaSafeCBounds.h"
+#include "SemaSafeCCore.h"
 #include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
@@ -4341,11 +4342,13 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
         P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
       checkSafeCStaticBounds(S, D, AC);
+      lowerSafeCCore(S, D, AC);
     } else {
       AnalysisDeclContext BoundsAC(/*AnalysisDeclContextManager=*/nullptr, D);
       BoundsAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
       BoundsAC.getCFGBuildOptions().setAllAlwaysAdd();
       checkSafeCStaticBounds(S, D, BoundsAC);
+      lowerSafeCCore(S, D, BoundsAC);
     }
   }
 

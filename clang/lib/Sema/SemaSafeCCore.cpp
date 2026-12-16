@@ -1,0 +1,2292 @@
+//===--- SemaSafeCCore.cpp - Safe C core language -------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Lowers a body from the Clang CFG, and the AST under an element where the CFG
+// leaves an evaluated expression out, to the core language of
+// safe-c-notes/core-language.md; prints it under -safe-c-print-core.
+//
+//===----------------------------------------------------------------------===//
+
+#include "SemaSafeCCore.h"
+#include "SemaSafeCBounds.h"
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Attr.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/ParentMap.h"
+#include "clang/AST/RecordLayout.h"
+#include "clang/AST/SafeCTypes.h"
+#include "clang/AST/Stmt.h"
+#include "clang/Analysis/Analyses/PostOrderCFGView.h"
+#include "clang/Analysis/AnalysisDeclContext.h"
+#include "clang/Analysis/CFG.h"
+#include "clang/Basic/Builtins.h"
+#include "clang/Basic/SourceManager.h"
+#include "clang/Lex/Lexer.h"
+#include "clang/Sema/Sema.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/raw_ostream.h"
+
+using namespace clang;
+using namespace clang::safec::core;
+
+static llvm::cl::opt<bool>
+    SafeCPrintCore("safe-c-print-core", llvm::cl::Hidden, llvm::cl::init(false),
+                   llvm::cl::desc("Safe C: print each body's core language "
+                                  "(safe-c-notes/core-language.md)"));
+
+namespace {
+
+/// What a contract condition's names stand for where it is lowered.
+/// The value an _Invariant's 'field[]' stands for: one element of Field.
+struct ElementValue {
+  const FieldDecl *Field;
+  Operand Value;
+};
+
+struct Names {
+  llvm::ArrayRef<Operand> Params;
+  std::optional<Operand> Result;
+  std::optional<Operand> Object;
+  bool Locals = false;
+  std::optional<ElementValue> Element;
+};
+
+enum class Polarity { Check, Assume };
+
+/// A scalar object inside a larger one, at its byte offset; Type keeps the
+/// object's qualifiers.
+struct Leaf {
+  QualType Type;
+  uint64_t Offset;
+};
+
+/// Whether a union's scalar objects are its first member's (as C zeroes it)
+/// or none can be named (a copy or a havoc reaches every member's bytes).
+enum class UnionLeaves { FirstMember, Refused };
+
+class Lowering {
+  ASTContext &Ctx;
+  CFG &G;
+  ParentMap &PM;
+  Function F;
+  unsigned Cur = 0;
+  std::optional<unsigned> Halt;
+  std::optional<std::optional<Operand>> Returned;
+  llvm::DenseSet<const Stmt *> Elements;
+  llvm::DenseMap<const Stmt *, Operand> Values;
+  llvm::DenseMap<const Decl *, unsigned> DeclSlots;
+  llvm::DenseMap<const Stmt *, unsigned> ExprSlots;
+  llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
+  llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
+
+public:
+  Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM)
+      : Ctx(S.getASTContext()), G(G), PM(PM) {
+    F.D = D;
+    F.NumParams = 0;
+  }
+
+  Function run(AnalysisDeclContext &AC) {
+    llvm::ArrayRef<ParmVarDecl *> Params;
+    if (const auto *FD = dyn_cast<FunctionDecl>(F.D))
+      Params = FD->parameters();
+    else if (const auto *BD = dyn_cast<BlockDecl>(F.D))
+      Params = BD->parameters();
+    F.NumParams = Params.size();
+    for (const ParmVarDecl *P : Params)
+      F.Regs.push_back(static_cast<const Decl *>(P));
+    unsigned Entry = newBlock();
+    Cur = Entry;
+    lowerEntry(Params);
+    for (const CFGBlock *B : G)
+      for (const CFGElement &El : *B)
+        if (auto CS = El.getAs<CFGStmt>())
+          Elements.insert(CS->getStmt());
+    for (const CFGBlock *B : G)
+      for (const CFGElement &El : *B)
+        if (auto CS = El.getAs<CFGStmt>())
+          addJoin(CS->getStmt());
+    llvm::SmallVector<const CFGBlock *, 16> Order;
+    if (const auto *RPO = AC.getAnalysis<PostOrderCFGView>())
+      for (const CFGBlock *B : *RPO)
+        if (B)
+          Order.push_back(B);
+    for (const CFGBlock *B : G)
+      Order.push_back(B);
+    for (const CFGBlock *B : Order)
+      if (B != &G.getEntry() && B != &G.getExit() && !BlockOf.count(B))
+        BlockOf[B] = newBlock();
+    F.Blocks[Entry].Term = Br{target(*G.getEntry().succ_begin())};
+    llvm::DenseSet<const CFGBlock *> Done;
+    for (const CFGBlock *B : Order)
+      if (BlockOf.count(B) && Done.insert(B).second)
+        lowerBlock(*B);
+    return std::move(F);
+  }
+
+private:
+  unsigned newBlock() {
+    unsigned Id = F.Blocks.size();
+    F.Blocks.push_back(Block{{}, Br{Id}});
+    return Id;
+  }
+  unsigned halt() {
+    if (!Halt)
+      Halt = newBlock();
+    return *Halt;
+  }
+  unsigned target(const CFGBlock::AdjacentBlock &A) {
+    const CFGBlock *B = A.getReachableBlock();
+    if (!B || B == &G.getExit())
+      return halt();
+    return BlockOf.lookup(B);
+  }
+
+  Reg newReg(Source Src) {
+    F.Regs.push_back(Src);
+    return Reg{static_cast<unsigned>(F.Regs.size() - 1)};
+  }
+  void emit(Instruction I) { F.Blocks[Cur].Insts.push_back(std::move(I)); }
+
+  static Source src(const Stmt *St) { return Source(St); }
+  static Source src(const Decl *Dc) { return Source(Dc); }
+
+  Operand constant(QualType T, int64_t V) {
+    if (T->isIntegralOrEnumerationType() && !T->isAtomicType())
+      return Ctx.MakeIntValue(V, T);
+    return llvm::APSInt(llvm::APInt(64, V, true), false);
+  }
+  Operand sizeConstant(uint64_t V) {
+    return Ctx.MakeIntValue(V, Ctx.getSizeType());
+  }
+
+  Operand op(std::variant<Arith, Cmp> K, QualType T, Operand A, Operand B,
+             Source Src) {
+    Reg R = newReg(Src);
+    emit(Op{R, K, T, std::move(A), std::move(B)});
+    return R;
+  }
+  Operand load(QualType T, Operand A, Source Src) {
+    Reg R = newReg(Src);
+    emit(Load{R, T, std::move(A)});
+    assumeTypeRange(R, T);
+    return R;
+  }
+  Operand havoc(QualType T, Source Src) {
+    Reg R = newReg(Src);
+    emit(Havoc{R, T});
+    assumeTypeRange(R, T);
+    return R;
+  }
+  /// V, of type T, lies in T's range if T is an integer type.
+  void assumeTypeRange(Operand V, QualType T) {
+    if (!T->isIntegralOrEnumerationType() || T->isAtomicType())
+      return;
+    QualType UT = T.getUnqualifiedType();
+    unsigned Width = Ctx.getIntWidth(UT);
+    bool Unsigned = !UT->isSignedIntegerOrEnumerationType();
+    emit(Assume{
+        Compare{Cmp::Ge, UT, V, llvm::APSInt::getMinValue(Width, Unsigned)},
+        AssumeSource::TypeRange});
+    emit(Assume{
+        Compare{Cmp::Le, UT, V, llvm::APSInt::getMaxValue(Width, Unsigned)},
+        AssumeSource::TypeRange});
+  }
+  Operand slotAddr(unsigned Slot, Source Src) {
+    Reg R = newReg(Src);
+    emit(SlotAddr{R, Slot});
+    return R;
+  }
+  Operand global(Source Of) {
+    Reg R = newReg(Of);
+    emit(GlobalAddr{R, Of});
+    return R;
+  }
+  Operand convert(Operand V, QualType From, QualType To, Source Src) {
+    if (Ctx.hasSameUnqualifiedType(From, To) ||
+        !From->isIntegralOrEnumerationType() ||
+        !To->isIntegralOrEnumerationType())
+      return V;
+    if (Ctx.getIntWidth(From) == Ctx.getIntWidth(To) &&
+        From->isSignedIntegerOrEnumerationType() ==
+            To->isSignedIntegerOrEnumerationType())
+      return V;
+    if (const auto *K = std::get_if<llvm::APSInt>(&V)) {
+      llvm::APSInt C = K->extOrTrunc(Ctx.getIntWidth(To));
+      C.setIsSigned(To->isSignedIntegerOrEnumerationType());
+      return C;
+    }
+    return op(Arith::Add, To, std::move(V), constant(To, 0), Src);
+  }
+  Operand truth(Operand V, QualType T, Source Src) {
+    return op(Cmp::Ne, T, std::move(V), constant(T, 0), Src);
+  }
+  void check(Cond C, CheckKind K, const Expr *E) {
+    emit(Check{std::move(C), K, E});
+  }
+  void checkTrue(Operand V, CheckKind K, const Expr *E) {
+    check(Compare{Cmp::Ne, Ctx.IntTy, std::move(V), constant(Ctx.IntTy, 0)}, K,
+          E);
+  }
+  void assumeTrue(Operand V, AssumeSource Why) {
+    emit(Assume{
+        Compare{Cmp::Ne, Ctx.IntTy, std::move(V), constant(Ctx.IntTy, 0)},
+        Why});
+  }
+  void checkUnexpressed(CheckKind K, const Expr *E) {
+    checkTrue(havoc(Ctx.IntTy, src(E)), K, E);
+  }
+
+  Operand unknown(const Stmt *Construct, llvm::ArrayRef<const Expr *> Ops) {
+    llvm::SmallVector<Operand, 4> Args;
+    for (const Expr *O : Ops)
+      if (O && !O->getType()->isVoidType())
+        Args.push_back(lower(O));
+      else if (O)
+        lower(O);
+    Reg R = newReg(src(Construct));
+    emit(Call{R, Unknown{Construct}, std::move(Args)});
+    if (const auto *E = dyn_cast<Expr>(Construct); E && E->isPRValue())
+      assumeTypeRange(R, E->getType());
+    return R;
+  }
+  Operand unknownChildren(const Stmt *Construct) {
+    llvm::SmallVector<const Expr *, 4> Ops;
+    for (const Stmt *C : Construct->children())
+      if (const auto *E = dyn_cast_or_null<Expr>(C))
+        Ops.push_back(E);
+    return unknown(Construct, Ops);
+  }
+
+  unsigned slotFor(const Decl *Dc, QualType T) {
+    auto [It, New] = DeclSlots.try_emplace(Dc, F.Slots.size());
+    if (New)
+      F.Slots.push_back(Slot{src(Dc), T, FixedSize{sizeOfFixed(T)}});
+    return It->second;
+  }
+  unsigned slotFor(const Stmt *St, QualType T) {
+    auto [It, New] = ExprSlots.try_emplace(St, F.Slots.size());
+    if (New)
+      F.Slots.push_back(Slot{src(St), T, FixedSize{sizeOfFixed(T)}});
+    return It->second;
+  }
+  uint64_t sizeOfFixed(QualType T) {
+    if (T->isIncompleteType() || T->isFunctionType() ||
+        Ctx.getAsVariableArrayType(T))
+      return 0;
+    return Ctx.getTypeSizeInChars(T).getQuantity();
+  }
+
+  /// The size of T in bytes; a variable length array's from the sizes C
+  /// evaluated for it.
+  Operand byteSize(QualType T, Source Src) {
+    if (const VariableArrayType *VAT = Ctx.getAsVariableArrayType(T)) {
+      Operand N =
+          convert(lower(VAT->getSizeExpr()), VAT->getSizeExpr()->getType(),
+                  Ctx.getSizeType(), Src);
+      return op(Arith::Mul, Ctx.getSizeType(), std::move(N),
+                byteSize(VAT->getElementType(), Src), Src);
+    }
+    if (T->isVoidType() || T->isFunctionType())
+      return sizeConstant(1);
+    return sizeConstant(sizeOfFixed(T));
+  }
+
+  /// The sizes CodeGen evaluates for a variably modified type
+  /// (CodeGenFunction::EmitVariablyModifiedType).
+  void lowerVariablyModified(QualType T) {
+    while (!T.isNull() && T->isVariablyModifiedType()) {
+      const Type *Ty = T.getTypePtr();
+      switch (Ty->getTypeClass()) {
+      case Type::Pointer:
+        T = cast<PointerType>(Ty)->getPointeeType();
+        break;
+      case Type::BlockPointer:
+        T = cast<BlockPointerType>(Ty)->getPointeeType();
+        break;
+      case Type::Adjusted:
+        T = cast<AdjustedType>(Ty)->getAdjustedType();
+        break;
+      case Type::Decayed:
+        T = cast<DecayedType>(Ty)->getPointeeType();
+        break;
+      case Type::ConstantArray:
+      case Type::IncompleteArray:
+      case Type::ArrayParameter:
+        T = cast<ArrayType>(Ty)->getElementType();
+        break;
+      case Type::VariableArray: {
+        const auto *VAT = cast<VariableArrayType>(Ty);
+        if (const Expr *Size = VAT->getSizeExpr())
+          lower(Size);
+        T = VAT->getElementType();
+        break;
+      }
+      case Type::FunctionProto:
+      case Type::FunctionNoProto:
+        T = cast<FunctionType>(Ty)->getReturnType();
+        break;
+      case Type::Typedef:
+      case Type::Decltype:
+      case Type::Auto:
+        return;
+      case Type::TypeOfExpr:
+        lower(cast<TypeOfExprType>(Ty)->getUnderlyingExpr());
+        return;
+      case Type::Atomic:
+        T = cast<AtomicType>(Ty)->getValueType();
+        break;
+      default: {
+        QualType Next = T.getSingleStepDesugaredType(Ctx);
+        if (Next == T)
+          return;
+        T = Next;
+        break;
+      }
+      }
+    }
+  }
+
+  void lowerEntry(llvm::ArrayRef<ParmVarDecl *> Params) {
+    llvm::SmallVector<Operand, 4> Args;
+    for (unsigned I = 0; I < Params.size(); ++I) {
+      const ParmVarDecl *P = Params[I];
+      Args.push_back(Reg{I});
+      Operand A = slotAddr(slotFor(P, P->getType()), src(P));
+      emit(Store{P->getType(), A, Reg{I}});
+    }
+    for (unsigned I = 0; I < Params.size(); ++I)
+      assumeTypeRange(Reg{I}, Params[I]->getType());
+    for (const ParmVarDecl *P : Params)
+      if (P->getOriginalType()->isVariablyModifiedType())
+        lowerVariablyModified(P->getOriginalType());
+    const auto *FD = dyn_cast<FunctionDecl>(F.D);
+    if (const FunctionProtoType *FPT = FD ? contractType(FD) : nullptr)
+      if (std::optional<Operand> C = conjunction(
+              FPT->getExtraAttributeInfo().SafeCPre,
+              Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
+              Polarity::Assume))
+        assumeTrue(*C, AssumeSource::PreAtEntry);
+    for (unsigned I = 0; I < Params.size(); ++I)
+      assumeCount(Params[I]->getType(), Reg{I}, Args);
+  }
+
+  /// A pointer of type T counted by its annotation: [P, P + count) lies in
+  /// its bounds.
+  void assumeCount(QualType T, Operand P, llvm::ArrayRef<Operand> Params) {
+    const auto *CAT = T->getAs<CountAttributedType>();
+    if (!CAT || CAT->isOrNull() || !CAT->getCountExpr())
+      return;
+    std::optional<Operand> N =
+        lowerPure(CAT->getCountExpr(), Names{Params, std::nullopt, std::nullopt,
+                                             false, std::nullopt});
+    if (!N)
+      return;
+    QualType CT = CAT->getCountExpr()->getType();
+    Operand Bytes =
+        convert(*N, CT, Ctx.getSizeType(), src(CAT->getCountExpr()));
+    if (!CAT->isCountInBytes())
+      Bytes = op(Arith::Mul, Ctx.getSizeType(), Bytes,
+                 byteSize(T->getPointeeType(), src(CAT->getCountExpr())),
+                 src(CAT->getCountExpr()));
+    emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
+  }
+
+  static const FunctionProtoType *contractType(const FunctionDecl *FD) {
+    return FD->getCanonicalDecl()->getType()->getAs<FunctionProtoType>();
+  }
+  static const FunctionProtoType *contractType(const CallExpr *CE) {
+    if (const FunctionDecl *FD = CE->getDirectCallee())
+      return contractType(FD);
+    QualType T = CE->getCallee()->getType().getCanonicalType();
+    if (T->isPointerType())
+      T = T->getPointeeType().getCanonicalType();
+    const auto *FPT = dyn_cast<FunctionProtoType>(T.getTypePtr());
+    if (!FPT || !FPT->getExtraAttributeInfo().hasSafeCContract())
+      return nullptr;
+    return FPT;
+  }
+
+  void addJoin(const Stmt *St) {
+    const auto *E = dyn_cast<Expr>(St);
+    if (!E || E->getType()->isVoidType())
+      return;
+    if (const auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isLogicalOp()) {
+      slotFor(E, Ctx.IntTy);
+      JoinOfArm[BO->getRHS()->IgnoreParens()] = E;
+    } else if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
+      slotFor(E, E->getType());
+      JoinOfArm[CO->getTrueExpr()->IgnoreParens()] = E;
+      JoinOfArm[CO->getFalseExpr()->IgnoreParens()] = E;
+    }
+  }
+  void storeArm(const Expr *Arm, Operand V) {
+    const Expr *J = JoinOfArm.lookup(Arm);
+    if (!J)
+      return;
+    unsigned Slot = ExprSlots.lookup(J);
+    Operand A = slotAddr(Slot, src(J));
+    if (isa<BinaryOperator>(J))
+      emit(Store{
+          Ctx.IntTy, A,
+          op(Cmp::Ne, Arm->getType(), V, constant(Arm->getType(), 0), src(J))});
+    else
+      emit(Store{J->getType(), A, V});
+  }
+
+  void lowerBlock(const CFGBlock &B) {
+    Cur = BlockOf.lookup(&B);
+    Returned.reset();
+    for (const CFGElement &El : B)
+      lowerElement(El);
+    terminate(B);
+  }
+
+  void lowerElement(const CFGElement &El) {
+    if (auto CS = El.getAs<CFGStmt>()) {
+      const Stmt *St = CS->getStmt();
+      if (const auto *E = dyn_cast<Expr>(St))
+        lower(outermostCheckGuarding(E));
+      else
+        lowerStmt(St);
+      return;
+    }
+    Reg R = newReg(Source());
+    llvm::SmallVector<Operand, 1> Args;
+    if (auto D = El.getAs<CFGAutomaticObjDtor>())
+      Args.push_back(addressOfDecl(D->getVarDecl()));
+    emit(Call{R, Unknown{nullptr}, std::move(Args)});
+  }
+
+  /// The CFG lists a bounds check's guarded expression but not the check, so
+  /// the check is lowered where its guarded expression is, before it.
+  const Expr *outermostCheckGuarding(const Expr *E) {
+    for (const Stmt *P = PM.getParent(E); P; P = PM.getParent(P)) {
+      if (const auto *BCE = dyn_cast<BoundsCheckExpr>(P);
+          BCE && BCE->getGuardedExpr() == E)
+        E = BCE;
+      else if (const auto *PBCE = dyn_cast<PredefinedBoundsCheckExpr>(P);
+               PBCE && PBCE->getGuardedExpr() == E)
+        E = PBCE;
+      else
+        break;
+    }
+    return E;
+  }
+
+  Operand addressOfDecl(const VarDecl *VD) {
+    if (VD->hasGlobalStorage())
+      return global(src(VD));
+    return slotAddr(slotFor(VD, VD->getType()), src(VD));
+  }
+
+  void lowerStmt(const Stmt *St) {
+    if (const auto *DS = dyn_cast<DeclStmt>(St)) {
+      for (const Decl *Dc : DS->decls())
+        lowerDecl(Dc, DS);
+      return;
+    }
+    if (const auto *RS = dyn_cast<ReturnStmt>(St)) {
+      lowerReturn(RS);
+      return;
+    }
+    if (const auto *AS = dyn_cast<AttributedStmt>(St)) {
+      for (const Attr *A : AS->getAttrs())
+        if (const auto *IA = dyn_cast<SafeCInvariantAttr>(A))
+          lowerLoopInvariant(IA->getCond());
+      return;
+    }
+    if (isa<NullStmt, LabelStmt, CompoundStmt>(St))
+      return;
+    llvm::SmallVector<const Expr *, 4> Ops;
+    if (const auto *GA = dyn_cast<GCCAsmStmt>(St)) {
+      for (const Expr *O : GA->outputs())
+        Ops.push_back(O);
+      for (const Expr *I : GA->inputs())
+        Ops.push_back(I);
+      unknown(St, Ops);
+      return;
+    }
+    unknownChildren(St);
+  }
+
+  /// A statement under an expression the CFG leaves out (a statement
+  /// expression in a 'sizeof' operand); control flow in it is not followed,
+  /// so each branch is lowered.
+  void lowerOutsideCFG(const Stmt *St) {
+    if (!St || Elements.count(St))
+      return;
+    if (const auto *E = dyn_cast<Expr>(St)) {
+      lower(E);
+      return;
+    }
+    if (isa<CompoundStmt, AttributedStmt, LabelStmt, NullStmt>(St)) {
+      for (const Stmt *C : St->children())
+        lowerOutsideCFG(C);
+      return;
+    }
+    if (isa<DeclStmt, ReturnStmt, GCCAsmStmt>(St)) {
+      lowerStmt(St);
+      return;
+    }
+    llvm::SmallVector<const Expr *, 4> Ops;
+    for (const Stmt *C : St->children())
+      if (const auto *E = dyn_cast_or_null<Expr>(C))
+        Ops.push_back(E);
+      else
+        lowerOutsideCFG(C);
+    unknown(St, Ops);
+  }
+
+  void lowerLoopInvariant(const Expr *Cond) {
+    Names N{{}, std::nullopt, std::nullopt, true, std::nullopt};
+    if (std::optional<Operand> V = conjunction({Cond}, N, Polarity::Check))
+      checkTrue(*V, CheckKind::LoopInv, Cond);
+    if (std::optional<Operand> V = conjunction({Cond}, N, Polarity::Assume))
+      assumeTrue(*V, AssumeSource::LoopInvariant);
+  }
+
+  void lowerDecl(const Decl *Dc, const DeclStmt *DS) {
+    if (const auto *TD = dyn_cast<TypedefNameDecl>(Dc)) {
+      lowerVariablyModified(TD->getUnderlyingType());
+      return;
+    }
+    const auto *VD = dyn_cast<VarDecl>(Dc);
+    if (!VD)
+      return;
+    if (VD->hasGlobalStorage() || VD->hasExternalStorage()) {
+      if (VD->getType()->isVariablyModifiedType())
+        lowerVariablyModified(VD->getType());
+      return;
+    }
+    QualType T = VD->getType();
+    lowerVariablyModified(T);
+    unsigned Slot = slotFor(VD, T);
+    if (Ctx.getAsVariableArrayType(T))
+      if (auto Bytes = byteSize(T, src(VD)); std::holds_alternative<Reg>(Bytes))
+        F.Slots[Slot].Size = ComputedSize{std::get<Reg>(Bytes)};
+    Operand A = slotAddr(Slot, src(VD));
+    if (const Expr *Init = VD->getInit())
+      lowerInto(A, T, Init, false);
+    else
+      storeHavoc(A, T, DS);
+  }
+
+  /// The scalar objects of an object of type T at byte Offset, in order;
+  /// false if T holds a bit-field, a variable length array, or a union that
+  /// Unions refuses.
+  bool leaves(QualType T, uint64_t Offset, UnionLeaves Unions,
+              llvm::SmallVectorImpl<Leaf> &Out) {
+    if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
+      QualType ET = CAT->getElementType();
+      uint64_t Size = sizeOfFixed(ET);
+      for (uint64_t K = 0; K < CAT->getZExtSize(); ++K)
+        if (!leaves(ET, Offset + K * Size, Unions, Out))
+          return false;
+      return true;
+    }
+    if (T->isArrayType())
+      return !Ctx.getAsVariableArrayType(T);
+    const RecordDecl *RD = T->getAsRecordDecl();
+    if (!RD) {
+      Out.push_back(Leaf{T, Offset});
+      return true;
+    }
+    RD = RD->getDefinition();
+    if (!RD || (RD->isUnion() && Unions == UnionLeaves::Refused))
+      return false;
+    const ASTRecordLayout &Layout = Ctx.getASTRecordLayout(RD);
+    for (const FieldDecl *FD : RD->fields()) {
+      if (FD->isUnnamedBitField())
+        continue;
+      if (FD->isBitField())
+        return false;
+      uint64_t At = Offset + Layout.getFieldOffset(FD->getFieldIndex()) /
+                                 Ctx.getCharWidth();
+      if (!leaves(FD->getType(), At, Unions, Out))
+        return false;
+      if (RD->isUnion())
+        break;
+    }
+    return true;
+  }
+  Operand leafAddress(Operand Base, const Leaf &L, Source Src) {
+    if (!L.Offset)
+      return Base;
+    return op(Arith::Add, Ctx.getPointerType(L.Type.getUnqualifiedType()),
+              std::move(Base), sizeConstant(L.Offset), Src);
+  }
+  /// The object at Dst gets the scalar objects of the lvalue Source; a
+  /// volatile Source is read as unknown values.
+  void copyInto(Operand Dst, const Expr *Source, QualType T,
+                const Stmt *Construct) {
+    if (Source->getType().isVolatileQualified()) {
+      lower(Source);
+      storeHavoc(Dst, T, Construct);
+      return;
+    }
+    Operand Src = lower(Source);
+    llvm::SmallVector<Leaf, 8> Ls;
+    if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
+      emit(Call{newReg(src(Construct)), Unknown{Construct}, {Dst, Src}});
+      return;
+    }
+    for (const Leaf &L : Ls) {
+      QualType LT = L.Type.getUnqualifiedType();
+      Operand From = leafAddress(Src, L, src(Construct));
+      Operand V = L.Type.isVolatileQualified() ? havoc(LT, src(Construct))
+                                               : load(LT, From, src(Construct));
+      emit(Store{LT, leafAddress(Dst, L, src(Construct)), V});
+    }
+  }
+  void storeZero(Operand A, QualType T, const Stmt *Construct) {
+    llvm::SmallVector<Leaf, 8> Ls;
+    if (!leaves(T, 0, UnionLeaves::FirstMember, Ls)) {
+      emit(Call{newReg(src(Construct)), Unknown{Construct}, {A}});
+      return;
+    }
+    for (const Leaf &L : Ls) {
+      QualType LT = L.Type.getUnqualifiedType();
+      emit(Store{LT, leafAddress(A, L, src(Construct)), constant(LT, 0)});
+    }
+  }
+  void storeHavoc(Operand A, QualType T, const Stmt *Construct) {
+    llvm::SmallVector<Leaf, 8> Ls;
+    if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
+      emit(Call{newReg(src(Construct)), Unknown{Construct}, {A}});
+      return;
+    }
+    for (const Leaf &L : Ls) {
+      QualType LT = L.Type.getUnqualifiedType();
+      Operand V = havoc(LT, src(Construct));
+      emit(Store{LT, leafAddress(A, L, src(Construct)), V});
+    }
+  }
+
+  /// Stores Init's value at A, an object of type T, as C initializes it.
+  void lowerInto(Operand A, QualType T, const Expr *Init, bool Static) {
+    const Expr *E = Init;
+    while (true) {
+      if (const auto *PE = dyn_cast<ParenExpr>(E))
+        E = PE->getSubExpr();
+      else if (const auto *FE = dyn_cast<FullExpr>(E))
+        E = FE->getSubExpr();
+      else
+        break;
+    }
+    if (const auto *ILE = dyn_cast<InitListExpr>(E)) {
+      if (ILE->isSyntacticForm() && ILE->getSemanticForm())
+        ILE = ILE->getSemanticForm();
+      lowerInitList(A, T, ILE, Static);
+      return;
+    }
+    if (isa<ImplicitValueInitExpr>(E)) {
+      storeZero(A, T, E);
+      return;
+    }
+    if (const auto *SL = dyn_cast<StringLiteral>(E); SL && T->isArrayType()) {
+      QualType ET =
+          Ctx.getAsArrayType(T)->getElementType().getUnqualifiedType();
+      uint64_t N = sizeOfFixed(T) / std::max<uint64_t>(1, sizeOfFixed(ET));
+      uint64_t Units = SL->getLength();
+      for (uint64_t K = 0; K < N; ++K)
+        emit(Store{ET, elementAddress(A, ET, K, src(SL)),
+                   constant(ET, K < Units ? SL->getCodeUnit(K) : 0)});
+      return;
+    }
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
+        ICE && ICE->getCastKind() == CK_LValueToRValue && T->isRecordType()) {
+      copyInto(A, ICE->getSubExpr(), T, E);
+      return;
+    }
+    emit(Store{T, A, lower(Init)});
+  }
+
+  Operand elementAddress(Operand Base, QualType ET, uint64_t K, Source Src) {
+    uint64_t Off = K * sizeOfFixed(ET);
+    if (!Off)
+      return Base;
+    return op(Arith::Add, Ctx.getPointerType(ET), std::move(Base),
+              sizeConstant(Off), Src);
+  }
+  Operand fieldAddress(Operand Base, const ValueDecl *FD, Source Src) {
+    uint64_t Off = Ctx.getFieldOffset(FD) / Ctx.getCharWidth();
+    if (!Off)
+      return Base;
+    return op(Arith::Add, Ctx.getPointerType(FD->getType()), std::move(Base),
+              sizeConstant(Off), Src);
+  }
+
+  void lowerInitList(Operand A, QualType T, const InitListExpr *ILE,
+                     bool Static) {
+    if (!T->isAggregateType() && !T->isUnionType() && ILE->getNumInits() == 1) {
+      emit(Store{T, A, lower(ILE->getInit(0))});
+    } else if (!T->isAggregateType() && !T->isUnionType() &&
+               ILE->getNumInits() == 0) {
+      emit(Store{T, A, constant(T, 0)});
+    } else {
+      lower(ILE);
+      if (const auto *RD = T->getAsRecordDecl()) {
+        if (RD->isUnion()) {
+          if (const FieldDecl *FD = ILE->getInitializedFieldInUnion();
+              FD && ILE->getNumInits() == 1)
+            lowerField(A, FD, ILE->getInit(0), Static);
+          else
+            storeZero(A, T, ILE);
+        } else {
+          unsigned I = 0;
+          for (const FieldDecl *FD : RD->fields()) {
+            if (FD->isUnnamedBitField())
+              continue;
+            if (I < ILE->getNumInits())
+              lowerField(A, FD, ILE->getInit(I++), Static);
+            else
+              storeZero(fieldAddress(A, FD, src(ILE)), FD->getType(), ILE);
+          }
+        }
+      } else if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
+        QualType ET = CAT->getElementType();
+        for (uint64_t I = 0; I < CAT->getZExtSize(); ++I) {
+          Operand EA = elementAddress(A, ET, I, src(ILE));
+          const Expr *Init =
+              I < ILE->getNumInits() ? ILE->getInit(I) : ILE->getArrayFiller();
+          if (Init)
+            lowerInto(EA, ET, Init, Static);
+          else
+            storeZero(EA, ET, ILE);
+        }
+      } else if (T->isArrayType()) {
+        storeZero(A, T, ILE);
+      } else {
+        for (const Expr *I : ILE->inits())
+          unknown(I, {I});
+      }
+    }
+    if (!Static && safeCInvariantIn(Ctx, ILE->getType()))
+      checkInvariantOf(A, ILE->getType(), CheckKind::InvInit, ILE);
+  }
+
+  void lowerField(Operand Base, const FieldDecl *FD, const Expr *Init,
+                  bool Static) {
+    if (FD->isBitField()) {
+      Reg R = newReg(src(Init));
+      emit(Call{R, Unknown{Init}, {Base, lower(Init)}});
+      return;
+    }
+    lowerInto(fieldAddress(Base, FD, src(Init)), FD->getType(), Init, Static);
+  }
+
+  void lowerReturn(const ReturnStmt *RS) {
+    const Expr *RV = RS->getRetValue();
+    if (!RV) {
+      Returned = std::optional<Operand>();
+      return;
+    }
+    Operand V = lower(RV);
+    if (RV->getType()->isVoidType()) {
+      Returned = std::optional<Operand>();
+      return;
+    }
+    if (const auto *FD = dyn_cast<FunctionDecl>(F.D))
+      if (const FunctionProtoType *FPT = contractType(FD);
+          FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty()) {
+        llvm::SmallVector<Operand, 4> Params;
+        for (unsigned I = 0; I < F.NumParams; ++I)
+          Params.push_back(Reg{I});
+        if (std::optional<Operand> C =
+                conjunction(FPT->getExtraAttributeInfo().SafeCPost,
+                            Names{Params, V, std::nullopt, false, std::nullopt},
+                            Polarity::Check))
+          checkTrue(*C, CheckKind::Post, RV);
+      }
+    Returned = std::optional<Operand>(V);
+  }
+
+  void terminate(const CFGBlock &B) {
+    if (B.hasNoReturnElement()) {
+      F.Blocks[Cur].Term = Br{halt()};
+      return;
+    }
+    llvm::SmallVector<const CFGBlock::AdjacentBlock *, 2> Succs;
+    for (const CFGBlock::AdjacentBlock &A : B.succs())
+      Succs.push_back(&A);
+    if (Succs.size() == 1 && Succs[0]->getReachableBlock() == &G.getExit()) {
+      F.Blocks[Cur].Term = Ret{returnValue()};
+      return;
+    }
+    const Stmt *T = B.getTerminatorStmt();
+    if (const auto *BO = dyn_cast_or_null<BinaryOperator>(T);
+        BO && BO->isLogicalOp() && ExprSlots.count(BO)) {
+      Operand A = slotAddr(ExprSlots.lookup(BO), src(BO));
+      emit(Store{Ctx.IntTy, A,
+                 constant(Ctx.IntTy, BO->getOpcode() == BO_LOr ? 1 : 0)});
+    }
+    if (const auto *SS = dyn_cast_or_null<SwitchStmt>(T)) {
+      lowerSwitch(SS, Succs);
+      return;
+    }
+    if (isa_and_nonnull<IndirectGotoStmt>(T)) {
+      chooseAny(T, Succs);
+      return;
+    }
+    llvm::SmallVector<const CFGBlock::AdjacentBlock *, 2> Live;
+    for (const auto *A : Succs)
+      if (A->getReachableBlock())
+        Live.push_back(A);
+    if (Live.empty()) {
+      F.Blocks[Cur].Term = Br{halt()};
+      return;
+    }
+    if (Succs.size() != 2 || Live.size() == 1) {
+      if (Live.size() == 1) {
+        F.Blocks[Cur].Term = Br{target(*Live[0])};
+        return;
+      }
+      chooseAny(T, Live);
+      return;
+    }
+    const Expr *C = condition(B);
+    if (!C) {
+      chooseAny(T, Live);
+      return;
+    }
+    Operand V = lower(C);
+    F.Blocks[Cur].Term =
+        CondBr{Compare{Cmp::Ne, C->getType(), V, constant(C->getType(), 0)},
+               target(*Succs[0]), target(*Succs[1])};
+  }
+
+  std::optional<Operand> returnValue() {
+    if (Returned)
+      return *Returned;
+    const auto *FD = dyn_cast<FunctionDecl>(F.D);
+    if (!FD || FD->getReturnType()->isVoidType())
+      return std::nullopt;
+    if (FD->isMain())
+      return constant(FD->getReturnType(), 0);
+    return havoc(FD->getReturnType(), src(F.D));
+  }
+
+  const Expr *condition(const CFGBlock &B) {
+    const auto *E = dyn_cast_or_null<Expr>(B.getTerminatorCondition(true));
+    while (E) {
+      const auto *BO = dyn_cast<BinaryOperator>(E);
+      if (!BO || !BO->isLogicalOp() || Values.count(BO) || ExprSlots.count(BO))
+        break;
+      if (BO == B.getTerminatorStmt())
+        break;
+      E = BO->getRHS()->IgnoreParens();
+    }
+    return E;
+  }
+
+  void lowerSwitch(const SwitchStmt *SS,
+                   llvm::ArrayRef<const CFGBlock::AdjacentBlock *> Succs) {
+    const Expr *C = SS->getCond();
+    Operand V = lower(C);
+    QualType CT = C->getType();
+    unsigned Default = Succs.empty() ? halt() : target(*Succs.back());
+    for (unsigned I = 0; I + 1 < Succs.size(); ++I) {
+      const CFGBlock *B = Succs[I]->getReachableBlock();
+      const auto *CS = B ? dyn_cast_or_null<CaseStmt>(B->getLabel()) : nullptr;
+      if (!CS)
+        continue;
+      auto Value = [&](const Expr *E) -> Operand {
+        llvm::APSInt K = E->EvaluateKnownConstInt(Ctx);
+        K = K.extOrTrunc(Ctx.getIntWidth(CT));
+        K.setIsSigned(CT->isSignedIntegerOrEnumerationType());
+        return K;
+      };
+      unsigned Next = newBlock();
+      if (const Expr *RHS = CS->getRHS()) {
+        unsigned Upper = newBlock();
+        F.Blocks[Cur].Term =
+            CondBr{Compare{Cmp::Ge, CT, V, Value(CS->getLHS())}, Upper, Next};
+        F.Blocks[Upper].Term = CondBr{Compare{Cmp::Le, CT, V, Value(RHS)},
+                                      target(*Succs[I]), Next};
+      } else {
+        F.Blocks[Cur].Term =
+            CondBr{Compare{Cmp::Eq, CT, V, Value(CS->getLHS())},
+                   target(*Succs[I]), Next};
+      }
+      Cur = Next;
+    }
+    F.Blocks[Cur].Term = Br{Default};
+  }
+
+  /// Branches to any of Succs: a choice the analysis may not know.
+  void chooseAny(const Stmt *T,
+                 llvm::ArrayRef<const CFGBlock::AdjacentBlock *> Succs) {
+    if (T)
+      if (const auto *IG = dyn_cast<IndirectGotoStmt>(T))
+        lower(IG->getTarget());
+    llvm::SmallVector<const CFGBlock::AdjacentBlock *, 4> Live;
+    for (const auto *A : Succs)
+      if (A->getReachableBlock())
+        Live.push_back(A);
+    if (Live.empty()) {
+      F.Blocks[Cur].Term = Br{halt()};
+      return;
+    }
+    Operand H = havoc(Ctx.IntTy, src(T));
+    for (unsigned I = 0; I + 1 < Live.size(); ++I) {
+      unsigned Next = newBlock();
+      F.Blocks[Cur].Term =
+          CondBr{Compare{Cmp::Eq, Ctx.IntTy, H, constant(Ctx.IntTy, I)},
+                 target(*Live[I]), Next};
+      Cur = Next;
+    }
+    F.Blocks[Cur].Term = Br{target(*Live.back())};
+  }
+
+  /// E's value, or its address if it is a glvalue; lowered once, where C
+  /// evaluates it.
+  Operand lower(const Expr *E) {
+    if (auto It = Values.find(E); It != Values.end())
+      return It->second;
+    Operand V = classify(E);
+    Values.insert_or_assign(E, V);
+    storeArm(E->IgnoreParens() == E ? E : E->IgnoreParens(), V);
+    return V;
+  }
+
+  Operand classify(const Expr *E) {
+    if (const auto *PE = dyn_cast<ParenExpr>(E))
+      return lower(PE->getSubExpr());
+    if (const auto *CE = dyn_cast<ConstantExpr>(E)) {
+      if (CE->hasAPValueResult() && CE->getAPValueResult().isInt())
+        return CE->getAPValueResult().getInt();
+      return lower(CE->getSubExpr());
+    }
+    if (const auto *FE = dyn_cast<FullExpr>(E))
+      return lower(FE->getSubExpr());
+    if (const auto *IL = dyn_cast<IntegerLiteral>(E))
+      return llvm::APSInt(IL->getValue(),
+                          !E->getType()->isSignedIntegerOrEnumerationType());
+    if (const auto *CL = dyn_cast<CharacterLiteral>(E))
+      return constant(E->getType(), CL->getValue());
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+      return lowerDeclRef(DRE);
+    if (isa<StringLiteral, PredefinedExpr>(E))
+      return global(src(E));
+    if (isa<FloatingLiteral>(E))
+      return havoc(E->getType(), src(E));
+    if (const auto *CLE = dyn_cast<CompoundLiteralExpr>(E))
+      return lowerCompoundLiteral(CLE);
+    if (const auto *CE = dyn_cast<CastExpr>(E))
+      return lowerCast(CE);
+    if (const auto *UO = dyn_cast<UnaryOperator>(E))
+      return lowerUnary(UO);
+    if (const auto *BO = dyn_cast<BinaryOperator>(E))
+      return lowerBinary(BO);
+    if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+      return lowerSubscript(ASE);
+    if (const auto *ME = dyn_cast<MemberExpr>(E))
+      return lowerMember(ME);
+    if (const auto *CE = dyn_cast<CallExpr>(E))
+      return lowerCall(CE);
+    if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
+      if (!ExprSlots.count(CO))
+        return unknownChildren(E);
+      if (E->getType()->isVoidType())
+        return constant(Ctx.IntTy, 0);
+      return load(E->getType(), slotAddr(ExprSlots.lookup(CO), src(E)), src(E));
+    }
+    if (const auto *ILE = dyn_cast<InitListExpr>(E)) {
+      if (E->getType()->isScalarType() && ILE->getNumInits() == 1)
+        return lower(ILE->getInit(0));
+      return constant(Ctx.IntTy, 0);
+    }
+    if (isa<ImplicitValueInitExpr>(E))
+      return constant(E->getType(), 0);
+    if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
+      return lowerTrait(UE);
+    if (const auto *GSE = dyn_cast<GenericSelectionExpr>(E)) {
+      if (GSE->isResultDependent())
+        return unknown(E, {});
+      return lower(GSE->getResultExpr());
+    }
+    if (const auto *CE = dyn_cast<ChooseExpr>(E))
+      return lower(CE->getChosenSubExpr());
+    if (const auto *SE = dyn_cast<StmtExpr>(E)) {
+      const CompoundStmt *CS = SE->getSubStmt();
+      if (!Elements.count(SE))
+        for (const Stmt *St : CS->body())
+          lowerOutsideCFG(St);
+      if (!CS->body_empty())
+        if (const auto *Last = dyn_cast<Expr>(CS->body_back()))
+          return lower(Last);
+      return constant(Ctx.IntTy, 0);
+    }
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E)) {
+      if (const Expr *Src = OVE->getSourceExpr())
+        return lower(Src);
+      return unknown(E, {});
+    }
+    if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E)) {
+      if (MSE->isBinding())
+        for (auto It = MSE->opaquevalues_begin(); It != MSE->opaquevalues_end();
+             ++It)
+          lower(*It);
+      return lower(MSE->getWrappedExpr());
+    }
+    if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E)) {
+      for (const OpaqueValueExpr *OVE : BCE->opaquevalues())
+        lower(OVE);
+      checkTrue(truth(lower(BCE->getCond()), BCE->getCond()->getType(), src(E)),
+                CheckKind::BoundsCheck, E);
+      return lower(BCE->getGuardedExpr());
+    }
+    if (const auto *PBCE = dyn_cast<PredefinedBoundsCheckExpr>(E)) {
+      for (const Stmt *C : PBCE->children())
+        if (const auto *CE = dyn_cast_or_null<Expr>(C);
+            CE && CE != PBCE->getGuardedExpr())
+          lower(CE);
+      checkUnexpressed(CheckKind::FlexCount, E);
+      return lower(PBCE->getGuardedExpr());
+    }
+    if (const auto *AE = dyn_cast<AssumptionExpr>(E))
+      return lower(AE->getWrappedExpr());
+    if (isa<GetBoundExpr>(E)) {
+      for (const Stmt *C : E->children())
+        if (const auto *CE = dyn_cast_or_null<Expr>(C))
+          lower(CE);
+      return havoc(E->getType(), src(E));
+    }
+    if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+      return lowerPromotion(PPE);
+    if (const auto *FPE = dyn_cast<ForgePtrExpr>(E)) {
+      Operand P = lower(FPE->getAddr());
+      if (const Expr *Size = FPE->getSize()) {
+        Operand N =
+            convert(lower(Size), Size->getType(), Ctx.getSizeType(), src(E));
+        emit(Assume{InBounds{P, N}, AssumeSource::Unsafe});
+      }
+      return P;
+    }
+    if (isa<TerminatedByFromIndexableExpr>(E)) {
+      Operand V = unknownChildren(E);
+      checkUnexpressed(CheckKind::TermFromIndexable, E);
+      return V;
+    }
+    if (const auto *AE = dyn_cast<AtomicExpr>(E)) {
+      llvm::SmallVector<const Expr *, 4> Ops(
+          AE->getSubExprs(), AE->getSubExprs() + AE->getNumSubExprs());
+      if (AE->getOp() == AtomicExpr::AO__c11_atomic_load ||
+          AE->getOp() == AtomicExpr::AO__atomic_load_n) {
+        for (const Expr *O : Ops)
+          lower(O);
+        return havoc(E->getType(), src(E));
+      }
+      return unknown(E, Ops);
+    }
+    if (const auto *OOE = dyn_cast<OffsetOfExpr>(E)) {
+      Expr::EvalResult R;
+      if (OOE->EvaluateAsInt(R, Ctx))
+        return R.Val.getInt();
+      return unknownChildren(E);
+    }
+    return unknownChildren(E);
+  }
+
+  Operand lowerDeclRef(const DeclRefExpr *DRE) {
+    const ValueDecl *VD = DRE->getDecl();
+    if (const auto *ECD = dyn_cast<EnumConstantDecl>(VD))
+      return llvm::APSInt(ECD->getInitVal());
+    if (isa<FunctionDecl>(VD))
+      return global(src(VD));
+    if (const auto *V = dyn_cast<VarDecl>(VD);
+        V &&
+        (!isa<BlockDecl>(F.D) || V->getDeclContext() == cast<BlockDecl>(F.D) ||
+         V->hasGlobalStorage()))
+      return addressOfDecl(V);
+    return unknown(DRE, {});
+  }
+
+  Operand lowerCompoundLiteral(const CompoundLiteralExpr *CLE) {
+    if (CLE->isFileScope())
+      return global(src(CLE));
+    QualType T = CLE->getType();
+    lowerVariablyModified(T);
+    Operand A = slotAddr(slotFor(CLE, T), src(CLE));
+    lowerInto(A, T, CLE->getInitializer(), false);
+    return A;
+  }
+
+  Operand lowerCast(const CastExpr *CE) {
+    const Expr *Sub = CE->getSubExpr();
+    QualType T = CE->getType();
+    if (const auto *ECE = dyn_cast<ExplicitCastExpr>(CE))
+      lowerVariablyModified(ECE->getType());
+    switch (CE->getCastKind()) {
+    case CK_LValueToRValue: {
+      Operand A = lower(Sub);
+      if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens());
+          ME && T->isIntegralOrEnumerationType() && isLocalPath(ME))
+        assumeInvariantAt(lower(ME->getBase()),
+                          cast<FieldDecl>(ME->getMemberDecl()));
+      QualType ST = Sub->getType();
+      Operand V = ST.isVolatileQualified() || ST->isAtomicType() ||
+                          Sub->refersToBitField()
+                      ? havoc(T, src(CE))
+                      : load(T, A, src(CE));
+      if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
+        assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
+      return V;
+    }
+    case CK_NoOp:
+    case CK_BitCast:
+    case CK_ArrayToPointerDecay:
+    case CK_FunctionToPointerDecay:
+    case CK_BuiltinFnToFnPtr:
+    case CK_LValueBitCast:
+    case CK_AtomicToNonAtomic:
+    case CK_NonAtomicToAtomic:
+    case CK_AddressSpaceConversion:
+      return lower(Sub);
+    case CK_BoundsSafetyPointerCast: {
+      Operand P = lower(Sub);
+      QualType Src = Sub->getType();
+      if (Src->isPointerTypeWithBounds()) {
+        if (T->isSinglePointerType() && !T->isBoundsAttributedType())
+          checkUnlessNull(P, Src, checkedPointeeSize(Src), CheckKind::ToSingle,
+                          CE);
+        else if (T->isIndexablePointerType() &&
+                 Src->isBidiIndexablePointerType())
+          check(InBounds{P, sizeConstant(0)}, CheckKind::ToIndexable, CE);
+      }
+      return P;
+    }
+    case CK_IntegralCast:
+      return convert(lower(Sub), Sub->getType(), T, src(CE));
+    case CK_IntegralToFloating:
+    case CK_FloatingToIntegral:
+    case CK_FloatingCast:
+    case CK_FloatingToBoolean:
+      lower(Sub);
+      return havoc(T, src(CE));
+    case CK_IntegralToBoolean:
+    case CK_PointerToBoolean:
+      return truth(lower(Sub), Sub->getType(), src(CE));
+    case CK_NullToPointer:
+      return constant(T, 0);
+    case CK_ToVoid:
+      lower(Sub);
+      return constant(Ctx.IntTy, 0);
+    case CK_IntegralToPointer: {
+      Expr::EvalResult R;
+      if (Sub->EvaluateAsInt(R, Ctx) && R.Val.getInt() == 0) {
+        lower(Sub);
+        return constant(T, 0);
+      }
+      return unknown(CE, {Sub});
+    }
+    default:
+      return unknown(CE, {Sub});
+    }
+  }
+
+  Operand pointeeSize(QualType PtrT, Source Src) {
+    QualType P = PtrT->getPointeeType();
+    if (P.isNull() || P->isIncompleteType() || P->isFunctionType())
+      return sizeConstant(0);
+    return byteSize(P, Src);
+  }
+
+  void checkUnlessNull(Operand P, QualType PT, Operand Size, CheckKind K,
+                       const Expr *E) {
+    unsigned Checked = newBlock(), Join = newBlock();
+    F.Blocks[Cur].Term =
+        CondBr{Compare{Cmp::Eq, PT, P, constant(PT, 0)}, Join, Checked};
+    Cur = Checked;
+    check(InBounds{P, Size}, K, E);
+    F.Blocks[Cur].Term = Br{Join};
+    Cur = Join;
+  }
+
+  /// The bytes the old prover checks behind a pointer of type PtrT: its
+  /// pointee's size, or 1 when that is not a constant (void, an incomplete
+  /// type, a function, a variable length array).
+  Operand checkedPointeeSize(QualType PtrT) {
+    QualType P = PtrT->getPointeeType();
+    if (P.isNull() || P->isIncompleteType() || P->isFunctionType() ||
+        P->isSizelessType() || P->isVoidType() || !P->isConstantSizeType())
+      return sizeConstant(1);
+    return sizeConstant(sizeOfFixed(P));
+  }
+
+  Operand pointerStep(Operand P, QualType PtrT, Operand N, QualType NT,
+                      bool Subtract, Source Src) {
+    Operand Count = convert(std::move(N), NT, Ctx.getPointerDiffType(), Src);
+    Operand Bytes = op(Arith::Mul, Ctx.getPointerDiffType(), std::move(Count),
+                       pointeeSize(PtrT, Src), Src);
+    return op(Subtract ? Arith::Sub : Arith::Add, PtrT, std::move(P),
+              std::move(Bytes), Src);
+  }
+
+  Operand lowerUnary(const UnaryOperator *UO) {
+    const Expr *Sub = UO->getSubExpr();
+    QualType T = UO->getType();
+    switch (UO->getOpcode()) {
+    case UO_Deref: {
+      Operand P = lower(Sub);
+      if (safeCIsWidePointer(Sub->getType()))
+        check(InBounds{P, checkedPointeeSize(Sub->getType())}, CheckKind::Deref,
+              UO);
+      return P;
+    }
+    case UO_AddrOf:
+    case UO_Plus:
+    case UO_Extension:
+      return lower(Sub);
+    case UO_Minus:
+      if (Sub->getType()->isRealFloatingType()) {
+        lower(Sub);
+        return havoc(T, src(UO));
+      }
+      return op(Arith::Sub, T, constant(T, 0), lower(Sub), src(UO));
+    case UO_Not:
+      return op(Arith::Xor, T, lower(Sub), constant(T, -1), src(UO));
+    case UO_LNot:
+      if (Sub->getType()->isRealFloatingType()) {
+        lower(Sub);
+        return havoc(T, src(UO));
+      }
+      return op(Cmp::Eq, Sub->getType(), lower(Sub),
+                constant(Sub->getType(), 0), src(UO));
+    case UO_PreInc:
+    case UO_PreDec:
+    case UO_PostInc:
+    case UO_PostDec:
+      return lowerIncDec(UO);
+    default:
+      return unknown(UO, {Sub});
+    }
+  }
+
+  Operand lowerIncDec(const UnaryOperator *UO) {
+    const Expr *Sub = UO->getSubExpr();
+    QualType T = Sub->getType();
+    if (T->isRealFloatingType() && !T.isVolatileQualified()) {
+      Operand A = lower(Sub);
+      Operand Old = load(T.getUnqualifiedType(), A, src(UO));
+      Operand New = havoc(T.getUnqualifiedType(), src(UO));
+      emit(Store{T.getUnqualifiedType(), A, New});
+      emitWriteChecks(UO, Sub);
+      return UO->isPrefix() ? New : Old;
+    }
+    if (T->isAtomicType() || Sub->refersToBitField() ||
+        (!T->isIntegralOrEnumerationType() && !T->isPointerType()) ||
+        (T->isPointerType() &&
+         Ctx.getAsVariableArrayType(T->getPointeeType()))) {
+      Operand V = unknown(UO, {Sub});
+      emitWriteChecks(UO, Sub);
+      return V;
+    }
+    Operand A = lower(Sub);
+    assumeInvariantBeforeWrite(Sub);
+    Operand Old = T.isVolatileQualified()
+                      ? havoc(T.getUnqualifiedType(), src(UO))
+                      : load(T.getUnqualifiedType(), A, src(UO));
+    bool Down = UO->isDecrementOp();
+    if (T->isPointerType() && T->isValueTerminatedType() && UO->isIncrementOp())
+      checkTerminatedStep(Old, T, UO);
+    Operand New =
+        T->isPointerType()
+            ? pointerStep(Old, T, constant(Ctx.IntTy, 1), Ctx.IntTy, Down,
+                          src(UO))
+            : op(Down ? Arith::Sub : Arith::Add, T.getUnqualifiedType(), Old,
+                 constant(T, 1), src(UO));
+    if (T->isPointerType() &&
+        !(T->isValueTerminatedType() && UO->isIncrementOp()) &&
+        T->isIndexablePointerType())
+      check(Compare{Down ? Cmp::Le : Cmp::Ge, Ctx.IntTy, constant(Ctx.IntTy, 1),
+                    constant(Ctx.IntTy, 0)},
+            CheckKind::IndexableArith, UO);
+    emit(Store{T.getUnqualifiedType(), A, New});
+    emitWriteChecks(UO, Sub);
+    return UO->isPrefix() ? New : Old;
+  }
+
+  void checkTerminatedStep(Operand P, QualType PtrT, const Expr *E) {
+    const auto *VTT = PtrT->getAs<ValueTerminatedType>();
+    QualType ET = PtrT->getPointeeType();
+    if (!VTT || ET.isNull() || ET->isIncompleteType()) {
+      checkUnexpressed(CheckKind::TermStep, E);
+      return;
+    }
+    llvm::APSInt Term = VTT->getTerminatorValue(Ctx);
+    Operand V = load(ET.getUnqualifiedType(), P, src(E));
+    check(Compare{Cmp::Ne, ET.getUnqualifiedType(), V,
+                  Ctx.MakeIntValue(Term.getExtValue(), ET)},
+          CheckKind::TermStep, E);
+  }
+
+  /// The checks a write to L brings, as the old prover's proveFieldWrite
+  /// and proveElementWrite: the _Invariant atoms that name the field L
+  /// writes, of the object after the write.
+  void emitWriteChecks(const Expr *Write, const Expr *L) {
+    if (const MemberExpr *ME = invariantArray(L)) {
+      const auto *FD = cast<FieldDecl>(ME->getMemberDecl());
+      QualType ET = L->getType().getUnqualifiedType();
+      Operand New = L->getType().isVolatileQualified()
+                        ? havoc(ET, src(Write))
+                        : load(ET, lower(L), src(Write));
+      if (std::optional<Operand> C = conjunction(
+              atomsNaming(FD, true),
+              Names{
+                  {}, std::nullopt, std::nullopt, false, ElementValue{FD, New}},
+              Polarity::Check))
+        checkTrue(*C, CheckKind::InvWrite, Write);
+      return;
+    }
+    const auto *ME = dyn_cast<MemberExpr>(L->IgnoreParens());
+    const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    if (!FD || !safeCIsInvariantValueField(Ctx, FD))
+      return;
+    if (std::optional<Operand> C = conjunction(
+            atomsNaming(FD, false),
+            Names{{}, std::nullopt, lower(ME->getBase()), false, std::nullopt},
+            Polarity::Check))
+      checkTrue(*C, CheckKind::InvWrite, Write);
+  }
+
+  /// L as an element of an array field whose struct's _Invariant bounds
+  /// each element ('field[]'): the member expression naming the field.
+  const MemberExpr *invariantArray(const Expr *L) {
+    const auto *ASE = dyn_cast<ArraySubscriptExpr>(L->IgnoreParens());
+    const auto *ME =
+        ASE ? dyn_cast<MemberExpr>(ASE->getBase()->IgnoreParenImpCasts())
+            : nullptr;
+    const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    return FD && safeCIsInvariantEachField(Ctx, FD) ? ME : nullptr;
+  }
+
+  /// The field an _Invariant's 'field[]' names, if ASE is one.
+  static const FieldDecl *eachLeaf(const ArraySubscriptExpr *ASE) {
+    const auto *Idx =
+        dyn_cast<DeclRefExpr>(ASE->getIdx()->IgnoreParenImpCasts());
+    const auto *Each = Idx ? dyn_cast<VarDecl>(Idx->getDecl()) : nullptr;
+    if (!Each || !Each->isImplicit() || !Each->getIdentifier() ||
+        Each->getName() != "__safec_each")
+      return nullptr;
+    const auto *Base =
+        dyn_cast<DeclRefExpr>(ASE->getBase()->IgnoreParenImpCasts());
+    return Base ? dyn_cast<FieldDecl>(Base->getDecl()) : nullptr;
+  }
+
+  /// The atoms of FD's struct's _Invariant that name FD: as a value, or with
+  /// Each as 'FD[]'.
+  llvm::SmallVector<const Expr *, 4> atomsNaming(const FieldDecl *FD,
+                                                 bool Each) {
+    std::function<bool(const Stmt *)> Mentions = [&](const Stmt *S) {
+      if (!S)
+        return false;
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(S))
+        return Each && eachLeaf(ASE) == FD;
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(S))
+        return !Each && DRE->getDecl() == FD;
+      return llvm::any_of(S->children(), Mentions);
+    };
+    llvm::SmallVector<const Expr *, 4> Atoms;
+    std::function<void(const Expr *)> Split = [&](const Expr *E) {
+      E = E->IgnoreParens();
+      if (const auto *BO = dyn_cast<BinaryOperator>(E);
+          BO && BO->getOpcode() == BO_LAnd) {
+        Split(BO->getLHS());
+        Split(BO->getRHS());
+        return;
+      }
+      if (Mentions(E))
+        Atoms.push_back(E);
+    };
+    if (const RecordDecl *RD = FD->getParent()->getDefinition())
+      for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
+        Split(At->getCond());
+    return Atoms;
+  }
+
+  /// Checks the _Invariant of the struct at A, of type T (or the one in T).
+  void checkInvariantOf(Operand A, QualType T, CheckKind K, const Expr *E) {
+    const RecordDecl *RD = T->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    if (!RD || !RD->hasAttr<SafeCInvariantAttr>()) {
+      checkUnexpressed(K, E);
+      return;
+    }
+    llvm::SmallVector<const Expr *, 2> Conds;
+    for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
+      Conds.push_back(At->getCond());
+    if (std::optional<Operand> C =
+            conjunction(Conds, Names{{}, std::nullopt, A, false, std::nullopt},
+                        Polarity::Check))
+      checkTrue(*C, K, E);
+  }
+
+  /// The conjunction of Conds as one 0-or-1 value. A conjunct the core does
+  /// not express is a havoc value for a check, and is left out of an assume.
+  std::optional<Operand> conjunction(llvm::ArrayRef<const Expr *> Conds,
+                                     const Names &N, Polarity P) {
+    llvm::SmallVector<const Expr *, 4> Atoms;
+    std::function<void(const Expr *)> Split = [&](const Expr *E) {
+      E = E->IgnoreParens();
+      if (const auto *BO = dyn_cast<BinaryOperator>(E);
+          BO && BO->getOpcode() == BO_LAnd) {
+        Split(BO->getLHS());
+        Split(BO->getRHS());
+        return;
+      }
+      Atoms.push_back(E);
+    };
+    for (const Expr *C : Conds)
+      Split(C);
+    std::optional<Operand> All;
+    for (const Expr *A : Atoms) {
+      std::optional<Operand> V = lowerPure(A, N);
+      if (V)
+        V = truth(*V, A->getType(), src(A));
+      else if (P == Polarity::Check)
+        V = havoc(Ctx.IntTy, src(A));
+      else
+        continue;
+      All = All ? op(Arith::And, Ctx.IntTy, *All, *V, src(A)) : *V;
+    }
+    return All;
+  }
+
+  /// A contract condition's value, with its names as N gives them; none if
+  /// the core does not express it.
+  std::optional<Operand> lowerPure(const Expr *E, const Names &N) {
+    E = E->IgnoreParens();
+    if (std::optional<llvm::APSInt> K = E->getIntegerConstantExpr(Ctx))
+      return Operand(*K);
+    if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+      if (N.Element && eachLeaf(ASE) == N.Element->Field)
+        return N.Element->Value;
+      return std::nullopt;
+    }
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
+      switch (ICE->getCastKind()) {
+      case CK_LValueToRValue:
+      case CK_NoOp:
+        return lowerPure(ICE->getSubExpr(), N);
+      case CK_IntegralCast:
+        if (auto V = lowerPure(ICE->getSubExpr(), N))
+          return convert(*V, ICE->getSubExpr()->getType(), E->getType(),
+                         src(E));
+        return std::nullopt;
+      default:
+        return std::nullopt;
+      }
+    }
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+      const ValueDecl *VD = DRE->getDecl();
+      if (const auto *ECD = dyn_cast<EnumConstantDecl>(VD))
+        return Operand(llvm::APSInt(ECD->getInitVal()));
+      if (const auto *P = dyn_cast<ParmVarDecl>(VD); P && !N.Locals) {
+        unsigned I = P->getFunctionScopeIndex();
+        if (I < N.Params.size())
+          return N.Params[I];
+        return std::nullopt;
+      }
+      if (const auto *V = dyn_cast<VarDecl>(VD);
+          V && V->isImplicit() && V->getIdentifier() &&
+          V->getName() == "__safec_return")
+        return N.Result;
+      if (const auto *FD = dyn_cast<FieldDecl>(VD); FD && N.Object) {
+        if (FD->isBitField())
+          return std::nullopt;
+        return load(FD->getType().getUnqualifiedType(),
+                    fieldAddress(*N.Object, FD, src(E)), src(E));
+      }
+      if (const auto *V = dyn_cast<VarDecl>(VD); V && N.Locals) {
+        if (V->getType().isVolatileQualified() || V->getType()->isAtomicType())
+          return havoc(V->getType().getUnqualifiedType(), src(E));
+        return load(V->getType().getUnqualifiedType(), addressOfDecl(V),
+                    src(E));
+      }
+      return std::nullopt;
+    }
+    if (const auto *ME = dyn_cast<MemberExpr>(E); ME && N.Locals) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      if (!FD || FD->isBitField())
+        return std::nullopt;
+      std::optional<Operand> Base =
+          pureAddress(ME->getBase(), ME->isArrow(), N);
+      if (!Base)
+        return std::nullopt;
+      QualType FT = ME->getType();
+      if (FT.isVolatileQualified() || FT->isAtomicType())
+        return havoc(FT.getUnqualifiedType(), src(E));
+      return load(FT.getUnqualifiedType(), fieldAddress(*Base, FD, src(E)),
+                  src(E));
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
+      std::optional<Operand> V = lowerPure(UO->getSubExpr(), N);
+      if (!V)
+        return std::nullopt;
+      QualType T = E->getType();
+      switch (UO->getOpcode()) {
+      case UO_Plus:
+        return V;
+      case UO_Minus:
+        return op(Arith::Sub, T, constant(T, 0), *V, src(E));
+      case UO_Not:
+        return op(Arith::Xor, T, *V, constant(T, -1), src(E));
+      case UO_LNot:
+        return op(Cmp::Eq, UO->getSubExpr()->getType(), *V,
+                  constant(UO->getSubExpr()->getType(), 0), src(E));
+      default:
+        return std::nullopt;
+      }
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->getType()->isPointerType() ||
+          BO->getLHS()->getType()->isPointerType() ||
+          BO->getRHS()->getType()->isPointerType())
+        return std::nullopt;
+      std::optional<Operand> L = lowerPure(BO->getLHS(), N);
+      std::optional<Operand> R = L ? lowerPure(BO->getRHS(), N) : std::nullopt;
+      if (!L || !R)
+        return std::nullopt;
+      QualType T = BO->getType(), OT = BO->getLHS()->getType();
+      if (BO->isLogicalOp())
+        return op(BO->getOpcode() == BO_LAnd ? Arith::And : Arith::Or,
+                  Ctx.IntTy, truth(*L, OT, src(E)),
+                  truth(*R, BO->getRHS()->getType(), src(E)), src(E));
+      if (std::optional<std::variant<Arith, Cmp>> K = opKind(BO->getOpcode()))
+        return op(*K, BO->isComparisonOp() ? OT : T, *L, *R, src(E));
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
+
+  std::optional<Operand> pureAddress(const Expr *E, bool Arrow,
+                                     const Names &N) {
+    E = E->IgnoreParenImpCasts();
+    if (Arrow) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(E);
+      const auto *V = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      if (!V)
+        return std::nullopt;
+      return load(V->getType().getUnqualifiedType(), addressOfDecl(V), src(E));
+    }
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+      if (const auto *V = dyn_cast<VarDecl>(DRE->getDecl()))
+        return addressOfDecl(V);
+    if (const auto *ME = dyn_cast<MemberExpr>(E)) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      std::optional<Operand> Base =
+          FD ? pureAddress(ME->getBase(), ME->isArrow(), N) : std::nullopt;
+      if (!Base)
+        return std::nullopt;
+      return fieldAddress(*Base, FD, src(E));
+    }
+    return std::nullopt;
+  }
+
+  static std::optional<std::variant<Arith, Cmp>> opKind(BinaryOperatorKind K) {
+    switch (K) {
+    case BO_Add:
+    case BO_AddAssign:
+      return Arith::Add;
+    case BO_Sub:
+    case BO_SubAssign:
+      return Arith::Sub;
+    case BO_Mul:
+    case BO_MulAssign:
+      return Arith::Mul;
+    case BO_Div:
+    case BO_DivAssign:
+      return Arith::Div;
+    case BO_Rem:
+    case BO_RemAssign:
+      return Arith::Rem;
+    case BO_Shl:
+    case BO_ShlAssign:
+      return Arith::Shl;
+    case BO_Shr:
+    case BO_ShrAssign:
+      return Arith::Shr;
+    case BO_And:
+    case BO_AndAssign:
+      return Arith::And;
+    case BO_Or:
+    case BO_OrAssign:
+      return Arith::Or;
+    case BO_Xor:
+    case BO_XorAssign:
+      return Arith::Xor;
+    case BO_LT:
+      return Cmp::Lt;
+    case BO_LE:
+      return Cmp::Le;
+    case BO_GT:
+      return Cmp::Gt;
+    case BO_GE:
+      return Cmp::Ge;
+    case BO_EQ:
+      return Cmp::Eq;
+    case BO_NE:
+      return Cmp::Ne;
+    default:
+      return std::nullopt;
+    }
+  }
+
+  Operand lowerBinary(const BinaryOperator *BO) {
+    const Expr *L = BO->getLHS(), *R = BO->getRHS();
+    QualType T = BO->getType();
+    BinaryOperatorKind K = BO->getOpcode();
+    if (K == BO_Comma) {
+      lower(L);
+      return lower(R);
+    }
+    if (BO->isLogicalOp()) {
+      if (!ExprSlots.count(BO)) {
+        if (L->HasSideEffects(Ctx) || R->HasSideEffects(Ctx))
+          return unknown(BO, {L, R});
+        Operand LV = lower(L);
+        Operand RV = lower(R);
+        Operand LT = truth(LV, L->getType(), src(BO));
+        Operand RT = truth(RV, R->getType(), src(BO));
+        return op(K == BO_LAnd ? Arith::And : Arith::Or, Ctx.IntTy, LT, RT,
+                  src(BO));
+      }
+      return load(Ctx.IntTy, slotAddr(ExprSlots.lookup(BO), src(BO)), src(BO));
+    }
+    if (K == BO_Assign)
+      return lowerAssign(BO);
+    if (const auto *CAO = dyn_cast<CompoundAssignOperator>(BO))
+      return lowerCompoundAssign(CAO);
+    if (L->getType()->isRealFloatingType() ||
+        R->getType()->isRealFloatingType()) {
+      lower(L);
+      lower(R);
+      return havoc(T, src(BO));
+    }
+    std::optional<std::variant<Arith, Cmp>> OK = opKind(K);
+    if (!OK ||
+        !(L->getType()->isIntegralOrEnumerationType() ||
+          L->getType()->isPointerType()) ||
+        !(R->getType()->isIntegralOrEnumerationType() ||
+          R->getType()->isPointerType()))
+      return unknown(BO, {L, R});
+    Operand LV = lower(L), RV = lower(R);
+    if ((K == BO_Add || K == BO_Sub) && T->isPointerType()) {
+      bool LeftPtr = L->getType()->isPointerType();
+      if (Ctx.getAsVariableArrayType(T->getPointeeType()))
+        return unknown(BO, {L, R});
+      Operand V = pointerStep(LeftPtr ? LV : RV, T, LeftPtr ? RV : LV,
+                              LeftPtr ? R->getType() : L->getType(),
+                              K == BO_Sub, src(BO));
+      emitArithChecks(BO, LeftPtr ? LV : RV, LeftPtr ? L : R, LeftPtr ? RV : LV,
+                      LeftPtr ? R->getType() : L->getType());
+      return V;
+    }
+    if (K == BO_Sub && L->getType()->isPointerType() &&
+        R->getType()->isPointerType()) {
+      Operand D = op(Arith::Sub, T, LV, RV, src(BO));
+      return op(Arith::Div, T, D,
+                convert(pointeeSize(L->getType(), src(BO)), Ctx.getSizeType(),
+                        T, src(BO)),
+                src(BO));
+    }
+    if (std::holds_alternative<Cmp>(*OK))
+      return op(*OK, L->getType(), LV, RV, src(BO));
+    return op(*OK, T, LV, RV, src(BO));
+  }
+
+  /// The checks on P stepped by Step, of type StepT: a terminated pointer's
+  /// terminator, and an __indexable pointer's step not going below its start.
+  void emitArithChecks(const BinaryOperator *BO, Operand P, const Expr *PE,
+                       Operand Step, QualType StepT) {
+    if (BO->getType()->isIntegerType())
+      return;
+    if (PE->getType()->isValueTerminatedType()) {
+      checkTerminatedStep(P, PE->getType(), BO);
+    } else if (PE->getType()->isIndexablePointerType()) {
+      bool Down = BO->getOpcode() == BO_Sub || BO->getOpcode() == BO_SubAssign;
+      check(Compare{Down ? Cmp::Le : Cmp::Ge, StepT, Step, constant(StepT, 0)},
+            CheckKind::IndexableArith, BO);
+    }
+  }
+
+  Operand lowerAssign(const BinaryOperator *BO) {
+    const Expr *L = BO->getLHS(), *R = BO->getRHS();
+    QualType T = L->getType();
+    if (T->isAtomicType() || L->refersToBitField()) {
+      Operand V = unknown(BO, {L, R});
+      emitWriteChecks(BO, L);
+      return V;
+    }
+    Operand A = lower(L);
+    Operand V = lower(R);
+    emitTerminatedAssign(BO, L);
+    assumeInvariantBeforeWrite(L);
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(R->IgnoreParens());
+        ICE && ICE->getCastKind() == CK_LValueToRValue && T->isRecordType())
+      copyInto(A, ICE->getSubExpr(), T, BO);
+    else
+      emit(Store{T.getUnqualifiedType(), A, V});
+    emitWriteChecks(BO, L);
+    return V;
+  }
+
+  void emitTerminatedAssign(const BinaryOperator *BO, const Expr *L) {
+    const Expr *LS = L->IgnoreParenCasts();
+    const Expr *PtrE = nullptr;
+    if (const auto *U = dyn_cast<UnaryOperator>(LS);
+        U && U->getOpcode() == UO_Deref)
+      PtrE = U->getSubExpr();
+    else if (const auto *A = dyn_cast<ArraySubscriptExpr>(LS))
+      PtrE = A->getBase();
+    if (PtrE && PtrE->getType()->getAs<ValueTerminatedType>())
+      checkUnexpressed(CheckKind::TermAssign, BO);
+  }
+
+  Operand lowerCompoundAssign(const CompoundAssignOperator *CAO) {
+    const Expr *L = CAO->getLHS(), *R = CAO->getRHS();
+    QualType T = L->getType();
+    std::optional<std::variant<Arith, Cmp>> OK = opKind(CAO->getOpcode());
+    bool Ptr = T->isPointerType();
+    if ((T->isRealFloatingType() || R->getType()->isRealFloatingType()) &&
+        !T.isVolatileQualified() && !T->isAtomicType() &&
+        !L->refersToBitField()) {
+      Operand A = lower(L);
+      QualType UT = T.getUnqualifiedType();
+      load(UT, A, src(CAO));
+      lower(R);
+      Operand New = havoc(UT, src(CAO));
+      emit(Store{UT, A, New});
+      emitWriteChecks(CAO, L);
+      return New;
+    }
+    if (T->isAtomicType() || L->refersToBitField() || !OK ||
+        !(T->isIntegralOrEnumerationType() || Ptr) ||
+        !R->getType()->isIntegralOrEnumerationType() ||
+        (Ptr && Ctx.getAsVariableArrayType(T->getPointeeType()))) {
+      Operand V = unknown(CAO, {L, R});
+      emitWriteChecks(CAO, L);
+      return V;
+    }
+    Operand A = lower(L);
+    assumeInvariantBeforeWrite(L);
+    QualType UT = T.getUnqualifiedType();
+    Operand Old =
+        T.isVolatileQualified() ? havoc(UT, src(CAO)) : load(UT, A, src(CAO));
+    Operand RV = lower(R);
+    Operand New;
+    if (Ptr) {
+      New = pointerStep(Old, T, RV, R->getType(),
+                        CAO->getOpcode() == BO_SubAssign, src(CAO));
+      emitArithChecks(CAO, Old, L, RV, R->getType());
+    } else {
+      QualType CT = CAO->getComputationLHSType();
+      QualType RT = CAO->getComputationResultType();
+      Operand LC = convert(Old, T, CT, src(CAO));
+      New = convert(op(*OK, RT, LC, RV, src(CAO)), RT, T, src(CAO));
+    }
+    emitTerminatedAssign(CAO, L);
+    emit(Store{UT, A, New});
+    emitWriteChecks(CAO, L);
+    return New;
+  }
+
+  Operand lowerSubscript(const ArraySubscriptExpr *ASE) {
+    const Expr *Base = ASE->getBase(), *Idx = ASE->getIdx();
+    Operand P = lower(Base);
+    Operand I = lower(Idx);
+    QualType ET = ASE->getType();
+    Operand Count =
+        convert(I, Idx->getType(), Ctx.getPointerDiffType(), src(ASE));
+    Operand Bytes = op(Arith::Mul, Ctx.getPointerDiffType(), Count,
+                       byteSize(ET, src(ASE)), src(ASE));
+    Operand A = op(Arith::Add, Base->getType(), P, Bytes, src(ASE));
+    if (Base->getType()->isPointerTypeWithBounds()) {
+      const auto *Parent =
+          dyn_cast_or_null<UnaryOperator>(PM.getParentIgnoreParens(ASE));
+      if (!(Parent && Parent->getOpcode() == UO_AddrOf && !ET->isArrayType()))
+        check(InBounds{A, byteSize(ET, src(ASE))}, CheckKind::Subscript, ASE);
+    }
+    return A;
+  }
+
+  Operand lowerMember(const MemberExpr *ME) {
+    const Expr *Base = ME->getBase();
+    const ValueDecl *FD = ME->getMemberDecl();
+    if (!isa<FieldDecl, IndirectFieldDecl>(FD) ||
+        (!ME->isArrow() && !Base->isGLValue()))
+      return unknown(ME, {Base});
+    Operand P = lower(Base);
+    if (ME->isArrow() && safeCIsWidePointer(Base->getType()))
+      check(InBounds{P, checkedPointeeSize(Base->getType())}, CheckKind::Member,
+            ME);
+    return fieldAddress(P, FD, src(ME));
+  }
+
+  /// L names fields from a local of this function the old prover tracks
+  /// (its pathKey): no union member, volatile member or atomic field, and
+  /// the chain starts at a non-volatile local or at a '->' on one.
+  bool isLocalPath(const Expr *L) const {
+    auto IsLocal = [&](const Expr *B) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(B);
+      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      return VD && VD->hasLocalStorage() &&
+             !VD->getType().isVolatileQualified() &&
+             !VD->hasAttr<BlocksAttr>() &&
+             VD->getDeclContext() == dyn_cast<DeclContext>(F.D);
+    };
+    L = L->IgnoreParens();
+    bool Member = false;
+    while (const auto *ME = dyn_cast<MemberExpr>(L)) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      if (!FD || FD->getParent()->isUnion() ||
+          ME->getType().isVolatileQualified() || FD->getType()->isAtomicType())
+        return false;
+      Member = true;
+      if (ME->isArrow()) {
+        const Expr *B = ME->getBase()->IgnoreParenImpCasts();
+        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
+          B = OVE->getSourceExpr()->IgnoreParenImpCasts();
+        return IsLocal(B);
+      }
+      L = ME->getBase()->IgnoreParens();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
+        L = OVE->getSourceExpr()->IgnoreParens();
+    }
+    return Member && IsLocal(L);
+  }
+
+  /// Before L, a field of a struct with an _Invariant that names it, is
+  /// written, the struct satisfies the invariant (the old prover's
+  /// proveFieldWrite).
+  void assumeInvariantBeforeWrite(const Expr *L) {
+    if (const MemberExpr *AME = invariantArray(L)) {
+      QualType ET = L->getType().getUnqualifiedType();
+      Operand Old = L->getType().isVolatileQualified()
+                        ? havoc(ET, src(L))
+                        : load(ET, lower(L), src(L));
+      assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), Old);
+      return;
+    }
+    const auto *ME = dyn_cast<MemberExpr>(L->IgnoreParens());
+    const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    if (FD && safeCIsInvariantValueField(Ctx, FD))
+      assumeInvariantAt(lower(ME->getBase()), FD);
+  }
+
+  /// The element Value of FD satisfies the _Invariant atoms over 'FD[]'
+  /// (the old prover's elementRead).
+  void assumeElementInvariant(const FieldDecl *FD, Operand Value) {
+    if (std::optional<Operand> C = conjunction(
+            atomsNaming(FD, true),
+            Names{
+                {}, std::nullopt, std::nullopt, false, ElementValue{FD, Value}},
+            Polarity::Assume))
+      assumeTrue(*C, AssumeSource::StructInvariant);
+  }
+
+  /// _Take of a pointer without bounds, as CodeGen emits it: the pointer is
+  /// loaded, null is stored in its place and 0 in each count field. When an
+  /// _Invariant names a count, the struct satisfies it before, and its atoms
+  /// over the first such count are checked after (the old prover's
+  /// proveFieldWrite for a call).
+  Operand lowerTake(const CallExpr *CE) {
+    const Expr *Taken = CE->getArg(0);
+    Operand A = lower(Taken);
+    const auto *ME = dyn_cast<MemberExpr>(Taken->IgnoreParens());
+    const auto *CAT =
+        ME ? Taken->getType()->getAs<CountAttributedType>() : nullptr;
+    llvm::SmallVector<const FieldDecl *, 2> Counts;
+    if (CAT)
+      for (const TypeCoupledDeclRefInfo &I : CAT->dependent_decls())
+        if (const auto *Count = dyn_cast<FieldDecl>(I.getDecl()))
+          Counts.push_back(Count);
+    const FieldDecl *const *Named =
+        llvm::find_if(Counts, [&](const FieldDecl *C) {
+          return safeCIsInvariantValueField(Ctx, C);
+        });
+    std::optional<Operand> Object;
+    if (ME)
+      Object = lower(ME->getBase());
+    if (Named != Counts.end())
+      assumeInvariantAt(*Object, *Named);
+    QualType PT = Taken->getType().getUnqualifiedType();
+    Operand V = load(PT, A, src(CE));
+    emit(Store{PT, A, constant(PT, 0)});
+    for (const FieldDecl *Count : Counts) {
+      QualType CT = Count->getType().getUnqualifiedType();
+      emit(Store{CT, fieldAddress(*Object, Count, src(CE)), constant(CT, 0)});
+    }
+    if (Named != Counts.end())
+      if (std::optional<Operand> C =
+              conjunction(atomsNaming(*Named, false),
+                          Names{{}, std::nullopt, *Object, false, std::nullopt},
+                          Polarity::Check))
+        checkTrue(*C, CheckKind::InvWrite, CE);
+    return V;
+  }
+
+  /// The struct at Object, FD's parent, satisfies its _Invariant.
+  void assumeInvariantAt(Operand Object, const FieldDecl *FD) {
+    const RecordDecl *RD = FD->getParent()->getDefinition();
+    if (!RD || !RD->hasAttr<SafeCInvariantAttr>())
+      return;
+    llvm::SmallVector<const Expr *, 2> Conds;
+    for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
+      Conds.push_back(At->getCond());
+    if (std::optional<Operand> C = conjunction(
+            Conds, Names{{}, std::nullopt, Object, false, std::nullopt},
+            Polarity::Assume))
+      assumeTrue(*C, AssumeSource::StructInvariant);
+  }
+
+  Operand lowerCall(const CallExpr *CE) {
+    const FunctionDecl *FD = CE->getDirectCallee();
+    unsigned Builtin = FD ? FD->getBuiltinID() : 0;
+    if ((Builtin == Builtin::BI__builtin_expect ||
+         Builtin == Builtin::BI__builtin_expect_with_probability) &&
+        CE->getNumArgs() >= 1) {
+      for (const Expr *A : CE->arguments())
+        lower(A);
+      return lower(CE->getArg(0));
+    }
+    if (Builtin == Builtin::BI__builtin_safec_take && CE->getNumArgs() == 1 &&
+        !CE->getArg(0)->getType()->isPointerTypeWithBounds())
+      return lowerTake(CE);
+    llvm::SmallVector<Operand, 4> Args;
+    std::optional<Operand> Pointer;
+    if (!FD)
+      Pointer = lower(CE->getCallee());
+    for (const Expr *A : CE->arguments())
+      Args.push_back(lower(A));
+    if (safeCIsCtypeCall(CE)) {
+      QualType AT = CE->getArg(0)->getType();
+      Operand Lo = op(Cmp::Ge, AT, Args[0], constant(AT, -1), src(CE));
+      Operand Hi = op(Cmp::Le, AT, Args[0], constant(AT, 255), src(CE));
+      checkTrue(op(Arith::And, Ctx.IntTy, Lo, Hi, src(CE)), CheckKind::Ctype,
+                CE);
+    }
+    const FunctionProtoType *FPT = contractType(CE);
+    if (FPT && !FPT->getExtraAttributeInfo().SafeCPre.empty())
+      if (std::optional<Operand> C = conjunction(
+              FPT->getExtraAttributeInfo().SafeCPre,
+              Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
+              Polarity::Check))
+        checkTrue(*C, CheckKind::Pre, CE);
+    Reg R = newReg(src(CE));
+    if (FD) {
+      emit(Call{R, Direct{FD}, Args});
+    } else {
+      llvm::SmallVector<Operand, 4> WithPointer{*Pointer};
+      WithPointer.append(Args.begin(), Args.end());
+      emit(Call{R, Indirect{CE->getCallee()->getType()},
+                std::move(WithPointer)});
+    }
+    assumeTypeRange(R, CE->getType());
+    if (FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty())
+      if (std::optional<Operand> C = conjunction(
+              FPT->getExtraAttributeInfo().SafeCPost,
+              Names{Args, Operand(R), std::nullopt, false, std::nullopt},
+              Polarity::Assume))
+        assumeTrue(*C, AssumeSource::PostAfterCall);
+    if (FD)
+      assumeLibraryPost(CE, FD->getCanonicalDecl(), R, Args);
+    return R;
+  }
+
+  /// A C library function with no contract of its own: what Safe C knows
+  /// of its result R, as the old prover reads it (libraryPost).
+  void assumeLibraryPost(const CallExpr *CE, const FunctionDecl *FD, Reg R,
+                         llvm::ArrayRef<Operand> Args) {
+    const auto *FPT = FD->getType()->getAs<FunctionProtoType>();
+    if (FPT && (!FPT->getExtraAttributeInfo().SafeCPre.empty() ||
+                !FPT->getExtraAttributeInfo().SafeCPost.empty()))
+      return;
+    if (!safec::isWrittenByLibrary(Ctx, FD))
+      return;
+    std::optional<SafeCLibraryPost> Fact = safeCLibraryPost(Ctx, FD);
+    if (!Fact)
+      return;
+    QualType RT = CE->getType();
+    if (std::holds_alternative<SafeCLibraryByte>(*Fact)) {
+      emit(Assume{Compare{Cmp::Ge, RT, R, constant(RT, -1)},
+                  AssumeSource::LibraryFact});
+      emit(Assume{Compare{Cmp::Le, RT, R, constant(RT, 255)},
+                  AssumeSource::LibraryFact});
+      return;
+    }
+    const auto &Count = std::get<SafeCLibraryCount>(*Fact);
+    if (Count.Count >= Args.size())
+      return;
+    QualType Wide = Ctx.Int128Ty;
+    Operand Result = convert(R, RT, Wide, src(CE));
+    Operand Bound = convert(Args[Count.Count],
+                            CE->getArg(Count.Count)->getType(), Wide, src(CE));
+    emit(Assume{Compare{Cmp::Le, Wide, Result, Bound},
+                AssumeSource::LibraryFact});
+    if (Count.MinusOne)
+      emit(Assume{Compare{Cmp::Ge, Wide, Result, constant(Wide, -1)},
+                  AssumeSource::LibraryFact});
+  }
+
+  Operand lowerTrait(const UnaryExprOrTypeTraitExpr *UE) {
+    UnaryExprOrTypeTrait Kind = UE->getKind();
+    const VariableArrayType *VAT =
+        Ctx.getAsVariableArrayType(UE->getTypeOfArgument());
+    if (VAT && (Kind == UETT_SizeOf || Kind == UETT_DataSizeOf ||
+                (Kind == UETT_CountOf &&
+                 !(VAT->getElementType()->isArrayType() &&
+                   VAT->getSizeExpr()->isIntegerConstantExpr(Ctx))))) {
+      if (UE->isArgumentType())
+        lowerVariablyModified(UE->getTypeOfArgument());
+      else
+        lower(UE->getArgumentExpr());
+      if (Kind == UETT_CountOf)
+        return convert(lower(VAT->getSizeExpr()), VAT->getSizeExpr()->getType(),
+                       Ctx.getSizeType(), src(UE));
+      return byteSize(UE->getTypeOfArgument(), src(UE));
+    }
+    Expr::EvalResult R;
+    if (UE->EvaluateAsInt(R, Ctx))
+      return R.Val.getInt();
+    return unknown(UE, {});
+  }
+
+  /// A pointer with a count annotation made wide: its bounds reach the
+  /// count, when the upper bound is the pointer plus the count.
+  Operand lowerPromotion(const BoundsSafetyPointerPromotionExpr *PPE) {
+    Operand P = lower(PPE->getPointer());
+    for (const Stmt *C : PPE->children())
+      if (const auto *CE = dyn_cast_or_null<Expr>(C);
+          CE && CE != PPE->getPointer())
+        lower(CE);
+    const auto *Upper = dyn_cast_or_null<BinaryOperator>(
+        PPE->getUpperBound() ? PPE->getUpperBound()->IgnoreParenImpCasts()
+                             : nullptr);
+    const auto *PR = std::get_if<Reg>(&P);
+    if (PPE->getNullCheck() || !Upper || Upper->getOpcode() != BO_Add || !PR ||
+        !Upper->getLHS()->getType()->isPointerType())
+      return P;
+    Operand Base = lower(Upper->getLHS());
+    const auto *LR = std::get_if<Reg>(&Base);
+    if (!LR || LR->Id != PR->Id)
+      return P;
+    const Expr *N = Upper->getRHS();
+    Operand Count =
+        convert(lower(N), N->getType(), Ctx.getSizeType(), src(PPE));
+    Operand Bytes =
+        op(Arith::Mul, Ctx.getSizeType(), Count,
+           pointeeSize(Upper->getLHS()->getType(), src(PPE)), src(PPE));
+    emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
+    return P;
+  }
+};
+
+class Printer {
+  const Function &F;
+  ASTContext &Ctx;
+  llvm::raw_ostream &OS;
+
+public:
+  Printer(const Function &F, ASTContext &Ctx, llvm::raw_ostream &OS)
+      : F(F), Ctx(Ctx), OS(OS) {}
+
+  void print() {
+    OS << "core " << name(F.D) << "\n";
+    for (unsigned I = 0; I < F.NumParams; ++I)
+      OS << "  param %" << I << " " << source(F.Regs[I]) << "\n";
+    for (unsigned I = 0; I < F.Slots.size(); ++I) {
+      const Slot &Sl = F.Slots[I];
+      OS << "  slot " << I << " " << source(Sl.Of) << " : "
+         << Sl.Type.getAsString() << " ";
+      if (const auto *Fx = std::get_if<FixedSize>(&Sl.Size))
+        OS << Fx->Bytes;
+      else
+        OS << "%" << std::get<ComputedSize>(Sl.Size).Bytes.Id;
+      OS << " bytes\n";
+    }
+    for (unsigned I = 0; I < F.Blocks.size(); ++I) {
+      OS << "bb" << I << ":\n";
+      for (const Instruction &In : F.Blocks[I].Insts) {
+        OS << "  ";
+        std::visit([&](const auto &X) { inst(X); }, In);
+        OS << "\n";
+      }
+      OS << "  ";
+      std::visit([&](const auto &X) { term(X); }, F.Blocks[I].Term);
+      OS << "\n";
+    }
+  }
+
+private:
+  static std::string name(const Decl *D) {
+    if (const auto *ND = dyn_cast<NamedDecl>(D))
+      return ND->getNameAsString();
+    return "<block>";
+  }
+  std::string text(const Stmt *St) {
+    const SourceManager &SM = Ctx.getSourceManager();
+    CharSourceRange R = SM.getExpansionRange(St->getSourceRange());
+    std::string T = Lexer::getSourceText(R, SM, Ctx.getLangOpts()).str();
+    std::replace(T.begin(), T.end(), '\n', ' ');
+    PresumedLoc P = SM.getPresumedLoc(SM.getExpansionLoc(St->getBeginLoc()));
+    std::string Out = "'" + T + "'";
+    if (P.isValid())
+      Out += " " + std::to_string(P.getLine()) + ":" +
+             std::to_string(P.getColumn());
+    return Out;
+  }
+  std::string source(Source Src) {
+    if (Src.isNull())
+      return "<element>";
+    if (const auto *D = dyn_cast<const Decl *>(Src))
+      return name(D);
+    const Stmt *St = cast<const Stmt *>(Src);
+    if (const auto *SL = dyn_cast<StringLiteral>(St))
+      return text(SL);
+    return std::string("<") + St->getStmtClassName() + " " + text(St) + ">";
+  }
+  void operand(const Operand &O) {
+    if (const auto *R = std::get_if<Reg>(&O))
+      OS << "%" << R->Id;
+    else
+      OS << std::get<llvm::APSInt>(O);
+  }
+  static const char *kind(const std::variant<Arith, Cmp> &K) {
+    if (const auto *A = std::get_if<Arith>(&K)) {
+      static const char *Names[] = {"add", "sub", "mul", "div", "rem",
+                                    "shl", "shr", "and", "or",  "xor"};
+      return Names[static_cast<unsigned>(*A)];
+    }
+    static const char *Names[] = {"lt", "le", "gt", "ge", "eq", "ne"};
+    return Names[static_cast<unsigned>(std::get<Cmp>(K))];
+  }
+  static const char *kind(CheckKind K) {
+    static const char *Names[] = {
+        "subscript",    "deref",        "member",
+        "to-single",    "to-indexable", "indexable-arith",
+        "bounds-check", "flex-count",   "ctype",
+        "term-step",    "term-assign",  "term-from-indexable",
+        "pre",          "post",         "inv-write",
+        "inv-init",     "loop-inv"};
+    return Names[static_cast<unsigned>(K)];
+  }
+  static const char *kind(AssumeSource K) {
+    static const char *Names[] = {
+        "type-range",       "count",          "pre-at-entry", "post-after-call",
+        "struct-invariant", "loop-invariant", "library-fact", "unsafe"};
+    return Names[static_cast<unsigned>(K)];
+  }
+  void cond(const Cond &C) {
+    if (const auto *B = std::get_if<InBounds>(&C)) {
+      OS << "bounds(";
+      operand(B->Pointer);
+      OS << ", ";
+      operand(B->Size);
+      OS << ")";
+      return;
+    }
+    compare(std::get<Compare>(C));
+  }
+  void compare(const Compare &C) {
+    OS << kind(C.Kind) << " " << C.Type.getAsString() << " ";
+    operand(C.LHS);
+    OS << ", ";
+    operand(C.RHS);
+  }
+  void inst(const GlobalAddr &I) {
+    OS << "%" << I.Result.Id << " = global " << source(I.Of);
+  }
+  void inst(const Op &I) {
+    OS << "%" << I.Result.Id << " = " << kind(I.Kind) << " "
+       << I.Type.getAsString() << " ";
+    operand(I.LHS);
+    OS << ", ";
+    operand(I.RHS);
+  }
+  void inst(const Narrow &I) {
+    OS << "%" << I.Result.Id << " = narrow ";
+    operand(I.Pointer);
+    OS << ", ";
+    operand(I.Size);
+  }
+  void inst(const Load &I) {
+    OS << "%" << I.Result.Id << " = load " << I.Type.getAsString() << " ";
+    operand(I.Address);
+  }
+  void inst(const Store &I) {
+    OS << "store " << I.Type.getAsString() << " ";
+    operand(I.Address);
+    OS << ", ";
+    operand(I.Value);
+  }
+  void inst(const SlotAddr &I) {
+    OS << "%" << I.Result.Id << " = slot " << I.Slot;
+  }
+  void inst(const Havoc &I) {
+    OS << "%" << I.Result.Id << " = havoc " << I.Type.getAsString();
+  }
+  void inst(const Call &I) {
+    OS << "%" << I.Result.Id << " = call ";
+    if (const auto *D = std::get_if<Direct>(&I.Target))
+      OS << D->Callee->getNameAsString();
+    else if (const auto *In = std::get_if<Indirect>(&I.Target))
+      OS << "indirect<" << In->PointerType.getAsString() << ">";
+    else if (const Stmt *C = std::get<Unknown>(I.Target).Construct)
+      OS << "unknown<" << C->getStmtClassName() << ">";
+    else
+      OS << "unknown<element>";
+    OS << "(";
+    for (unsigned K = 0; K < I.Args.size(); ++K) {
+      if (K)
+        OS << ", ";
+      operand(I.Args[K]);
+    }
+    OS << ")";
+  }
+  void inst(const Assume &I) {
+    OS << "assume ";
+    cond(I.Fact);
+    OS << " " << kind(I.Why);
+  }
+  void inst(const Check &I) {
+    OS << "check ";
+    cond(I.Fact);
+    OS << " " << kind(I.Kind) << " " << text(I.E);
+  }
+  void term(const Br &T) { OS << "br bb" << T.Target; }
+  void term(const CondBr &T) {
+    OS << "cond_br ";
+    compare(T.Condition);
+    OS << ", bb" << T.Then << ", bb" << T.Else;
+  }
+  void term(const Ret &T) {
+    OS << "ret";
+    if (T.Value) {
+      OS << " ";
+      operand(*T.Value);
+    }
+  }
+};
+
+} // namespace
+
+void clang::lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC) {
+  if (!SafeCPrintCore)
+    return;
+  CFG *G = AC.getCFG();
+  if (!G)
+    return;
+  Function F = Lowering(S, D, *G, AC.getParentMap()).run(AC);
+  Printer(F, S.getASTContext(), llvm::errs()).print();
+}

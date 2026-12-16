@@ -261,6 +261,43 @@ Step 2's plan (attorney round 7: MINIMAL; its findings folded in):
   slice. Rejected: a `check` with no condition followed by the `narrow`
   it stands for, which pairs two instructions by their order.
 
+Step 2 as built (decisions taken while building; each can be reversed):
+- `&&`/`||` that the CFG leaves out (inside -fbounds-safety's own check
+  conditions) lower to an eager and/or of the operands' truth values
+  when neither operand has side effects, otherwise to `unknown`. The
+  right operand's checks are then emitted unguarded: stricter than C,
+  so step 3 may lose a proof there, never accept a wrong one.
+- An initializer or a struct copy is one store per scalar leaf, zero for
+  leaves an init list leaves out (`char buf[4096] = ""` is 4096 stores;
+  the core has no range store). A union copy, an uninitialized union or
+  VLA, and a bit-field in an aggregate are `unknown`; a bit-field read
+  is a `havoc`.
+- A `check` whose condition the core cannot express (from an indexable
+  to a terminated pointer, `_Terminated` contracts, an invariant on an
+  array init) is `check ne(r, 0)` with r a `havoc`: step 3 cannot prove
+  it until the core expresses it.
+- Facts the old prover uses are `assume`s (C1): a type range after each
+  integer load, havoc, parameter and call result; a library fact after a
+  call (`safeCLibraryPost`, now exported from SemaSafeCBounds.h with the
+  other helpers the lowering shares, so one definition serves both); a
+  struct invariant before an integer field read through a local path
+  and before a write to a field the invariant names, also for a local
+  whose address is taken, since every write of such a field is checked.
+- `_Take` of a pointer without bounds lowers as CodeGen emits it
+  (load, store null, store 0 to each count) with the invariant check on
+  the counts the old prover makes; lowered as an opaque call it had
+  dropped that check.
+- Found while building: a whole copy of a struct holding an
+  `_Invariant` out of volatile memory wrote its fields with no check,
+  and both provers then assumed the invariant on the copy. Sema now
+  rejects it (`invariant-volatile`, SemaSafeC.cpp, beside
+  `invariant-union`); a field read through a volatile pointer stays.
+- Floating values and their conversions are a `havoc` of the result
+  type; an int-pointer cast is `unknown`.
+- ToSingle, Deref and Member check the pointee's constant size, 1 byte
+  otherwise, and indexable arithmetic checks the integer's sign, as the
+  old prover does (SemaSafeCBounds.cpp:6380-6395).
+
 Found while planning step 3 (attorney round 7 confirmed it, narrower):
 with `-safe-c-ownership=true` the old prover does not escape a pointer
 argument of a call whose writes it does not know (`LibcWrites::Unknown`,

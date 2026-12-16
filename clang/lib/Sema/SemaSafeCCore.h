@@ -1,0 +1,255 @@
+//===--- SemaSafeCCore.h - Safe C core language -----------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The core language the bounds prover reads (safe-c-notes/core-language.md):
+// one flat address space, frame slots, registers, blocks ending in br, cond_br
+// or ret. Every fact the prover may assume is an assume with its source, and
+// every obligation is a check with its kind and the expression CodeGen keys
+// the check on. The lowering from the Clang CFG is the one place that reads C
+// syntax.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECCORE_H
+#define LLVM_CLANG_LIB_SEMA_SEMASAFECCORE_H
+
+#include "clang/AST/Type.h"
+#include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/PointerUnion.h"
+#include "llvm/ADT/SmallVector.h"
+#include <cstdint>
+#include <optional>
+#include <variant>
+#include <vector>
+
+namespace clang {
+class AnalysisDeclContext;
+class Decl;
+class Expr;
+class FunctionDecl;
+class Sema;
+class Stmt;
+class ValueDecl;
+
+namespace safec::core {
+
+/// A register: holds the result of an instruction.
+struct Reg {
+  unsigned Id;
+};
+
+/// A register or an integer constant.
+using Operand = std::variant<Reg, llvm::APSInt>;
+
+/// Integer and pointer arithmetic, wrapping at the width of the type.
+enum class Arith { Add, Sub, Mul, Div, Rem, Shl, Shr, And, Or, Xor };
+
+/// A comparison of two values; 1 if it holds, else 0.
+enum class Cmp { Lt, Le, Gt, Ge, Eq, Ne };
+
+/// LHS Kind RHS, compared at Type.
+struct Compare {
+  Cmp Kind;
+  QualType Type;
+  Operand LHS, RHS;
+};
+
+/// [Pointer, Pointer + Size) lies inside Pointer's bounds (Size in bytes).
+struct InBounds {
+  Operand Pointer;
+  Operand Size;
+};
+
+using Cond = std::variant<Compare, InBounds>;
+
+/// The obligation a check stands for: the old prover's kinds.
+enum class CheckKind {
+  Subscript,
+  Deref,
+  Member,
+  ToSingle,
+  ToIndexable,
+  IndexableArith,
+  BoundsCheck,
+  FlexCount,
+  Ctype,
+  TermStep,
+  TermAssign,
+  TermFromIndexable,
+  Pre,
+  Post,
+  InvWrite,
+  InvInit,
+  LoopInv,
+};
+
+/// Why an assume may be believed.
+enum class AssumeSource {
+  TypeRange,
+  CountAnnotation,
+  PreAtEntry,
+  PostAfterCall,
+  StructInvariant,
+  LoopInvariant,
+  LibraryFact,
+  Unsafe,
+};
+
+/// What a register, a slot or a global lowers.
+using Source = llvm::PointerUnion<const Decl *, const Stmt *>;
+
+/// r := global g: the address of a global variable, a function, or a string
+/// or compound literal with static storage.
+struct GlobalAddr {
+  Reg Result;
+  Source Of;
+};
+
+/// r := op(a, b).
+struct Op {
+  Reg Result;
+  std::variant<Arith, Cmp> Kind;
+  QualType Type;
+  Operand LHS, RHS;
+};
+
+/// r := narrow(p, n): [p, p + n), an obligation that it lies inside p's
+/// bounds.
+struct Narrow {
+  Reg Result;
+  Operand Pointer;
+  Operand Size;
+};
+
+/// r := load τ a.
+struct Load {
+  Reg Result;
+  QualType Type;
+  Operand Address;
+};
+
+/// store τ a v.
+struct Store {
+  QualType Type;
+  Operand Address;
+  Operand Value;
+};
+
+/// r := slot s: the address of frame slot s.
+struct SlotAddr {
+  Reg Result;
+  unsigned Slot;
+};
+
+/// r := havoc τ: a value the analysis may not know.
+struct Havoc {
+  Reg Result;
+  QualType Type;
+};
+
+/// A function with a body in the translation unit, or one with none.
+struct Direct {
+  const FunctionDecl *Callee;
+};
+
+/// A function with no body, declared with the contract of the function
+/// pointer type it is called through.
+struct Indirect {
+  QualType PointerType;
+};
+
+/// The function with no body and no contract that stands for a construct the
+/// lowering does not classify; Construct is null for a CFG element that is not
+/// a statement (an implicit destructor, a scope end).
+struct Unknown {
+  const Stmt *Construct;
+};
+
+using Callee = std::variant<Direct, Indirect, Unknown>;
+
+/// r := call f(args).
+struct Call {
+  Reg Result;
+  Callee Target;
+  llvm::SmallVector<Operand, 4> Args;
+};
+
+/// The condition holds here, believed for Why.
+struct Assume {
+  Cond Fact;
+  AssumeSource Why;
+};
+
+/// An obligation: the condition must hold here.
+struct Check {
+  Cond Fact;
+  CheckKind Kind;
+  const Expr *E;
+};
+
+using Instruction = std::variant<GlobalAddr, Op, Narrow, Load, Store, SlotAddr,
+                                 Havoc, Call, Assume, Check>;
+
+struct Br {
+  unsigned Target;
+};
+
+struct CondBr {
+  Compare Condition;
+  unsigned Then, Else;
+};
+
+/// Returns from the function; no value for a void function.
+struct Ret {
+  std::optional<Operand> Value;
+};
+
+using Terminator = std::variant<Br, CondBr, Ret>;
+
+struct Block {
+  std::vector<Instruction> Insts;
+  Terminator Term;
+};
+
+/// A slot's size in bytes, known before the run.
+struct FixedSize {
+  uint64_t Bytes;
+};
+
+/// A slot's size in bytes, in a register when the declaration is reached (a
+/// variable length array).
+struct ComputedSize {
+  Reg Bytes;
+};
+
+/// Storage C names: a local, a parameter, a compound literal, or the result
+/// of '&&', '||' or '?:' that reaches the block where it joins.
+struct Slot {
+  Source Of;
+  QualType Type;
+  std::variant<FixedSize, ComputedSize> Size;
+};
+
+/// A function or block body. Registers 0 to NumParams - 1 hold the arguments
+/// at entry; Blocks[0] is the entry.
+struct Function {
+  const Decl *D;
+  unsigned NumParams;
+  std::vector<Source> Regs;
+  std::vector<Slot> Slots;
+  std::vector<Block> Blocks;
+};
+
+} // namespace safec::core
+
+/// Under -safe-c-print-core, lowers D's body to the core language and prints
+/// it to stderr; without the flag, does nothing.
+void lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+} // namespace clang
+
+#endif
