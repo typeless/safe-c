@@ -974,6 +974,23 @@ against P2's: the `q[4]` gain above is gone, and the old prover no
 longer proves the call-site checks of attack4 a2_ret_n3.c and
 a2_arg_order.c, programs it already rejected; no key newly lost.
 
+P2's count range (2026-12-17, c6): `assumeCount` and the promotion
+emit `assume ge n, 0 count` and, when the count's type allows more,
+`assume le n, 2^61 / k count` on the count in its own type, before the
+conversion to `size_t`; k comes from the same operand as the `mul`,
+and a non-constant k gives no upper fact. `LargestObjectBytes` is the
+one constant, with a `static_assert` that it is within FactBound. The
+lower fact is a consequence of the existing premise: a negative count
+makes `assume bounds(p, n * k)` a wrapped size, already trusted false.
+Census against the unsequenced fix's: three new gained subscripts
+(attack4 a1_cnt_view_neg.c `x.p[70]`, b6_g45.c `p[0]`, spatial w19
+t068.c `w.d[3]`) and one lost key gone (spatial w2 b43.c `p[0]`), all
+in programs that store a negative count and are rejected at that
+store (the pointer-assignment check, Sema's paired-assignment rule,
+or Sema's negative-count error), so each gain rests on the
+count-annotation premise; no key newly lost. The ranges alone reach
+no register-count key: that needs P1.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

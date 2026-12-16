@@ -79,6 +79,10 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
   return Ctx.getTypeSizeInChars(T).getQuantity();
 }
 
+/// No object holds more bytes, the old prover's premise for a counted
+/// parameter's count (SemaSafeCBounds.cpp's entry facts).
+constexpr uint64_t LargestObjectBytes = uint64_t(1) << 61;
+
 class Lowering {
   ASTContext &Ctx;
   CFG &G;
@@ -548,13 +552,39 @@ private:
     if (!N)
       return;
     QualType CT = CAT->getCountExpr()->getType();
+    Operand ElementBytes =
+        CAT->isCountInBytes()
+            ? sizeConstant(1)
+            : byteSize(T->getPointeeType(), src(CAT->getCountExpr()));
+    assumeCountRange(*N, CT, ElementBytes);
     Operand Bytes =
         convert(*N, CT, Ctx.getSizeType(), src(CAT->getCountExpr()));
     if (!CAT->isCountInBytes())
-      Bytes = op(Arith::Mul, Ctx.getSizeType(), Bytes,
-                 byteSize(T->getPointeeType(), src(CAT->getCountExpr())),
+      Bytes = op(Arith::Mul, Ctx.getSizeType(), Bytes, ElementBytes,
                  src(CAT->getCountExpr()));
     emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
+  }
+
+  /// A count N of elements of ElementBytes bytes each is at least 0 and
+  /// covers at most LargestObjectBytes bytes.
+  void assumeCountRange(const Operand &N, QualType CT,
+                        const Operand &ElementBytes) {
+    if (std::holds_alternative<llvm::APSInt>(N) ||
+        !CT->isIntegralOrEnumerationType() || CT->isAtomicType())
+      return;
+    QualType UT = CT.getUnqualifiedType();
+    emit(Assume{Compare{Cmp::Ge, UT, N, constant(UT, 0)},
+                AssumeSource::CountAnnotation});
+    const auto *K = std::get_if<llvm::APSInt>(&ElementBytes);
+    if (!K || K->isNegative() || K->isZero())
+      return;
+    uint64_t Most = LargestObjectBytes / K->getZExtValue();
+    llvm::APSInt TypeMost = llvm::APSInt::getMaxValue(
+        Ctx.getIntWidth(UT), !UT->isSignedIntegerOrEnumerationType());
+    if (TypeMost.getActiveBits() <= 64 && TypeMost.getZExtValue() <= Most)
+      return;
+    emit(Assume{Compare{Cmp::Le, UT, N, constant(UT, int64_t(Most))},
+                AssumeSource::CountAnnotation});
   }
 
   static const FunctionProtoType *contractType(const FunctionDecl *FD) {
@@ -2423,11 +2453,13 @@ private:
         (LR->Id != PR->Id && !sameAddress(Upper->getLHS(), PPE->getPointer())))
       return Unstated();
     const Expr *N = Upper->getRHS();
+    Operand Lowered = lower(N);
+    Operand ElementBytes = pointeeSize(Upper->getLHS()->getType(), src(PPE));
+    assumeCountRange(Lowered, N->getType(), ElementBytes);
     Operand Count =
-        convert(lower(N), N->getType(), Ctx.getSizeType(), src(PPE));
+        convert(std::move(Lowered), N->getType(), Ctx.getSizeType(), src(PPE));
     Operand Bytes =
-        op(Arith::Mul, Ctx.getSizeType(), Count,
-           pointeeSize(Upper->getLHS()->getType(), src(PPE)), src(PPE));
+        op(Arith::Mul, Ctx.getSizeType(), Count, ElementBytes, src(PPE));
     emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
     if (const Expr *L = PPE->getLowerBound();
         L && !sameAddress(L, PPE->getPointer()))
@@ -2689,6 +2721,8 @@ constexpr unsigned Zero = 0;
 /// The largest constant a fact holds, as the old prover's: a fact past it is
 /// not kept.
 constexpr int64_t FactBound = int64_t(1) << 61;
+static_assert(LargestObjectBytes <= uint64_t(FactBound),
+              "a count source's range must be a fact the prover keeps");
 
 /// The most passes over the blocks before the prover gives the function no
 /// proven verdict.
