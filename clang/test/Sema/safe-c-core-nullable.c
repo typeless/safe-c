@@ -276,3 +276,12 @@ int product_larger_than_any_object(void) {
     return 0;
   return p[1000];
 }
+
+// CHECK-LABEL: core wide_count_larger_than_any_object
+// CHECK-NOT: assume bounds(%0,
+// CHECK: ret %
+int wide_count_larger_than_any_object(
+    int *__counted_by(((unsigned __int128)1 << 126) +
+                      ((unsigned __int128)1 << 40)) p) {
+  return p[1000];
+}

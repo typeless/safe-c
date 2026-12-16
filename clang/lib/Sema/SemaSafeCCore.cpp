@@ -627,7 +627,8 @@ private:
     const llvm::APSInt &C = R.Val.getInt();
     if (C.isNegative())
       return true;
-    llvm::APInt Bytes = C.zext(128) * K->zext(128);
+    unsigned Width = C.getBitWidth() + K->getBitWidth();
+    llvm::APInt Bytes = C.zext(Width) * K->zext(Width);
     return Bytes.ugt(LargestObjectBytes);
   }
 
