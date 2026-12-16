@@ -400,19 +400,22 @@ private:
     return It->second;
   }
   uint64_t sizeOfFixed(QualType T) {
-    if (T->isIncompleteType() || T->isFunctionType() ||
+    if (T->isDependentType() || T->isUndeducedType() ||
+        T->isIncompleteType() || T->isFunctionType() ||
         Ctx.getAsVariableArrayType(T))
       return 0;
     return Ctx.getTypeSizeInChars(T).getQuantity();
   }
 
   /// The size of T in bytes; a variable length array's from the sizes C
-  /// evaluated for it.
+  /// evaluated for it, and of an unknown count where its type names no size
+  /// ('[*]').
   Operand byteSize(QualType T, Source Src) {
     if (const VariableArrayType *VAT = Ctx.getAsVariableArrayType(T)) {
-      Operand N =
-          convert(lower(VAT->getSizeExpr()), VAT->getSizeExpr()->getType(),
-                  Ctx.getSizeType(), Src);
+      const Expr *Size = VAT->getSizeExpr();
+      Operand N = Size ? convert(lower(Size), Size->getType(),
+                                 Ctx.getSizeType(), Src)
+                       : havoc(Ctx.getSizeType(), Src);
       return op(Arith::Mul, Ctx.getSizeType(), std::move(N),
                 byteSize(VAT->getElementType(), Src), Src);
     }
