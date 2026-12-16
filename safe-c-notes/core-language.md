@@ -797,11 +797,15 @@ counter-design taken), on top of increment 1:
   `ports/alias-fuzz-gen.py`, with each shape in its own function and
   its own locals, and `ports/alias-fuzz.sh` reports a finding when a
   gained key's site ran out of bounds in the ASan reference build.
-  Each hole class put back gives findings in 300 programs: the bound
+  Each of four hole classes put back gives findings in 300 programs: the bound
   builtin's havoc 21; the unstated promotion's havoc 16; a store whose
   value does not escape 153; the unsequenced store, which needs both
   its store site and its read site reverted (either one alone lets the
   address escape), 22. On this build 2,000 programs give 0 gained keys.
+  Shapes that store a local's address escape it in their own function
+  whatever the hole, so the record-copy, record-returning-call,
+  conditional and forge shapes reveal a hole only with a mutant that
+  also drops that escape; none of them has a mutant run.
 - "A pointer with no derivation points only into escaped slots" is now
   held by the constructors, not by each site (surface-compare verdict,
   candidate E): `havoc` asserts its type is not a pointer; `load` takes
@@ -827,11 +831,16 @@ counter-design taken), on top of increment 1:
   a store through an address the escape set does not derive from a
   kept slot leaves its cell's interval (`OkI.storeKeepsCell`, from
   `store_misses_kept`); a store through the cell's own address sets it
-  (`OkI.storeSetsCell`); a load reads it (`OkI.loadReadsCell`); an arm's
-  interval implies the hull at a join (`Edge.hull`); and an edge may
-  drop a fact (`Edge.drop`), which covers the back-edge drop and
-  widening, since a widened interval is a weaker fact and the prover's
-  final states are a fixpoint, so each edge holds. Not covered: a cell
+  (`OkI.storeSetsCell`); a store through another cell of the slot
+  keeps a cell it does not write (`OkI.storeKeepsOtherCell`); a load
+  reads it (`OkI.loadReadsCell`); an arm's interval implies the hull at
+  a join (`Edge.hull`); and an edge may drop a fact (`Edge.drop`). The
+  link from the C++ prover to these rules is by hand, as for
+  Esc.Closed: that a widened interval is a weaker fact, that the
+  prover's final states are a fixpoint so each edge holds, and that the
+  prover applies only these rules are arguments, not theorems; Lean's
+  cells are single addresses, so the C++ erasure of cells that overlap
+  by type width is not modelled (it is conservative). Not covered: a cell
   holding a register as its value (the prover's "load of a held cell
   is the held operand" with a register operand, and its redefinition
   drop), the relational facts x - y <= c, and the 64-sweep cap's
@@ -845,8 +854,8 @@ counter-design taken), on top of increment 1:
 Increment 3, proposal (for the design attorney; not built). Measured
 first (2026-12-17, 30 keys sampled per kind from the ports' lost keys
 with ownership on, each traced through `-safe-c-print-core`; totals
-member 1,317 unique keys, to-single 956, bounds-check 743, subscript
-626):
+member 1,317 keys unique by kind, location and text, to-single 956,
+bounds-check 743, subscript 626):
 
 | cause | member | to-single | bounds-check | subscript |
 |---|---|---|---|---|

@@ -37,6 +37,15 @@ theorem OkI.storeSetsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn
     obtain ⟨hx, ⟨z, hz, hlo, hhi⟩, hQ⟩ := h st hA hF
     exact ⟨y, hx, hQ, z, by simp [St.store, updI, hz], hlo, hhi⟩
 
+/-- The store rule through another cell of the same slot: a cell the store does not write keeps its fact. -/
+theorem OkI.storeKeepsOtherCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {a : Nat} {v : Opd}
+    {y lo hi : Int}
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ x ≠ y ∧ Q (st.store x (v.eval st))) :
+    OkI R P fn e (fun st => A st ∧ CellIn y lo hi st) (.store a v) (fun st => Q st ∧ CellIn y lo hi st) :=
+  .store fun st ⟨hA, z, hz, hlo, hhi⟩ hF => by
+    obtain ⟨x, hx, hne, hQ⟩ := h st hA hF
+    exact ⟨x, hx, hQ, z, by simp [St.store, updI, Ne.symm hne, hz], hlo, hhi⟩
+
 /-- The load rule from a kept cell: the loaded register holds an integer in the cell's interval. -/
 theorem OkI.loadReadsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} {r a : Nat} {y lo hi : Int}
     (hx : ∀ st, A st → st.access a = some y) :
