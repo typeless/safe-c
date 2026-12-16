@@ -483,17 +483,17 @@ without it; static-bounds.md is the old prover's record):
 - F1 integer facts: difference bounds `x - y <= c`, `x <= c`, `x >= c`
   between integer values and constants, joined at merges and widened
   at loop heads to the thresholds the function's comparisons state
-  (static-bounds.md:39-41, :62-79); a bound proved from a stored fact,
-  the two values' own bounds, or through one other value (:80-83).
+  (static-bounds.md:39-41, :64-78); a bound proved from a stored fact,
+  the two values' own bounds, or through one other value (:79-81).
 - F2 sources: constants, type ranges, `x % n`, `x & m`, casts to
   unsigned char (:43-48), branch conditions on the edge taken with the
-  `&&`/`||` rules (:49-56), and in the core every `assume` with its
+  `&&`/`||` rules (:49-55), and in the core every `assume` with its
   source (C1).
 - F3 wrapping: a sum or difference is exact only where the facts show
-  it does not wrap; `j++`/`j--` keep the old value (:89-95).
+  it does not wrap; `j++`/`j--` keep the old value (:84-90).
 - F4 pointers: a pointer value's offset from its lower bound and its
-  size, as terms over F1's values (:84-85, `PtrVal`
-  SemaSafeCBounds.cpp:1195-1199); in the core, from `slot`, `global`,
+  size, as terms over F1's values (:82-83, `PtrVal`
+  SemaSafeCBounds.cpp:1172-1188); in the core, from `slot`, `global`,
   `narrow`, `add` and the count `assume`.
 - F5 memory: a fact on a cell survives a store or call that cannot
   write it (static-bounds.md:489-560); in the core, a non-escaped slot's
@@ -511,11 +511,54 @@ prover proving nothing; ports 18,328, lit 871): to-single 8,142, member
 3,379, bounds-check 2,088, subscript 2,009, to-indexable 976,
 term-from-indexable 649, inv-write 325, deref 254, ctype 166, pre 91,
 term-step 87, inv-init 81, indexable-arith 54, post 26, loop-inv 1. The
-first four, 85% of the ports' keys, are `check bounds(p, n)`. The
+first four are 85% of the ports' keys; three of them (13,530, 74%)
+are `check bounds(p, n)`, and bounds-check is `check ne(r, 0)`. The
 order is a hypothesis read from kind names: the smallest increment
 first (`slot`, `global`, `narrow`, constant `add`, type range), and
 the harness reports what each increment closes. Lean slice 2 gives
 those checks their rule (`bounds`, the other comparisons, `mul`).
+
+Increment 1 of the core prover (attorney round 9: OVER-BUILT; its
+counter-design taken):
+- One value per register, from its defining instruction (each register
+  is defined once): an integer interval, a pointer (its offset from its
+  lower bound as an interval, the size of its bounds), or unknown. No
+  memory, no state per block, no escape set.
+- Sources: a constant; `slot` of a fixed size and `global` (offset 0,
+  the object's size); `add` of a pointer and an interval; `add`, `mul`
+  of intervals when the result fits the type, else the type's range;
+  `narrow(p, n)` with n constant gives (0, n) only when p's value shows
+  0 <= n and offset + n within the size (Lean's `narrow` premise), else
+  unknown; an `assume` comparing a register with a constant narrows that
+  register from that instruction on, within the block that defines it.
+  A `load`, `havoc` or `call` result is unknown, or what its type-range
+  assumes give.
+- Verdicts: `check bounds(p, n)` when 0 <= n, the offset is at least 0
+  and offset + n is at most the size (Lean's three conjuncts); a `check`
+  of a comparison the intervals decide. Every other check is unproven.
+- It closes no key whose pointer or index passes through a `load`; the
+  harness counts how many it does close.
+
+Increment 2 must settle (round 9's findings, against the printed core):
+- A condition reaches `cond_br` as a truth register (`%8 = lt int %7,
+  0`, `cond_br ne int %8, 0, ...`), and a guard and the guarded access
+  load a local into different registers (`%7`, `%10`, `%15` from one
+  slot). So edge facts reach an access only if a comparison's truth
+  register leads back to its operands (or `cond_br` takes the
+  comparison) and a load leads back to the cell's value. Lean has no
+  rule for a comparison as a value (the table below).
+- Bounds-check (2,088 keys), ctype and every contract check are `check
+  ne(r, 0)` on such a truth register, not `check bounds`: the three
+  `check bounds` kinds above sum to 13,530 of 18,328 (74%), not 85%.
+- For the memory part: an address is derived through every `op`
+  (Lean's `Derived`, BoundsCore.lean:232; the lowering subtracts from
+  pointers), not only `add` and `narrow`; a narrowed pointer still
+  points into its slot; a `store` through a register derived from a
+  slot is never "elsewhere" (`Fence`); a cell's width and a store that
+  partly overlaps it need a rule (the table's one-value cell); a
+  pointer bounded by `assume bounds` has no slot or global.
+- The parameter's type-range assume follows the store of the parameter
+  into its slot, so the cell is written before the value is narrowed.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
