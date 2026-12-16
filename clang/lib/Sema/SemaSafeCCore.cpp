@@ -254,10 +254,15 @@ private:
     emit(Op{R, K, T, std::move(A), std::move(B)});
     return R;
   }
+  /// The value of type T at A. A volatile or atomic object is not held in a
+  /// cell, so its value is one the function does not compute.
   Operand load(QualType T, Operand A, Source Src) {
+    QualType UT = T.getUnqualifiedType();
+    if (T.isVolatileQualified() || T->isAtomicType())
+      return uncomputed(UT, Src);
     Reg R = newReg(Src);
-    emit(Load{R, T, std::move(A)});
-    assumeTypeRange(R, T);
+    emit(Load{R, UT, std::move(A)});
+    assumeTypeRange(R, UT);
     return R;
   }
   Operand narrow(Operand P, Operand Size, Source Src) {
@@ -284,7 +289,26 @@ private:
     }
     return DerefLevel == 1 && Sub->IgnoreImpCasts()->isLValue();
   }
+  /// A value of type T that the core does not track. A pointer the function
+  /// computes is never one: it goes to an unknown call with its operands, so
+  /// the slots it may point into escape.
+  /// The value an unsequenced store of type T writes: unknown, since another
+  /// write may land in either order. A pointer keeps V as its operand.
+  Operand unsequencedValue(const Expr *Write, QualType T, Operand V) {
+    if (!isPointerLike(T))
+      return havoc(T.getUnqualifiedType(), src(Write));
+    Reg R = newReg(src(Write));
+    emit(Call{R, Unknown{src(Write)}, {std::move(V)}});
+    return R;
+  }
   Operand havoc(QualType T, Source Src) {
+    assert(!isPointerLike(T) && "a computed pointer must keep its operands");
+    return uncomputed(T, Src);
+  }
+  /// A value of type T that no instruction of the function computes: one read
+  /// from memory the core does not track, one from outside the function, or
+  /// an indeterminate one.
+  Operand uncomputed(QualType T, Source Src) {
     Reg R = newReg(Src);
     emit(Havoc{R, T});
     assumeTypeRange(R, T);
@@ -371,6 +395,10 @@ private:
   }
   static bool isScalar(QualType T) {
     return T.getAtomicUnqualifiedType()->isScalarType();
+  }
+  static bool isPointerLike(QualType T) {
+    QualType VT = T.getAtomicUnqualifiedType();
+    return VT->isScalarType() && !VT->isArithmeticType();
   }
   /// The address of a fresh slot that At owns, holding a copy of the object of
   /// type T at Src: C passes and returns a struct by value.
@@ -782,8 +810,7 @@ private:
     for (const Leaf &L : Ls) {
       QualType LT = L.Type.getUnqualifiedType();
       Operand From = leafAddress(Src, L, src(Construct));
-      Operand V = L.Type.isVolatileQualified() ? havoc(LT, src(Construct))
-                                               : load(LT, From, src(Construct));
+      Operand V = load(L.Type, From, src(Construct));
       emit(Store{LT, leafAddress(Dst, L, src(Construct)), V});
     }
   }
@@ -806,7 +833,7 @@ private:
     }
     for (const Leaf &L : Ls) {
       QualType LT = L.Type.getUnqualifiedType();
-      Operand V = havoc(LT, Src);
+      Operand V = uncomputed(LT, Src);
       emit(Store{LT, leafAddress(A, L, Src), V});
     }
   }
@@ -1036,7 +1063,7 @@ private:
       return std::nullopt;
     if (FD->isMain())
       return constant(FD->getReturnType(), 0);
-    return havoc(FD->getReturnType(), src(F.D));
+    return uncomputed(FD->getReturnType(), src(F.D));
   }
 
   const Expr *condition(const CFGBlock &B) {
@@ -1117,7 +1144,11 @@ private:
     if (auto It = Values.find(E); It != Values.end())
       return It->second;
     Operand V = classify(E);
-    if (Unsequenced.Reads.count(E) && isScalar(E->getType()))
+    if (Unsequenced.Reads.count(E) && isPointerLike(E->getType())) {
+      Reg R = newReg(src(E));
+      emit(Call{R, Unknown{E}, {V}});
+      V = R;
+    } else if (Unsequenced.Reads.count(E) && isScalar(E->getType()))
       V = havoc(E->getType().getUnqualifiedType(), src(E));
     else if (Unsequenced.Reads.count(E) && isRecord(E->getType()))
       V = unknownRecord(E);
@@ -1262,7 +1293,7 @@ private:
           AE->getOp() == AtomicExpr::AO__atomic_load_n) {
         for (const Expr *O : Ops)
           lower(O);
-        return havoc(E->getType(), src(E));
+        return uncomputed(E->getType(), src(E));
       }
       return unknown(E, Ops);
     }
@@ -1316,9 +1347,9 @@ private:
           ME && T->isIntegralOrEnumerationType() && isLocalPath(ME))
         assumeInvariantAt(lower(ME->getBase()),
                           cast<FieldDecl>(ME->getMemberDecl()));
-      Operand V = ST.isVolatileQualified() || ST->isAtomicType() ||
-                          Sub->refersToBitField()
-                      ? havoc(T, src(CE))
+      Operand V = Sub->refersToBitField() ? havoc(T, src(CE))
+                  : ST.isVolatileQualified() || ST->isAtomicType()
+                      ? uncomputed(T, src(CE))
                       : load(T, A, src(CE));
       if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
@@ -1488,9 +1519,7 @@ private:
     }
     Operand A = lower(Sub);
     assumeInvariantBeforeWrite(Sub);
-    Operand Old = T.isVolatileQualified()
-                      ? havoc(T.getUnqualifiedType(), src(UO))
-                      : load(T.getUnqualifiedType(), A, src(UO));
+    Operand Old = load(T, A, src(UO));
     bool Down = UO->isDecrementOp();
     if (T->isPointerType() && T->isValueTerminatedType() && UO->isIncrementOp())
       checkTerminatedStep(Old, T, UO);
@@ -1507,11 +1536,7 @@ private:
                     constant(Ctx.IntTy, 0)},
             CheckKind::IndexableArith, UO);
     emit(Store{T.getUnqualifiedType(), A,
-               Unsequenced.Stores.count(UO)
-                   ? havoc(T.getUnqualifiedType(), src(UO))
-                   : New});
-    if (Unsequenced.Stores.count(UO))
-      emit(Call{newReg(src(UO)), Unknown{src(UO)}, {New}});
+               Unsequenced.Stores.count(UO) ? unsequencedValue(UO, T, New) : New});
     emitWriteChecks(UO, Sub);
     return UO->isPrefix() ? New : Old;
   }
@@ -1536,10 +1561,7 @@ private:
   void emitWriteChecks(const Expr *Write, const Expr *L) {
     if (const MemberExpr *ME = invariantArray(L)) {
       const auto *FD = cast<FieldDecl>(ME->getMemberDecl());
-      QualType ET = L->getType().getUnqualifiedType();
-      Operand New = L->getType().isVolatileQualified()
-                        ? havoc(ET, src(Write))
-                        : load(ET, lower(L), src(Write));
+      Operand New = load(L->getType(), lower(L), src(Write));
       if (std::optional<Operand> C = conjunction(
               atomsNaming(FD, true),
               Names{
@@ -1708,10 +1730,7 @@ private:
                     fieldAddress(*N.Object, FD, src(E)), src(E));
       }
       if (const auto *V = dyn_cast<VarDecl>(VD); V && N.Locals) {
-        if (V->getType().isVolatileQualified() || V->getType()->isAtomicType())
-          return havoc(V->getType().getUnqualifiedType(), src(E));
-        return load(V->getType().getUnqualifiedType(), addressOfDecl(V),
-                    src(E));
+        return load(V->getType(), addressOfDecl(V), src(E));
       }
       return std::nullopt;
     }
@@ -1724,10 +1743,7 @@ private:
       if (!Base)
         return std::nullopt;
       QualType FT = ME->getType();
-      if (FT.isVolatileQualified() || FT->isAtomicType())
-        return havoc(FT.getUnqualifiedType(), src(E));
-      return load(FT.getUnqualifiedType(), fieldAddress(*Base, FD, src(E)),
-                  src(E));
+      return load(FT, fieldAddress(*Base, FD, src(E)), src(E));
     }
     if (const auto *UO = dyn_cast<UnaryOperator>(E)) {
       std::optional<Operand> V = lowerPure(UO->getSubExpr(), N);
@@ -1932,10 +1948,12 @@ private:
     Operand V = lower(R);
     emitTerminatedAssign(BO, L);
     assumeInvariantBeforeWrite(L);
-    if (Unsequenced.Stores.count(BO)) {
-      storeHavoc(A, T, src(BO));
+    if (Unsequenced.Stores.count(BO) && isRecord(T)) {
       emit(Call{newReg(src(BO)), Unknown{src(BO)}, {V}});
-    } else if (isRecord(T))
+      storeHavoc(A, T, src(BO));
+    } else if (Unsequenced.Stores.count(BO))
+      emit(Store{T.getUnqualifiedType(), A, unsequencedValue(BO, T, V)});
+    else if (isRecord(T))
       copyLeaves(A, V, T, BO);
     else
       emit(Store{T.getUnqualifiedType(), A, V});
@@ -1983,8 +2001,7 @@ private:
     Operand A = lower(L);
     assumeInvariantBeforeWrite(L);
     QualType UT = T.getUnqualifiedType();
-    Operand Old =
-        T.isVolatileQualified() ? havoc(UT, src(CAO)) : load(UT, A, src(CAO));
+    Operand Old = load(T, A, src(CAO));
     Operand RV = lower(R);
     Operand New;
     if (Ptr) {
@@ -1999,9 +2016,8 @@ private:
     }
     emitTerminatedAssign(CAO, L);
     emit(Store{UT, A,
-               Unsequenced.Stores.count(CAO) ? havoc(UT, src(CAO)) : New});
-    if (Unsequenced.Stores.count(CAO))
-      emit(Call{newReg(src(CAO)), Unknown{src(CAO)}, {New}});
+               Unsequenced.Stores.count(CAO) ? unsequencedValue(CAO, T, New)
+                                             : New});
     emitWriteChecks(CAO, L);
     return New;
   }
@@ -2146,10 +2162,7 @@ private:
   /// proveFieldWrite).
   void assumeInvariantBeforeWrite(const Expr *L) {
     if (const MemberExpr *AME = invariantArray(L)) {
-      QualType ET = L->getType().getUnqualifiedType();
-      Operand Old = L->getType().isVolatileQualified()
-                        ? havoc(ET, src(L))
-                        : load(ET, lower(L), src(L));
+      Operand Old = load(L->getType(), lower(L), src(L));
       assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), Old);
       return;
     }
@@ -2375,9 +2388,7 @@ private:
     Operand P = lower(PtrE);
     if (PtrE->isGLValue()) {
       QualType PT = PtrE->getType();
-      P = PT.isVolatileQualified() || PT->isAtomicType()
-              ? havoc(PT, src(PtrE))
-              : load(PT, P, src(PtrE));
+      P = load(PT, P, src(PtrE));
     }
     for (const Stmt *C : PPE->children())
       if (const auto *CE = dyn_cast_or_null<Expr>(C);

@@ -789,9 +789,29 @@ counter-design taken), on top of increment 1:
   builtins), and the claim that no other lowering site has the fault
   is round 55's reading of the `havoc(` sites, plus probes of forge,
   a record copy, a conditional, a comma and a record-returning call.
-  Every lowering site holds "a pointer with no derivation points only
-  into escaped slots" by convention, and the encoding that would make
-  it structural is open. The cell, join and widening rules have no
+  Review round 57 then ran 2,401 programs from a grammar with those
+  shapes (the bound builtins, unsequenced writes of an address, a
+  flexible array member inside a local struct or union, forge, record
+  copies with pointer fields, conditionals and commas): 0 gained keys.
+  The core is weak on these programs, so that is weak evidence.
+- "A pointer with no derivation points only into escaped slots" is now
+  held by the constructors, not by each site (surface-compare verdict,
+  candidate E): `havoc` asserts its type is not a pointer; `load` takes
+  the object's qualified type and gives `uncomputed` for a volatile or
+  atomic one; `uncomputed` is the one constructor of a pointer havoc,
+  for a value no instruction of the function computes (from memory the
+  core does not track, from outside the function, or indeterminate); a
+  pointer the function computes has no havoc constructor and goes to an
+  unknown call with its operands (`unsequencedValue`, the bound
+  builtins, the unstated promotions). With the bound builtin's call
+  put back to a havoc, the assert fires on `bound_store_reaches_local`.
+  The census is unchanged; a volatile-only site that read an atomic
+  object with a `load` now gives `uncomputed`. What stays by
+  convention: a site that calls `uncomputed` for a computed value
+  writes a false name, and an unknown call must list every operand
+  (`unknown(E, {})` for an `OpaqueValueExpr` with no source is
+  unchecked). A pointer havoc has no Lean rule: BoundsCore gives every
+  havoc an integer. The cell, join and widening rules have no
   BoundsCore rule yet; only the escape set is Lean's (Esc.Closed). The Lean item
   above is what closes that gap.
 - Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
