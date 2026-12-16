@@ -29,7 +29,8 @@ int volatile_pointee(volatile struct vol_box *r) {
 // CHECK-NEXT: [[T1:%[0-9]+]] = add int * [[TA]], 4
 // CHECK-NEXT: store int [[T1]], 9
 // CHECK: [[TB:%[0-9]+]] = slot [[T]]
-// CHECK: store int *__bidi_indexable {{%[0-9]+}}, [[TB]]
+// CHECK-NEXT: [[TN:%[0-9]+]] = narrow [[TB]], 8
+// CHECK: store int *__bidi_indexable {{%[0-9]+}}, [[TN]]
 union redeclared_union { int arr[2]; int x; };
 int deref_after_union_redeclaration(int k) {
   int a[4] = {0, 0, 0, 0};
@@ -54,8 +55,9 @@ again:;
 // CHECK: slot [[T:[0-9]+]] t : int[2]
 // CHECK: store int {{%[0-9]+}}, 1
 // CHECK-NEXT: [[TA:%[0-9]+]] = slot [[T]]
+// CHECK-NEXT: [[TN:%[0-9]+]] = narrow [[TA]], 8
 // CHECK-NEXT: [[RA:%[0-9]+]] = slot [[R]]
-// CHECK-NEXT: store int *__bidi_indexable [[RA]], [[TA]]
+// CHECK-NEXT: store int *__bidi_indexable [[RA]], [[TN]]
 int deref_after_decay_in_vla_sizeof(int k, int n) {
   int a[4] = {0, 0, 0, 0};
   int s0[2] = {0, 0};
@@ -83,7 +85,8 @@ again:;
 // CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
 // CHECK-NEXT: [[RA:%[0-9]+]] = slot [[R]]
 // CHECK-NEXT: [[TA:%[0-9]+]] = slot [[T]]
-// CHECK-NEXT: store int *__bidi_indexable [[RA]], [[TA]]
+// CHECK-NEXT: [[TN:%[0-9]+]] = narrow [[TA]], 8
+// CHECK-NEXT: store int *__bidi_indexable [[RA]], [[TN]]
 // CHECK: check bounds({{%[0-9]+}}, 1) deref '*(r = t, vl)'
 int deref_after_decay_in_vla_operand(int k, int n) {
   int a[4] = {0, 0, 0, 0};
@@ -113,8 +116,9 @@ again:;
 // CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
 // CHECK: [[RA:%[0-9]+]] = slot [[R]]
 // CHECK-NEXT: [[TA:%[0-9]+]] = slot [[T]]
+// CHECK-NEXT: [[TN:%[0-9]+]] = narrow [[TA]], 8
 // CHECK-NEXT: [[O:%[0-9]+]] = mul __ptrdiff_t 0, 4
-// CHECK-NEXT: [[E:%[0-9]+]] = add int *__bidi_indexable [[TA]], [[O]]
+// CHECK-NEXT: [[E:%[0-9]+]] = add int *__bidi_indexable [[TN]], [[O]]
 // CHECK-NEXT: store int *__bidi_indexable [[RA]], [[E]]
 int deref_after_address_in_vla_operand(int k, int n) {
   int a[4] = {0, 0, 0, 0};

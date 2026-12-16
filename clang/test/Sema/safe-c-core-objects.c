@@ -106,7 +106,8 @@ int tails(void) {
 // CHECK-NEXT: [[UA:%[0-9]+]] = slot [[U]]
 // CHECK-NEXT: store int [[UA]], 7
 // CHECK: [[UB:%[0-9]+]] = slot [[U]]
-// CHECK: [[E1:%[0-9]+]] = add int *__bidi_indexable [[UB]], {{%[0-9]+}}
+// CHECK-NEXT: [[UN:%[0-9]+]] = narrow [[UB]], 8
+// CHECK: [[E1:%[0-9]+]] = add int *__bidi_indexable [[UN]], {{%[0-9]+}}
 // CHECK: load int [[E1]]
 int union_member(void) {
   union un u;

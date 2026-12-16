@@ -1,6 +1,7 @@
 # A core language for the bounds prover (design)
 
-Status, 2026-12-16: design, revision 8; slice 1 built in Lean (Slices). It replaces the
+Status, 2026-12-16: design, revision 8; slice 1 built in Lean (Slices);
+build step 2, the C lowering, pushed at 0dcb36e (Step 2 as built). It replaces the
 language of bounds-memory-model.md (kept as the record of the
 attorney's rounds 1-3 on it); that note's flat address space and
 allocator carry over. Revision 2 answered the design attorney's round 1
@@ -313,6 +314,12 @@ Step 2 as built (decisions taken while building; each can be reversed):
   it) is not caught; with ownership on the pointer cast is rejected
   ("a pointer cast has no ownership rule"), so the rule's completeness
   rests on the ownership rules, as the frame premise does.
+- Found after the push by probing the printed core, fixed: a sub-object
+  pointer (`s.a`, a row of `int m[2][4]`, `&s.n`) kept its whole slot's
+  bounds, since nothing emitted `narrow`; it now narrows where
+  -fbounds-safety's CodeGen gives the sub-object's bounds. A read
+  unsequenced with a store to the same place (`a[i] + (i = 9)`) was a
+  `load` keeping its facts, against C6; it is now a `havoc`.
 - Premises the step 3 prover inherits from Sema, not from the lowering:
   the struct-invariant assume on a local whose address is taken holds
   because Sema rejects the calls that could break it (memset to a

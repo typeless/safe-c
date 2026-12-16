@@ -85,6 +85,7 @@ class Lowering {
   llvm::DenseMap<const Decl *, unsigned> DeclSlots;
   llvm::DenseMap<const Stmt *, unsigned> ExprSlots;
   llvm::DenseMap<const Stmt *, unsigned> CopySlots;
+  llvm::DenseSet<const Expr *> Unsequenced;
   llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
 
@@ -104,6 +105,9 @@ public:
     F.NumParams = Params.size();
     for (const ParmVarDecl *P : Params)
       F.Regs.push_back(static_cast<const Decl *>(P));
+    safeCUnsequencedReads(
+        F.D->getBody(), [&](const VarDecl *VD) { return isLocalVar(VD); },
+        Unsequenced);
     unsigned Entry = newBlock();
     Cur = Entry;
     lowerEntry(Params);
@@ -194,6 +198,30 @@ private:
     emit(Load{R, T, std::move(A)});
     assumeTypeRange(R, T);
     return R;
+  }
+  Operand narrow(Operand P, Operand Size, Source Src) {
+    Reg R = newReg(Src);
+    emit(Narrow{R, std::move(P), std::move(Size)});
+    return R;
+  }
+  /// '&' of Sub keeps the bounds of the pointer Sub is reached through, as
+  /// AggExprEmitter::VisitUnaryAddrOf builds them: '&a[i]' has a's, and '&*p'
+  /// has p's.
+  static bool keepsOperandBounds(const Expr *Sub) {
+    Sub = Sub->IgnoreParens();
+    if (isa<ArraySubscriptExpr>(Sub))
+      return true;
+    int DerefLevel = 0;
+    while (const auto *UO = dyn_cast<UnaryOperator>(Sub)) {
+      if (UO->getOpcode() == UO_Deref)
+        ++DerefLevel;
+      else if (UO->getOpcode() == UO_AddrOf)
+        --DerefLevel;
+      else
+        break;
+      Sub = UO->getSubExpr()->IgnoreParens();
+    }
+    return DerefLevel == 1 && Sub->IgnoreImpCasts()->isLValue();
   }
   Operand havoc(QualType T, Source Src) {
     Reg R = newReg(Src);
@@ -993,6 +1021,8 @@ private:
     if (auto It = Values.find(E); It != Values.end())
       return It->second;
     Operand V = classify(E);
+    if (Unsequenced.count(E) && isScalar(E->getType()))
+      V = havoc(E->getType().getUnqualifiedType(), src(E));
     Values.insert_or_assign(E, V);
     storeArm(E->IgnoreParens() == E ? E : E->IgnoreParens(), V);
     return V;
@@ -1189,9 +1219,14 @@ private:
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
       return V;
     }
+    case CK_ArrayToPointerDecay: {
+      Operand P = lower(Sub);
+      if (!T->isPointerTypeWithBounds())
+        return P;
+      return narrow(P, byteSize(Sub->getType(), src(CE)), src(CE));
+    }
     case CK_NoOp:
     case CK_BitCast:
-    case CK_ArrayToPointerDecay:
     case CK_FunctionToPointerDecay:
     case CK_BuiltinFnToFnPtr:
     case CK_LValueBitCast:
@@ -1290,7 +1325,15 @@ private:
               UO);
       return P;
     }
-    case UO_AddrOf:
+    case UO_AddrOf: {
+      Operand P = lower(Sub);
+      if (!T->isPointerTypeWithBounds() || keepsOperandBounds(Sub))
+        return P;
+      QualType Object = Sub->getType();
+      while (const VariableArrayType *VAT = Ctx.getAsVariableArrayType(Object))
+        Object = VAT->getElementType();
+      return narrow(P, sizeConstant(sizeOfFixed(Object)), src(UO));
+    }
     case UO_Plus:
     case UO_Extension:
       return lower(Sub);
@@ -1343,6 +1386,8 @@ private:
     Operand Old = T.isVolatileQualified()
                       ? havoc(T.getUnqualifiedType(), src(UO))
                       : load(T.getUnqualifiedType(), A, src(UO));
+    if (Unsequenced.count(UO))
+      Old = havoc(T.getUnqualifiedType(), src(UO));
     bool Down = UO->isDecrementOp();
     if (T->isPointerType() && T->isValueTerminatedType() && UO->isIncrementOp())
       checkTerminatedStep(Old, T, UO);
@@ -1831,6 +1876,8 @@ private:
     QualType UT = T.getUnqualifiedType();
     Operand Old =
         T.isVolatileQualified() ? havoc(UT, src(CAO)) : load(UT, A, src(CAO));
+    if (Unsequenced.count(CAO))
+      Old = havoc(UT, src(CAO));
     Operand RV = lower(R);
     Operand New;
     if (Ptr) {
@@ -1881,17 +1928,19 @@ private:
     return fieldAddress(P, FD, src(ME));
   }
 
+  /// VD is a non-volatile local of this function, its address taken or not.
+  bool isLocalVar(const VarDecl *VD) const {
+    return VD && VD->hasLocalStorage() &&
+           !VD->getType().isVolatileQualified() && !VD->hasAttr<BlocksAttr>() &&
+           VD->getDeclContext() == dyn_cast<DeclContext>(F.D);
+  }
   /// L names fields from a local of this function the old prover tracks
   /// (its pathKey): no union member, volatile member or atomic field, and
   /// the chain starts at a non-volatile local or at a '->' on one.
   bool isLocalPath(const Expr *L) const {
     auto IsLocal = [&](const Expr *B) {
       const auto *DRE = dyn_cast<DeclRefExpr>(B);
-      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-      return VD && VD->hasLocalStorage() &&
-             !VD->getType().isVolatileQualified() &&
-             !VD->hasAttr<BlocksAttr>() &&
-             VD->getDeclContext() == dyn_cast<DeclContext>(F.D);
+      return isLocalVar(DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr);
     };
     L = L->IgnoreParens();
     bool Member = false;

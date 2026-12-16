@@ -15,6 +15,8 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include <optional>
 #include <variant>
 
@@ -30,6 +32,7 @@ class QualType;
 class RecordDecl;
 class Sema;
 class SourceLocation;
+class Stmt;
 class VarDecl;
 
 /// Proves or reports every bounds obligation in one function or block body,
@@ -74,6 +77,16 @@ bool safeCIsCtypeCall(const CallExpr *CE);
 
 /// T is a pointer that carries its bounds (__bidi_indexable, __indexable).
 bool safeCIsWidePointer(QualType T);
+
+/// Adds to Unsequenced each read in S that C leaves unsequenced with a store
+/// to the same place (static-bounds.md:91-95): an operand of an operator other
+/// than ',' '&&' '||' '?:' reads a place another operand stores to. A place is
+/// a variable IsLocal accepts, a path of fields from one, or '*p' of one; a
+/// read is an lvalue-to-rvalue conversion, an assignment or an increment or
+/// decrement.
+void safeCUnsequencedReads(const Stmt *S,
+                           llvm::function_ref<bool(const VarDecl *)> IsLocal,
+                           llvm::DenseSet<const Expr *> &Unsequenced);
 
 /// A byte read as unsigned char, or EOF: -1 <= return <= 255.
 struct SafeCLibraryByte {};

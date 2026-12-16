@@ -1538,6 +1538,88 @@ struct Failure {
   const Expr *Operand = nullptr;
 };
 
+/// A path of '.' fields from a local, or one '->' from a local pointer and
+/// then '.' fields: memory only stores of a compatible type can change.
+static std::optional<std::string>
+pathKeyIn(const Expr *L, const VarDecl *&Root,
+          llvm::function_ref<bool(const VarDecl *)> IsLocal) {
+  std::string Key;
+  L = L->IgnoreParens();
+  while (const auto *ME = dyn_cast<MemberExpr>(L)) {
+    const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+    if (!FD || FD->getParent()->isUnion() ||
+        ME->getType().isVolatileQualified() || FD->getType()->isAtomicType())
+      return std::nullopt;
+    Key = "." + llvm::utohexstr(uintptr_t(FD)) + Key;
+    if (ME->isArrow()) {
+      const Expr *B = ME->getBase()->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
+        B = OVE->getSourceExpr()->IgnoreParenImpCasts();
+      const auto *DRE = dyn_cast<DeclRefExpr>(B);
+      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      if (!IsLocal(VD))
+        return std::nullopt;
+      Root = VD;
+      return llvm::utohexstr(uintptr_t(VD)) + "->" + Key;
+    }
+    L = ME->getBase()->IgnoreParens();
+    // A struct value read through a counted field is bound once as an
+    // opaque value: the path still starts at the same local.
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
+      L = OVE->getSourceExpr()->IgnoreParens();
+  }
+  if (Key.empty())
+    return std::nullopt;
+  const auto *DRE = dyn_cast<DeclRefExpr>(L);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!IsLocal(VD))
+    return std::nullopt;
+  Root = VD;
+  return llvm::utohexstr(uintptr_t(VD)) + Key;
+}
+
+static std::optional<std::string>
+storageKeyIn(const Expr *L, llvm::function_ref<bool(const VarDecl *)> IsLocal) {
+  if (!L)
+    return std::nullopt;
+  L = L->IgnoreParens();
+  if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
+    L = OVE->getSourceExpr()->IgnoreParens();
+  if (const auto *UO = dyn_cast<UnaryOperator>(L);
+      UO && UO->getOpcode() == UO_Deref) {
+    const auto *SubRef =
+        dyn_cast<DeclRefExpr>(UO->getSubExpr()->IgnoreParenImpCasts());
+    const VarDecl *VD = SubRef ? dyn_cast<VarDecl>(SubRef->getDecl()) : nullptr;
+    if (!IsLocal(VD))
+      return std::nullopt;
+    return "*" + llvm::utohexstr(uintptr_t(VD));
+  }
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
+    const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+    if (!IsLocal(VD))
+      return std::nullopt;
+    return llvm::utohexstr(uintptr_t(VD));
+  }
+  const VarDecl *Root = nullptr;
+  return pathKeyIn(L, Root, IsLocal);
+}
+
+static const Expr *writtenLValue(const Expr *E) {
+  if (const auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isAssignmentOp())
+    return BO->getLHS();
+  if (const auto *UO = dyn_cast<UnaryOperator>(E);
+      UO && UO->isIncrementDecrementOp())
+    return UO->getSubExpr();
+  return nullptr;
+}
+
+static const Expr *readLValue(const Expr *E) {
+  if (const auto *C = dyn_cast<ImplicitCastExpr>(E);
+      C && C->getCastKind() == CK_LValueToRValue)
+    return C->getSubExpr();
+  return writtenLValue(E);
+}
+
 class Analyzer {
   Sema &S;
   ASTContext &Ctx;
@@ -3504,117 +3586,11 @@ private:
             isa<EnumConstantDecl>(cast<DeclRefExpr>(E)->getDecl()));
   }
 
-  /// A path of '.' fields from a local, or one '->' from a local pointer and
-  /// then '.' fields: memory only stores of a compatible type can change.
   std::optional<std::string> pathKey(const Expr *L, const VarDecl *&Root) {
-    std::string Key;
-    L = L->IgnoreParens();
-    while (const auto *ME = dyn_cast<MemberExpr>(L)) {
-      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
-      if (!FD || FD->getParent()->isUnion() ||
-          ME->getType().isVolatileQualified() || FD->getType()->isAtomicType())
-        return std::nullopt;
-      Key = "." + llvm::utohexstr(uintptr_t(FD)) + Key;
-      if (ME->isArrow()) {
-        const Expr *B = ME->getBase()->IgnoreParenImpCasts();
-        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
-          B = OVE->getSourceExpr()->IgnoreParenImpCasts();
-        const auto *DRE = dyn_cast<DeclRefExpr>(B);
-        const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-        if (!isLocal(VD))
-          return std::nullopt;
-        Root = VD;
-        return llvm::utohexstr(uintptr_t(VD)) + "->" + Key;
-      }
-      L = ME->getBase()->IgnoreParens();
-      // A struct value read through a counted field is bound once as an
-      // opaque value: the path still starts at the same local.
-      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
-        L = OVE->getSourceExpr()->IgnoreParens();
-    }
-    if (Key.empty())
-      return std::nullopt;
-    const auto *DRE = dyn_cast<DeclRefExpr>(L);
-    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-    if (!isLocal(VD))
-      return std::nullopt;
-    Root = VD;
-    return llvm::utohexstr(uintptr_t(VD)) + Key;
+    return pathKeyIn(L, Root, [&](const VarDecl *VD) { return isLocal(VD); });
   }
-
   std::optional<std::string> storageKey(const Expr *L) {
-    if (!L)
-      return std::nullopt;
-    L = L->IgnoreParens();
-    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
-      L = OVE->getSourceExpr()->IgnoreParens();
-    if (const auto *UO = dyn_cast<UnaryOperator>(L);
-        UO && UO->getOpcode() == UO_Deref) {
-      const VarDecl *VD = localDecl(UO->getSubExpr()->IgnoreParenImpCasts());
-      if (!isLocal(VD))
-        return std::nullopt;
-      return "*" + llvm::utohexstr(uintptr_t(VD));
-    }
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
-      const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
-      if (!isLocal(VD))
-        return std::nullopt;
-      return llvm::utohexstr(uintptr_t(VD));
-    }
-    const VarDecl *Root = nullptr;
-    return pathKey(L, Root);
-  }
-  static const Expr *writtenLValue(const Expr *E) {
-    if (const auto *BO = dyn_cast<BinaryOperator>(E);
-        BO && BO->isAssignmentOp())
-      return BO->getLHS();
-    if (const auto *UO = dyn_cast<UnaryOperator>(E);
-        UO && UO->isIncrementDecrementOp())
-      return UO->getSubExpr();
-    return nullptr;
-  }
-  static const Expr *readLValue(const Expr *E) {
-    if (const auto *C = dyn_cast<ImplicitCastExpr>(E);
-        C && C->getCastKind() == CK_LValueToRValue)
-      return C->getSubExpr();
-    return writtenLValue(E);
-  }
-  void findUnsequenced(const Stmt *S) {
-    if (!S)
-      return;
-    for (const Stmt *C : S->children())
-      findUnsequenced(C);
-    const auto *E = dyn_cast<Expr>(S);
-    const auto *BO = dyn_cast_or_null<BinaryOperator>(E);
-    if (!E || isa<AbstractConditionalOperator, StmtExpr>(E) ||
-        (BO && (BO->isLogicalOp() || BO->isCommaOp())))
-      return;
-    llvm::SmallVector<std::set<std::string>, 4> Stores;
-    llvm::SmallVector<std::vector<std::pair<const Expr *, std::string>>, 4>
-        Reads;
-    for (const Stmt *C : E->children()) {
-      auto &W = Stores.emplace_back();
-      auto &R = Reads.emplace_back();
-      std::function<void(const Stmt *)> Walk = [&](const Stmt *X) {
-        if (!X)
-          return;
-        if (const auto *XE = dyn_cast<Expr>(X)) {
-          if (auto K = storageKey(writtenLValue(XE)))
-            W.insert(*K);
-          if (auto K = storageKey(readLValue(XE)))
-            R.push_back({XE, *K});
-        }
-        for (const Stmt *Y : X->children())
-          Walk(Y);
-      };
-      Walk(C);
-    }
-    for (size_t I = 0; I < Stores.size(); ++I)
-      for (size_t J = 0; J < Reads.size(); ++J)
-        if (I != J)
-          for (const auto &[R, K] : Reads[J])
-            if (Stores[I].count(K))
-              Unsequenced.insert(R);
+    return storageKeyIn(L, [&](const VarDecl *VD) { return isLocal(VD); });
   }
 
   /// The variable that holds an integer local, or a path of fields from one,
@@ -6852,7 +6828,9 @@ private:
 
 void Analyzer::run() {
   Col.walk(D->getBody(), nullptr);
-  findUnsequenced(D->getBody());
+  safeCUnsequencedReads(
+      D->getBody(), [&](const VarDecl *VD) { return isLocal(VD); },
+      Unsequenced);
   findFreshVars(D->getBody());
   findArms(D->getBody());
   checkWrites();
@@ -9196,4 +9174,43 @@ void clang::checkSafeCInvariantGlobal(Sema &S, const VarDecl *VD,
     return;
   }
   Analyzer(S, VD, nullptr, nullptr).checkGlobal(VD);
+}
+
+void clang::safeCUnsequencedReads(
+    const Stmt *S, llvm::function_ref<bool(const VarDecl *)> IsLocal,
+    llvm::DenseSet<const Expr *> &Unsequenced) {
+  if (!S)
+    return;
+  for (const Stmt *C : S->children())
+    safeCUnsequencedReads(C, IsLocal, Unsequenced);
+  const auto *E = dyn_cast<Expr>(S);
+  const auto *BO = dyn_cast_or_null<BinaryOperator>(E);
+  if (!E || isa<AbstractConditionalOperator, StmtExpr>(E) ||
+      (BO && (BO->isLogicalOp() || BO->isCommaOp())))
+    return;
+  llvm::SmallVector<std::set<std::string>, 4> Stores;
+  llvm::SmallVector<std::vector<std::pair<const Expr *, std::string>>, 4> Reads;
+  for (const Stmt *C : E->children()) {
+    auto &W = Stores.emplace_back();
+    auto &R = Reads.emplace_back();
+    std::function<void(const Stmt *)> Walk = [&](const Stmt *X) {
+      if (!X)
+        return;
+      if (const auto *XE = dyn_cast<Expr>(X)) {
+        if (auto K = storageKeyIn(writtenLValue(XE), IsLocal))
+          W.insert(*K);
+        if (auto K = storageKeyIn(readLValue(XE), IsLocal))
+          R.push_back({XE, *K});
+      }
+      for (const Stmt *Y : X->children())
+        Walk(Y);
+    };
+    Walk(C);
+  }
+  for (size_t I = 0; I < Stores.size(); ++I)
+    for (size_t J = 0; J < Reads.size(); ++J)
+      if (I != J)
+        for (const auto &[R, K] : Reads[J])
+          if (Stores[I].count(K))
+            Unsequenced.insert(R);
 }
