@@ -1157,6 +1157,28 @@ or of two string literals (size the shorter). Several of those programs
 are temporal holes (a use after `free`), outside bounds. The old prover
 loses a pointer at a join; these are its gap, not the core's trust.
 
+C10's review (round 79) and what stays open. A differential fuzz of
+joins, conditionals, `p ± k`, null tests and loops over stack arrays
+(three generators, seeds 0-1500 each, 1,390 gained keys) ran each
+program with a gained key under ASan for 16 inputs: no ASan report on
+a gained line. The gained counts above rest on three methods, none a
+proof: 12,396 sites by a text match of a null test of the same base on
+the access's line, about 1,235 fz-* sites by samples, and the 31
+others by reading; the `_Owned` list corpus (11,903 member keys) ran
+under no sanitizer, since it does not build outside Safe C. Two
+gained keys are on dangling memory: l-15 `*r` after `free` and
+alloca_vs2 `q[0]` after its VLA scope; both belong to the temporal
+checks (ownership, lifetimes), not to bounds. A key lost because the
+old prover is unsound: `r = q; q = find(); if (q) r->v`, where the
+test is of the new `q` and not of `r` (review's j3.c C), the old
+prover proves and the core does not;
+the nullability check rejects the program, so the key is in the class
+of the 74 untested `_Nullable` keys whose count toward zero lost keys
+waits for the user. A `to-indexable` gained key at
+`__unsafe_null_terminated_from_indexable(content, content + n)`
+checks `bounds(content, 0)` only, not the end pointer (review's j7.c);
+this predates C10.
+
 A null-checking promotion's count (review round 71): the lowering
 still emitted the count's range assume (`n >= 0`, `n * k` within the
 largest object) before `bounds_or_null`, on null runs too, where
