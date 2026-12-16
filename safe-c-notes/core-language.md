@@ -77,7 +77,7 @@ assumption and each obligation a statement.
 | Source | C | C++ | Objective-C | Losses |
 |---|---|---|---|---|
 | Clang AST | yes | yes, all implicit (conversions, destructors, temporaries) | yes | every implicit behaviour is the lowering's to find |
-| Clang CFG (Sema) | yes | implicit and temporary destructors on; exception edges off at the prover's site (AnalysisBasedWarnings.cpp:4211, copied at :4345-4348) | yes | leaves out some evaluated expressions (the five VLA faults) |
+| Clang CFG (Sema) | yes | implicit and temporary destructors on; exception edges off at the prover's site (AnalysisBasedWarnings.cpp:4211, copied at :4345-4348); cleanup on unwind not measured, to probe before step 4 | yes | leaves out some evaluated expressions (the five VLA faults) |
 | CIR | yes | yes: `cir.cleanup.scope`, `cir.try`, `cir.eh_token`, `cir.vtable.*` on a probe with a temporary, try/catch, a lambda, a virtual call, `new[]` | no: "ClangIR code gen Not Yet Implemented: declaration of kind: ObjCInterface" | built only after Sema succeeds; erases bounds; one evaluation order; locations at macro expansion points (cir-prover.md) |
 
 C2 and C4 rule out CIR as the source. The lowering reads the Clang
@@ -108,6 +108,9 @@ Two layers: the core language, and a logic over it.
   holds an instruction's result only. Each slot and register names the
   declaration or expression it lowers (C5).
 - Instructions:
+  - Operands are registers or integer constants.
+  - `r := global g`: the address of global g (the allocator's `room`
+    and arena are globals).
   - `r := op(a, b)`: integer and pointer arithmetic, wrapping at the
     width; `r := narrow(p, n)` gives `[p, p + n)` and is an obligation
     that those lie inside p's bounds.
@@ -216,10 +219,22 @@ approved option A; D1 keeps the logic able to host the checker.
 
 ## Slices
 
-Slice 1, the fragment: bytes, slots, registers, `op`, `narrow`, `load`,
-`store`, `slot`, `havoc`, `call`, `assume`, `check`, `br`, `cond_br`,
-`ret`; a call's contract, checked before it and assumed after it; the
-allocator; the escape set.
+Slice 1, the fragment: slots, globals, registers, `op`, `narrow`,
+`load`, `store`, `slot`, `global`, `havoc`, `call`, `assume`, `check`,
+`br`, `cond_br`, `ret`; a call's contract over its arguments and
+result, checked before it and assumed after it; the allocator; the
+escape set, as a certificate (the registers that may hold an address
+derived from each slot, and the escaped slots) whose closure under
+each instruction is checked. Cut from slice 1, none needed by its
+holes, its accepted program or the allocator: memory is one cell per
+address holding one width of integer or a pointer, so a narrower store
+comes with bytes in a later slice; each function's frame is at a fixed
+address and the call graph has no cycle (a premise), so trusted link 3
+does not arise until recursion comes. In slice 1 every `assume` is
+trusted: a false one ends the run in its own outcome, which the main
+theorem allows, so the theorem's trust is the list of `assume`
+statements; `_Pre` and `_Post` are not `assume`s in the Lean model,
+since the call rule reads them.
 
 Later slices, the rest of option A (bounds-memory-model.md, Scope):
 the other annotation rules (a loop invariant, a count annotation);
@@ -234,14 +249,17 @@ the flag form.
 Switches and holes, one per rule (bounds-memory-model.md:55-61,
 :125-129), split by the causes the soundness map's section 5 gives.
 Terminator facts are predicates like any other, so the two string
-faults fall under the same rules. Five rules have a switch and no
+faults fall under the same rules. The prover's two causes for the
+first row (a pointer write kept the paths through that pointer; a
+store to a slot kept the facts read through a pointer that reaches it)
+are one rule over predicates: each was a footprint that left out cells
+the fact reads. Five rules have a switch and no
 fault, as Bounds.lean's `accessProved`, `loopStable`, `noWrap`,
 `callProvesPre` and `bodyProvesPost` (Bounds.lean:117-128):
 
 | Rule | Faults |
 |---|---|
-| a pointer write drops the paths through that pointer | fact_on_star_q_outlives_q_increment |
-| a store to a slot drops the facts read through any pointer that may reach it | deref_after_redeclaration, local_redeclared, deref_after_literal, deref_after_struct_assignment |
+| a store drops every fact whose footprint meets the cells it writes | fact_on_star_q_outlives_q_increment, deref_after_redeclaration, local_redeclared, deref_after_literal, deref_after_struct_assignment |
 | a call or a store through a pointer may write the escaped slots (the escape set is asked) | field_of_array_after_call, field_of_array_after_store |
 | a call writes the memory a pointer may reach, whether or not it has a body (an atomic store is a call with no body) | read_after_atomic_store, step_after_atomic_store |
 | a `check` is proven from the facts | none |
