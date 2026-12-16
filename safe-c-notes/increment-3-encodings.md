@@ -62,10 +62,13 @@ condition (Sema :700-725), which 2b-leaf follows and whole-condition 2b
 would not.
 
 Residual of 2b-leaf: the law, for k > 0 and x <= hi, n <= (hi - x)/k
-iff x + n*k <= hi, as a Lean lemma; the boundaries n = MAX/k, k = 1,
+iff x + n*k <= hi, which the lowering relies on and trusted link 1
+covers with lit tests (the design attorney found no requirement for a
+Lean lemma); the boundaries n = MAX/k, k = 1,
 and an integer null (`bounds(p, 0)` is false for `.int 0`, so the
-unconditional leaf is stricter than CodeGen there: sound, and every
-sampled null arm has a narrowed p); a test for a register n with
+unconditional leaf is stricter than CodeGen there: sound; of the 9
+sampled null arms, the 4 in scope have a narrowed p, and the other 5
+hold a promotion or a loaded `_Nullable` pointer); a test for a register n with
 k > 1, and one for a null arm with lo > 0; several checks on one key
 must be read as their conjunction wherever a verdict is consumed (the
 compare harness does so at AnalysisBasedWarnings.cpp:4381-4391).

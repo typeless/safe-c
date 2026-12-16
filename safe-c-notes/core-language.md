@@ -877,11 +877,16 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   (x - y <= c gives k*x - k*y <= k*c).
 - P2, `assume bounds(p, n)` as a source: after it, p has at least n
   bytes from its offset (Lean's fact is `lo <= x` and `x + n <= hi`;
-  the size is a lower bound, not the object's end). Under the count
-  source, the count n of k-byte elements also gets n <= PTRDIFF_MAX /
-  k, since the object's size fits `ptrdiff_t`; without it `shift`
+  the size is a lower bound, not the object's end). Beside it the
+  lowering emits `assume le(n, PTRDIFF_MAX / k) count` for the count n
+  of k-byte elements, since the object's size fits `ptrdiff_t`; the
+  `mul` may wrap, so the prover cannot infer it. Without it `shift`
   cannot show that a `size_t` index below n does not wrap in the add's
-  type, and 8 of the 11 register-count samples stay lost.
+  type, and 8 of the 11 register-count samples stay lost. Open: for
+  k < 4 that constant exceeds FactBound (2^61), so the fact is dropped
+  (SemaSafeCCore.cpp:2737, :3175) and all 8 sampled keys (k = 1) still
+  fail; P2 needs one more prover element, and the encoding is not
+  chosen.
 - P3, a `__single` value's object: the lowering emits `assume
   bounds(v, sizeof(T)) single` after a load or a call whose type is `T
   *__single` (or a call returning `T *` with -fbounds-safety's
@@ -896,11 +901,14 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   the grammar Sema builds it with: `&&` gives both sides' checks; `!p
   || C` gives a null-test split with C's checks on the non-null arm; a
   bound leaf `lower(p) <= p` or `p <= upper(p)` gives `check bounds(p,
-  0)`; `n <= (upper(p) - p) / k` gives `check le(n, MAX/k)` for k > 1,
+  0)`; `n <= (upper(p) - p) / k` gives `check le(n, SIZE_MAX / k)` for k > 1
+  (the `mul` is in `size_t`),
   then `check bounds(p, mul(n, k))`; an integer leaf (`0 <= n`, `Count
   == 0`) is a comparison check; any other leaf lowers as today. Every
   check carries the condition's key, and a key's verdict is the
-  conjunction of its checks. The constant-true samples become `check eq
+  conjunction of its checks, at the error site as in the compare
+  harness (AnalysisBasedWarnings.cpp:4391). No in-scope sample has a
+  register n with k > 1; that path needs its own test. The constant-true samples become `check eq
   size_t 0, 0`, which the prover decides today.
 - Not in it: nullable values; loaded pointer fields' counts and
   indices (6 subscript keys); promotions (8 bounds-check, 3 to-single,
@@ -908,15 +916,14 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   a `bound` instruction and comparisons as values (c5).
 - Lean: P2 and P3 use the existing `assume` rule; P3's trust is one
   line in the trusted links (a non-null `T *__single` points at a T),
-  and P2's count range is one more (an object's size fits
-  `ptrdiff_t`). P1 needs the monotonicity law over `wrap` as a lemma;
-  P4 needs the law, for k > 0 and x <= hi, n <= (hi - x) / k iff x +
-  n * k <= hi, as a lemma, and the leaf translation against CodeGen is
-  trusted as the other `check bounds` kinds are. A cell that holds a
-  pointer (every sampled member and to-single key through a local) is
-  covered for stores and loads: those BoundsCoreCells rules hold for
-  any property of the cell's value (`CellHolds`). The join lemmas hold
-  for intervals only; a pointer-value hull lemma is part of P1.
+  and P2's count range is the count source's second premise (an
+  object's size fits `ptrdiff_t`). P1 needs the monotonicity law over
+  `wrap` as a lemma. P4's leaf translation against CodeGen is trusted
+  link 1, tested by lit, as the other `check bounds` kinds are. A cell
+  that holds a pointer is covered for stores and loads: those
+  BoundsCoreCells rules hold for any property of the cell's value
+  (`CellHolds`). The C++ join gives a cell whose arms differ a name,
+  which has no pointer value, so no pointer hull is needed.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1042,7 +1049,8 @@ Lean rule (`assume` there is "trust": the state is dropped if the
 condition is false):
 - type-range: Sema's ban on punning writes (above);
 - count annotation: every store to a count or a counted pointer keeps
-  the pair consistent (-fbounds-safety's assignment checks);
+  the pair consistent (-fbounds-safety's assignment checks), and an
+  object's size fits `ptrdiff_t` (increment 3's count range);
 - precondition at entry: `FnOk`'s entry premise;
 - postcondition after a call: the `call` rule's `post`;
 - struct invariant: Sema's invariant rules (above);
