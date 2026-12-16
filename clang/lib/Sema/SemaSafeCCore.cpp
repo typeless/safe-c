@@ -2654,11 +2654,24 @@ struct Interval {
   std::optional<llvm::APInt> Lo, Hi;
 };
 
+/// How the facts name a value: a variable, or a constant of ProofBits bits.
+using Term = std::variant<unsigned, llvm::APInt>;
+
 /// A pointer: its offset in bytes from the lower end of its bounds, and the
-/// size of its bounds in bytes.
+/// size of its bounds in bytes; increment 3's P1 also names the offset by a
+/// term equal to it and the size by a term it is at least.
 struct PointerValue {
   Interval Offset;
   llvm::APInt Size;
+  std::optional<Term> OffsetTerm;
+  std::optional<Term> SizeTerm;
+};
+
+/// A register defined as Factor * K in Type, for a constant K > 0.
+struct Product {
+  Term Factor;
+  llvm::APInt K;
+  QualType Type;
 };
 
 /// What the prover knows of a register: nothing, an integer, or a pointer.
@@ -2727,9 +2740,6 @@ static_assert(LargestObjectBytes <= uint64_t(FactBound),
 /// The most passes over the blocks before the prover gives the function no
 /// proven verdict.
 constexpr unsigned MaxSweeps = 64;
-
-/// How the facts name a value: a variable, or a constant of ProofBits bits.
-using Term = std::variant<unsigned, llvm::APInt>;
 
 /// A scalar cell of a slot: its offset in bytes and its type.
 struct Cell {
@@ -2833,6 +2843,7 @@ class Prover {
   std::vector<std::optional<unsigned>> DefinedIn;
   std::vector<std::optional<Term>> Reads;
   std::vector<std::optional<Term>> Converted;
+  std::vector<std::optional<Product>> Products;
   std::vector<std::optional<int64_t>> SlotOffset;
   std::vector<llvm::SmallVector<unsigned, 1>> SlotsOf;
   std::vector<bool> Escaped;
@@ -2861,7 +2872,7 @@ public:
   explicit Prover(const Function &F)
       : F(F), Ctx(F.D->getASTContext()), NumRegs(F.Regs.size()),
         Values(NumRegs), DefinedIn(NumRegs), Reads(NumRegs),
-        Converted(NumRegs), SlotOffset(NumRegs), SlotsOf(NumRegs),
+        Converted(NumRegs), Products(NumRegs), SlotOffset(NumRegs), SlotsOf(NumRegs),
         Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
         In(F.Blocks.size()), Changes(F.Blocks.size()),
         Preds(F.Blocks.size()), LoopHead(F.Blocks.size()) {
@@ -3317,6 +3328,7 @@ private:
     DefinedIn[R.Id] = Cur;
     Reads[R.Id].reset();
     Converted[R.Id].reset();
+    Products[R.Id].reset();
     SlotOffset[R.Id].reset();
   }
   Value object(uint64_t Bytes) const {
@@ -3399,7 +3411,13 @@ private:
       Through = *Source;
     Value V;
     if (K && *K == Arith::Add && P && B) {
-      V = PointerValue{add(P->Offset, *B), P->Size};
+      PointerValue Sum{add(P->Offset, *B), P->Size, std::nullopt, P->SizeTerm};
+      if (P->Offset.Lo && P->Offset.Hi && P->Offset.Lo->isZero() &&
+          P->Offset.Hi->isZero())
+        if (std::optional<Term> T = term(I.RHS);
+            T && std::holds_alternative<unsigned>(*T))
+          Sum.OffsetTerm = T;
+      V = std::move(Sum);
     } else if (std::optional<Interval> Range = typeRange(Ctx, I.Type);
                K && A && B && Range &&
                (*K == Arith::Add || *K == Arith::Sub || *K == Arith::Mul)) {
@@ -3431,6 +3449,22 @@ private:
     define(I.Result, std::move(V));
     SlotOffset[I.Result.Id] = Offset;
     Converted[I.Result.Id] = Through;
+    if (K && *K == Arith::Mul) {
+      const auto *CL = std::get_if<llvm::APSInt>(&I.LHS);
+      const auto *CR = std::get_if<llvm::APSInt>(&I.RHS);
+      std::optional<Term> Factor;
+      std::optional<llvm::APInt> Scale;
+      if (CR && !CL) {
+        Factor = term(I.LHS);
+        Scale = widen(*CR);
+      } else if (CL && !CR) {
+        Factor = term(I.RHS);
+        Scale = widen(*CL);
+      }
+      if (Factor && std::holds_alternative<unsigned>(*Factor) && Scale &&
+          Scale->isStrictlyPositive())
+        Products[I.Result.Id] = Product{*Factor, *Scale, I.Type};
+    }
     if (!Source || !S)
       return;
     Shift Sh{I.Result.Id + 1, std::get<unsigned>(*Source), Step, I.Type};
@@ -3457,13 +3491,19 @@ private:
     Value P = value(I.Pointer), N = value(I.Size);
     const auto *Ptr = std::get_if<PointerValue>(&P);
     const auto *Count = std::get_if<Interval>(&N);
-    if (!Ptr || !Count || !Count->Lo || !Count->Hi ||
-        *Count->Lo != *Count->Hi || !within(*Ptr, *Count->Lo)) {
+    std::optional<Term> Size = term(I.Size);
+    if (Count && Count->Lo && Count->Hi && *Count->Lo == *Count->Hi)
+      Size = *Count->Lo;
+    if (!Ptr || !Count || !Count->Lo || !Size || !within(*S, *Ptr, *Size)) {
       define(I.Result, {});
       return;
     }
-    define(I.Result,
-           PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo});
+    if (const auto *K = std::get_if<llvm::APInt>(&*Size)) {
+      define(I.Result, PointerValue{exactly(llvm::APInt(ProofBits, 0)), *K});
+      return;
+    }
+    define(I.Result, PointerValue{exactly(llvm::APInt(ProofBits, 0)),
+                                  *Count->Lo, std::nullopt, *Size});
   }
   void inst(const Load &I) {
     std::optional<Term> Held;
@@ -3522,11 +3562,17 @@ private:
       return;
     Value N = value(B.Size);
     const auto *Count = std::get_if<Interval>(&N);
-    if (!Count || !Count->Lo || !Count->Hi || *Count->Lo != *Count->Hi ||
-        Count->Lo->isNegative())
+    if (!Count || !Count->Lo || Count->Lo->isNegative())
       return;
-    Values[R->Id] =
-        PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
+    if (Count->Hi && *Count->Lo == *Count->Hi) {
+      Values[R->Id] =
+          PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
+      return;
+    }
+    if (std::optional<Term> Size = term(B.Size);
+        Size && std::holds_alternative<unsigned>(*Size))
+      Values[R->Id] = PointerValue{exactly(llvm::APInt(ProofBits, 0)),
+                                   *Count->Lo, std::nullopt, *Size};
   }
   /// Increment 1's rule: an assume comparing a register with a constant
   /// narrows the register's value within the block that defines it.
@@ -3850,19 +3896,72 @@ private:
     le(St, T, N, llvm::APInt(ProofBits, 0));
   }
 
-  /// [P, P + N) lies inside P's bounds at every offset P allows.
-  static bool within(const PointerValue &P, const llvm::APInt &N) {
-    std::optional<llvm::APInt> End = plus(P.Offset.Hi, N);
-    return !N.isNegative() && P.Offset.Lo && !P.Offset.Lo->isNegative() &&
-           End && End->sle(P.Size);
+  /// [P, P + N) lies inside P's bounds at every offset P allows, in St.
+  bool within(const State &St, const PointerValue &P, const Term &N) const {
+    Value NV = valueOf(St, N);
+    const auto *Count = std::get_if<Interval>(&NV);
+    if (!Count || !Count->Lo || Count->Lo->isNegative() || !P.Offset.Lo ||
+        P.Offset.Lo->isNegative())
+      return false;
+    if (std::optional<llvm::APInt> End = plus(P.Offset.Hi, Count->Hi);
+        End && End->sle(P.Size))
+      return true;
+    if (!P.SizeTerm)
+      return false;
+    if (const auto *K = std::get_if<llvm::APInt>(&N)) {
+      if (P.OffsetTerm && provesScaledLE(St, *P.OffsetTerm, *P.SizeTerm, -*K))
+        return true;
+      return P.Offset.Hi &&
+             provesScaledLE(St, *P.Offset.Hi + *K, *P.SizeTerm,
+                            llvm::APInt(ProofBits, 0));
+    }
+    return P.Offset.Hi && provesScaledLE(St, N, *P.SizeTerm, -*P.Offset.Hi);
+  }
+  /// The product a register names, where neither it nor its factor's
+  /// values in St let it wrap in its type.
+  const Product *exactProduct(const State &St, const Term &T) const {
+    const auto *V = std::get_if<unsigned>(&T);
+    if (!V || *V == Zero || isName(*V) || !Products[*V - 1])
+      return nullptr;
+    const Product &P = *Products[*V - 1];
+    std::optional<Interval> Range = typeRange(Ctx, P.Type);
+    Value FV = valueOf(St, P.Factor);
+    const auto *F = std::get_if<Interval>(&FV);
+    if (!Range || !F || !F->Lo || !F->Hi)
+      return nullptr;
+    bool LoOverflow = false, HiOverflow = false;
+    llvm::APInt Lo = F->Lo->smul_ov(P.K, LoOverflow);
+    llvm::APInt Hi = F->Hi->smul_ov(P.K, HiOverflow);
+    if (LoOverflow || HiOverflow || Lo.slt(*Range->Lo) || Hi.sgt(*Range->Hi))
+      return nullptr;
+    return &P;
+  }
+  /// X - Y <= C, also through P1's `mul` rule: k*x - k*y <= C follows from
+  /// x - y <= C / k rounded down, and c - k*y <= C from 0 - y <= (C - c) / k
+  /// rounded down, where no product wraps (BoundsCoreMul.lean).
+  bool provesScaledLE(const State &St, const Term &X, const Term &Y,
+                      const llvm::APInt &C) const {
+    if (provesLE(St, X, Y, C))
+      return true;
+    const Product *PY = exactProduct(St, Y);
+    if (!PY)
+      return false;
+    if (const auto *KX = std::get_if<llvm::APInt>(&X))
+      return provesLE(St, llvm::APInt(ProofBits, 0), PY->Factor,
+                      llvm::APIntOps::RoundingSDiv(C - *KX, PY->K,
+                                                   llvm::APInt::Rounding::DOWN));
+    const Product *PX = exactProduct(St, X);
+    return PX && PX->K == PY->K &&
+           provesLE(St, PX->Factor, PY->Factor,
+                    llvm::APIntOps::RoundingSDiv(C, PY->K,
+                                                 llvm::APInt::Rounding::DOWN));
   }
   bool proves(const Cond &C) const {
     if (const auto *B = std::get_if<InBounds>(&C)) {
-      Value P = value(B->Pointer), N = value(B->Size);
+      Value P = value(B->Pointer);
       const auto *Ptr = std::get_if<PointerValue>(&P);
-      const auto *Count = std::get_if<Interval>(&N);
-      return Ptr && Count && Count->Lo && Count->Hi &&
-             !Count->Lo->isNegative() && within(*Ptr, *Count->Hi);
+      std::optional<Term> N = term(B->Size);
+      return Ptr && N && S && within(*S, *Ptr, *N);
     }
     const Compare &Cm = std::get<Compare>(C);
     std::optional<Term> X = term(Cm.LHS), Y = term(Cm.RHS);

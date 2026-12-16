@@ -991,6 +991,26 @@ or Sema's negative-count error), so each gain rests on the
 count-annotation premise; no key newly lost. The ranges alone reach
 no register-count key: that needs P1.
 
+P1 (2026-12-17): a `PointerValue` keeps its numeric offset interval
+and constant size, and may also name its offset by a term equal to it
+(a pointer add to an offset-0 pointer) and its size by a term it is at
+least (`assume bounds` or `narrow` by a register). The numeric and the
+named parts are both true, so every reader that ignores the names
+reads what it read before; this is the one pointer form of 1a written
+as a conjunction rather than a sum. A register defined as `mul x, k`
+with a constant k > 0 records (x, k), and `provesScaledLE` applies the
+`mul` rule at the query: `k*x - k*y <= c` from `x - y <= floor(c/k)`,
+and `a - k*y <= c` from `0 - y <= floor((c - a)/k)`, only where the
+factors' values in the state keep both products inside their types
+(`wrap_mul_le`, BoundsCoreMul.lean). Applying it at the query, not at
+the `mul`, uses a guard learned after the `mul` and stores no k*c. A
+named term is resolved when the value is made, as `Converted` and
+`Reads` are; that is sound because a register's definition dominates
+its uses, so a term a pointer names is not redefined while the pointer
+lives. Census against the count range's: 195 lost keys gone (163
+subscript, 16 deref, 13 to-indexable, 3 member), none new lost or
+gained; corpus verdicts unchanged.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

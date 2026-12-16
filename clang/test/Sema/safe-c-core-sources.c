@@ -68,3 +68,19 @@ int count_register_unbounded_index(int *__counted_by(n) p, size_t n, size_t i) {
     return p[i];
   return 0;
 }
+
+int count_register_shrunk(int *__counted_by(n) p, size_t n, size_t i) {
+  if (i < n) {
+    n = i;
+    p = p;
+    // CHECK: [[@LINE+1]]:12: error: Safe C cannot prove 'i < n' for 'p[i]'
+    return p[i];
+  }
+  return 0;
+}
+
+int count_register_wide_index(char *__counted_by(n) p, size_t n, long i) {
+  if (i < 0 || (size_t)i >= n)
+    return 0;
+  return p[i];
+}
