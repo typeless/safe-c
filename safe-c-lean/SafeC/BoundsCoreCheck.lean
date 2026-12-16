@@ -24,7 +24,7 @@ theorem boundsQ_ok : FnOk Rules.full (oneFn (boundsQ 3) 8) (boundsQ 3) escNone (
     refine .cons (B := fun st => st.reg 0 = .ptr 0 0 8)
       (.conseq (fun _ _ => by simp [Prog.globalPtr, oneFn]) .global fun _ h => h) ?_
     refine .cons (B := fun st => st.reg 1 = .ptr 0 0 4)
-      (.narrow fun st h _ => ⟨0, 0, 8, 4, h, rfl, by decide, by decide, by decide, by simp⟩) ?_
+      (.narrow fun st h _ => .inl ⟨0, 0, 8, 4, h, rfl, by decide, by decide, by decide, by simp⟩) ?_
     refine .cons (B := fun st => st.reg 2 = .ptr 1 0 4)
       (.op fun st h _ => ⟨.ptr 1 0 4, by simp [Opd.eval, h, Op.apply], by simp⟩) ?_
     exact .cons (.check fun st h _ => by simp [Cond.eval, Opd.eval, h]) .nil

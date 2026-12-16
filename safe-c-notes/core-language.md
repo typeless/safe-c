@@ -1040,10 +1040,11 @@ Conversion`, zero bytes for an incomplete one); the lowering now emits
 that narrow. A narrow that leaves its source's bounds as they were
 gives its result the source's term, so a pointer converted on each arm
 of a join still holds one term there (corpus fz-13-13.c lost 21 keys
-without it). Gap: on a null source CodeGen gives the converted pointer
-`[0, sizeof T)`, and Lean's `narrow` of `.int 0` is UB, so a run that
-converts a null `__single` is outside the theorem until c9
-(increment-4-encodings.md) settles how a null source lowers.
+without it). On a null source CodeGen gives the converted pointer
+`[0, sizeof T)`; Lean's `narrow` of `.int 0` gives `.int 0` (c9,
+increment-4-encodings.md), stricter than CodeGen, so the conversion's
+narrow is defined on null runs, and an unproven one is the narrow row's
+gap.
 
 P3, parameter entry (built): NullabilitySafety's per-parameter
 judgment is now the free function `paramNonnullByDefault`, beside
@@ -1181,7 +1182,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `op` add, sub, mul | `op r .add/.sub/.mul` | `op`, `opExact` (add) | one width: Lean's `wrap` has no type, signedness or size |
 | `op` div, rem, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
 | `op` with a comparison (a 0 or 1 result) | none | none | Lean's `Cond` is not a value |
-| `narrow` | `narrow r p n` | `narrow` | Lean's narrow is UB outside the bounds or on a non-pointer; the C++ prover gives an unproven narrow an unknown result instead, so the lowering's narrows of a `__single` conversion (null source) and of array decay or address-of (a base without its object) are outside the theorem where unproven |
+| `narrow` | `narrow r p n` | `narrow` | Lean's narrow passes null through and is UB outside the bounds or on another integer; the C++ prover gives an unproven narrow an unknown result instead, so the lowering's narrows of a `__single` conversion and of array decay or address-of (a base without its object) are outside the theorem where unproven |
 | `load`, `store` of a scalar | `load r a`, `store a v` | `load`, `store`, `storeKeeps` | a cell holds one value: no byte size, no type |
 | `havoc` of an integer | `havoc r` | `havoc` | none |
 | `havoc` of a pointer | none | none | Lean's havoc gives an integer |

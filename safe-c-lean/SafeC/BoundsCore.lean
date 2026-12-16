@@ -48,10 +48,12 @@ inductive Cond where
   | eq (a b : Opd)
   | ne (a b : Opd)
   | bounds (p n : Opd)
+  /-- `p` is null (`.int 0`) with `n ≥ 0`, or `bounds p n` holds. -/
+  | boundsOrNull (p n : Opd)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
-  /-- `r := narrow(p, n)`: `[p, p + n)`, which must lie inside `p`'s bounds. -/
+  /-- `r := narrow(p, n)`: `[p, p + n)`, which must lie inside `p`'s bounds; a null `p` gives null. -/
   | narrow (r p : Nat) (n : Opd)
   | load (r a : Nat)
   | store (a : Nat) (v : Opd)
@@ -125,6 +127,11 @@ def Cond.eval (st : St) : Cond → Bool
     match p.eval st, n.eval st with
     | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
     | _, _ => false
+  | .boundsOrNull p n =>
+    match p.eval st, n.eval st with
+    | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
+    | .int z, .int k => decide (z = 0 ∧ 0 ≤ k)
+    | _, _ => false
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
@@ -169,6 +176,7 @@ def step (P : Prog) (ω : Nat → Int) (fn : Fn) (run : Fn → St → Out) (st :
   | .narrow r p n =>
     match st.reg p, n.eval st with
     | .ptr x lo hi, .int k => if 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi then .ok (st.set r (.ptr x x (x + k))) else .ub
+    | .int z, .int k => if z = 0 ∧ 0 ≤ k then .ok (st.set r (.int 0)) else .ub
     | _, _ => .ub
   | .load r a =>
     match st.access a with
@@ -291,8 +299,9 @@ inductive OkI (R : Rules) (P : Prog) (fn : Fn) (e : Esc) : Assn → Inst → Ass
   | opExact : R.noWrap = false → (∀ st, A st → Fence fn e R.escapeAsked st →
         ∃ x y, a.eval st = .int x ∧ b.eval st = .int y ∧ B (st.set r (.int (x + y)))) →
       OkI R P fn e A (.op r .add a b) B
-  | narrow : (∀ st, A st → Fence fn e R.escapeAsked st → ∃ x lo hi k, st.reg p = .ptr x lo hi ∧
-        n.eval st = .int k ∧ 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi ∧ B (st.set r (.ptr x x (x + k)))) →
+  | narrow : (∀ st, A st → Fence fn e R.escapeAsked st → (∃ x lo hi k, st.reg p = .ptr x lo hi ∧
+        n.eval st = .int k ∧ 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi ∧ B (st.set r (.ptr x x (x + k)))) ∨
+        (∃ k, st.reg p = .int 0 ∧ n.eval st = .int k ∧ 0 ≤ k ∧ B (st.set r (.int 0)))) →
       OkI R P fn e A (.narrow r p n) B
   | load : (∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ B (st.set r (st.mem x))) →
       OkI R P fn e A (.load r a) B
@@ -380,5 +389,12 @@ def Out.Safe (post : Val → Prop) : Out → Prop
   | .ub => False
   | .fail => False
   | _ => True
+
+/-- A pointer that is null or in bounds, tested not null, is in bounds. -/
+theorem Cond.boundsOrNull_ne {st : St} {p n : Opd} (h : (Cond.boundsOrNull p n).eval st = true)
+    (hne : (Cond.ne p (.lit 0)).eval st = true) : (Cond.bounds p n).eval st = true := by
+  simp only [Cond.eval] at h hne ⊢
+  revert h hne
+  cases p.eval st <;> cases n.eval st <;> simp_all [Opd.eval, Val.toInt]
 
 end SafeC.BoundsCore

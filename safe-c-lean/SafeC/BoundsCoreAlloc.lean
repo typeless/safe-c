@@ -120,7 +120,7 @@ theorem alloc_ok (f : Nat) : FnOk Rules.full allocProg alloc escNone (allocPred 
           hj, hjk, by simp [h4], by simp⟩) ?_
       refine .cons (B := fun st => ∃ n j, AllocBase args n st ∧ 0 ≤ n ∧ n ≤ j ∧ j ≤ 16 ∧
           st.reg 4 = .int j ∧ ∃ x, st.reg 7 = .ptr x x (x + n))
-        (.narrow fun st ⟨n, j, k, ⟨ha, h0, h1, h3⟩, hn, hnj, hj, hjk, h4, h6⟩ _ => ⟨1 + k, 1, 17, n, h6,
+        (.narrow fun st ⟨n, j, k, ⟨ha, h0, h1, h3⟩, hn, hnj, hj, hjk, h4, h6⟩ _ => .inl ⟨1 + k, 1, 17, n, h6,
           by simp [Opd.eval, h0], hn, by omega, by omega, n, j, ⟨ha, by simp [h0], by simp [h1], by simp [h3]⟩, hn,
           hnj, hj, by simp [h4], 1 + k, by simp⟩) ?_
       refine .cons (B := fun st => ∃ n, AllocBase args n st ∧ ∃ x, st.reg 7 = .ptr x x (x + n))
