@@ -747,9 +747,10 @@ counter-design taken), on top of increment 1:
   (`__ended_by`, the null-check promotion, a flexible array member's)
   returned the pointer with its object's bounds, which is wider than
   CodeGen's, and now gives the result of an unknown call on the
-  pointer: unknown, and derived from it, so a store through it drops
-  the slot's cells (a store through `g.f.d[0]` reached `g.k` while a
-  bare havoc kept its cell). The last removes the
+  pointer: the call's argument makes the pointer's slots escape, so
+  they hold no cell anywhere in the function, and the result has no
+  value and no derivation (a store through `g.f.d[0]` reached `g.k`
+  while a bare havoc kept its cell). The last removes the
   flexible-array-member class of increment 1's gains (its bounds are
   the count's, not the object's; the reading above was wrong) and
   loses 5 to-single keys both provers proved (b29, b31, c008, c016,
@@ -771,12 +772,27 @@ counter-design taken), on top of increment 1:
   goes to an unknown call, so a slot whose address it holds escapes:
   with a bare havoc the core proved `a[x]` after `int *p = a;
   (p = &x) == (p = &x); *p = 7;`. Treating every pointer havoc as
-  derived from every slot instead costs 3,320 corpus and 136 port keys, because a
-  record parameter's havoc fields then drop every cell.
-- Its soundness rests on review round 54's reading and a 2,000-program
+  derived from every slot instead costs 3,320 corpus and 136 port
+  keys, because a record parameter's havoc fields then drop every
+  cell. The `++`/`--` and compound-assignment sites take the same
+  shape for conformance only: their value comes from a load, which has
+  no derivation.
+- The cost of these calls is hidden: the census does not move only
+  because increment 2 holds no cell through a `narrow`. A bound or a
+  promotion's pointer that is an opaque call result cannot prove a
+  `bounds-check` key; increment 3 needs it as a value derived from the
+  pointer.
+- Its soundness rests on review rounds 54 to 56 and a 2,000-program
   differential fuzz (no gained key at an executed out-of-bounds site),
-  not on Lean: the cell, join and widening rules have no BoundsCore
-  rule yet; only the escape set is Lean's (Esc.Closed). The Lean item
+  not on Lean. The fuzz generates none of the shapes of the three
+  holes above (annotated pointers, unsequenced writes, the bound
+  builtins), and the claim that no other lowering site has the fault
+  is round 55's reading of the `havoc(` sites, plus probes of forge,
+  a record copy, a conditional, a comma and a record-returning call.
+  Every lowering site holds "a pointer with no derivation points only
+  into escaped slots" by convention, and the encoding that would make
+  it structural is open. The cell, join and widening rules have no
+  BoundsCore rule yet; only the escape set is Lean's (Esc.Closed). The Lean item
   above is what closes that gap.
 - Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
   lost with ownership on): W1 :32-37 early_return, W2 :22-29 for_loop,

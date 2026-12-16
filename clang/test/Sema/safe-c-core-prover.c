@@ -175,3 +175,40 @@ int step_three_not_equal(void) {
     s += b10[i];
   return s;
 }
+
+struct holder { int *__single p; };
+struct holder make_holder(int *__single p);
+
+int forge_local(void) {
+  int x = 1;
+  int *__bidi_indexable q;
+  __unsafe { q = __unsafe_forge_bidi_indexable(int *, &x, 4); }
+  q[0] = 9;
+  return a4[x];
+}
+
+int record_copy_carries_local(void) {
+  int x = 1;
+  struct holder h = {&x};
+  struct holder g = h;
+  *g.p = 9;
+  return a4[x];
+}
+
+int conditional_local(int c) {
+  int x = 1, y = 1;
+  *(c ? &x : &y) = 9;
+  return a4[x];
+}
+
+int comma_local(void) {
+  int x = 1, y = 0;
+  *(y++, &x) = 9;
+  return a4[x];
+}
+
+int record_call_local(void) {
+  int x = 1;
+  *make_holder(&x).p = 9;
+  return a4[x];
+}
