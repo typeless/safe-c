@@ -415,3 +415,17 @@ int union_element_member_read(union uab *__counted_by(1) e) {
 int union_sibling_field_read(struct wrap *w) {
   return w->pad + (w->u.a.x = 5);
 }
+
+static int *__counted_by(n) pick(int *__counted_by(n) p, int n, int m) {
+  return p;
+}
+
+// CHECK-LABEL: core call_argument_read
+// CHECK: [[K:%[0-9]+]] = havoc int
+// CHECK: call pick({{%[0-9]+}}, [[K]], 1)
+int call_argument_read(void) {
+  int a[8] = {0};
+  int k = 4;
+  int *q = pick(a, k, k = 1); // expected-error {{Safe C cannot prove the buffer passed to 'pick'}} expected-note {{}}
+  return q[0]; // expected-error {{Safe C cannot prove 'q[0]' is in bounds}} expected-note {{}}
+}

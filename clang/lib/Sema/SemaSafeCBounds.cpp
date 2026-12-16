@@ -9154,15 +9154,29 @@ void clang::checkSafeCInvariantGlobal(Sema &S, const VarDecl *VD,
   Analyzer(S, VD, nullptr, nullptr).checkGlobal(VD);
 }
 
+static const Expr *boundArgument(const Stmt *C) {
+  const auto *A = dyn_cast_or_null<Expr>(C);
+  if (!A)
+    return nullptr;
+  const auto *OVE = dyn_cast<OpaqueValueExpr>(A->IgnoreImpCasts());
+  return OVE ? OVE->getSourceExpr() : nullptr;
+}
+
 static void findUnsequenced(
     const Stmt *S,
     llvm::function_ref<std::optional<std::string>(const Expr *)> Place,
     llvm::function_ref<bool(const std::string &, const std::string &)> Overlap,
-    SafeCUnsequenced &Found) {
+    llvm::DenseSet<const OpaqueValueExpr *> &Bound, SafeCUnsequenced &Found) {
   if (!S)
     return;
+  if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S)) {
+    if (Bound.insert(OVE).second)
+      findUnsequenced(OVE->getSourceExpr(), Place, Overlap, Bound, Found);
+    return;
+  }
   for (const Stmt *C : S->children())
-    findUnsequenced(C, Place, Overlap, Found);
+    findUnsequenced(C, Place, Overlap, Bound, Found);
+  const auto *Call = dyn_cast<CallExpr>(S);
   const auto *E = dyn_cast<Expr>(S);
   const auto *BO = dyn_cast_or_null<BinaryOperator>(E);
   if (!E || isa<AbstractConditionalOperator, StmtExpr>(E) ||
@@ -9186,7 +9200,8 @@ static void findUnsequenced(
       for (const Stmt *Y : X->children())
         Walk(Y);
     };
-    Walk(C);
+    const Expr *Argument = Call ? boundArgument(C) : nullptr;
+    Walk(Argument ? Argument : C);
   }
   if (auto OwnKey = Place(writtenLValue(E)))
     for (const auto &Operand : Stores)
@@ -9216,6 +9231,7 @@ SafeCUnsequenced clang::safeCUnsequenced(
     llvm::function_ref<bool(const std::string &, const std::string &)>
         Overlap) {
   SafeCUnsequenced Found;
-  findUnsequenced(S, Place, Overlap, Found);
+  llvm::DenseSet<const OpaqueValueExpr *> Bound;
+  findUnsequenced(S, Place, Overlap, Bound, Found);
   return Found;
 }

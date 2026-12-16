@@ -953,12 +953,18 @@ discharges that premise; the count's value also rests on reading the
 argument `k` before its sibling `k=1`, an order C leaves unspecified), and the to-single and member keys of
 `(struct F*)p` in spatial d009.c, where p has exactly the 4 bytes
 `struct F` takes (the flexible array's count stays an error).
-Before P4: a call argument's read that is unsequenced with a sibling
-argument's write lowers as a computed value today, so `f(a, k, k=1)`
-gives a callee count n = 4 on one argument order only (review round
-62, `q[3]` gained). It is masked while the call-site check is lost;
-P4 would make it live. That read must lower as `uncomputed`, as a read
-unsequenced within a binary operator does.
+A call argument's read that is unsequenced with a sibling argument's
+write was a computed value (review round 62): -fbounds-safety binds a
+counted call's arguments to opaque values, whose children are empty,
+so the shared unsequenced analysis saw neither access, and `f(a, k,
+k=1)` gave a callee count n = 4 on one argument order. The analysis
+now enters an opaque value's source once, and walks a call's bound
+argument as that argument; an opaque value referenced elsewhere is a
+use of its bound value, not an access (walking every reference
+rejected the correct `p++; n--;` of corpus spatial b40.c). Census
+against P2's: the `q[4]` gain above is gone, and the old prover no
+longer proves the call-site checks of attack4 a2_ret_n3.c and
+a2_arg_order.c, programs it already rejected; no key newly lost.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
