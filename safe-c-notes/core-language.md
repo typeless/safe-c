@@ -1,6 +1,6 @@
 # A core language for the bounds prover (design)
 
-Status, 2026-12-16: design, revision 7, not built. It replaces the
+Status, 2026-12-16: design, revision 8; slice 1 built in Lean (Slices). It replaces the
 language of bounds-memory-model.md (kept as the record of the
 attorney's rounds 1-3 on it); that note's flat address space and
 allocator carry over. Revision 2 answered the design attorney's round 1
@@ -178,7 +178,10 @@ syntax):
 
 ### 2. A logic over the core
 
-A predicate on the state at each block, a rule for each instruction,
+In slice 1 the keep rule is the call rule's: the memory after a call
+agrees with the memory before it on the caller's slots that do not
+escape (`Agree`), and a store's rule is its exact effect. A predicate
+on the state at each block, a rule for each instruction,
 each edge checked against its target's predicate, one keep rule over
 may-write sets (a predicate whose footprint the instruction's may-write
 set does not meet holds after it), one switch per rule that keeps a
@@ -309,6 +312,14 @@ in the core's proof to switch off.
    It is a premise of the theorem for the rule of static-bounds.md:500-502
    in its later slice.
 5. The prover's facts satisfy layer 2.
+5a. Premises of slice 1's main theorem besides link 3: the frames and
+   the globals are disjoint (`Layout`); a run starts with pointers only
+   into the globals (`InitClean`); each function with no body meets its
+   `_Post` and writes only what its arguments and the globals reach
+   (`Described`), modelled as one deterministic `impl` per function,
+   so an external function with hidden state is not modelled; the call
+   graph has no cycle (`NoRec`). The theorem is partial correctness: a
+   run that runs out of fuel is allowed.
 6. Each `assume` with no `check` that proves it: library facts,
    `__unsafe`, `_Post` of a function with no body (the semantics keeps
    only the runs that meet it; an indirect call's target is such a
