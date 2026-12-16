@@ -219,29 +219,61 @@ reach, and a body is proven against its contract.
 Approved 2026-12-16 ("full rewrite agreed"): steps 2 and 3. Step 4
 rests on C2's "if possible".
 
-Step 2's plan (for the design attorney, round 7):
-- Files: clang/lib/Sema/SafeCCore.h, the core's types (a function,
-  its slots, its blocks, an instruction, a terminator) and the printer;
-  clang/lib/Sema/SafeCCoreLower.cpp, the lowering from the Clang CFG.
-- Call site: AnalysisBasedWarnings.cpp, beside `checkSafeCStaticBounds`,
-  with the same `AnalysisDeclContext`, so both read one CFG.
-- Flag: `-mllvm -safe-c-print-core` prints the core of each function to
-  stdout. A `cl::opt`, as `-safe-c-ownership`
-  (ExecuteCompilerInvocation.cpp:205-208), not an Options.td flag: no
-  driver user needs it, and the lit tests pass it to `-cc1`.
+Step 2's plan (attorney round 7: MINIMAL; its findings folded in):
+- Files, the cohort's pair (SemaSafeCBounds.h/.cpp, SemaSafeCXX.h/.cpp):
+  clang/lib/Sema/SemaSafeCCore.h holds the core's types (a function, its
+  slots, its blocks, an instruction, a terminator) and the lowering's
+  entry, since step 3's prover, a third translation unit
+  (SemaSafeCCoreBounds.cpp), reads them; SemaSafeCCore.cpp holds the
+  lowering and the printer. A file apart from SemaSafeCBounds.cpp keeps
+  the old prover's state out of the lowering's reach, so step 3 compares
+  two encodings that share none of it.
+- Call site: AnalysisBasedWarnings.cpp, beside `checkSafeCStaticBounds`;
+  both branches there build a context, so the lowering takes the one
+  that branch passes. In step 2 it runs only when the flag is on: the
+  printed core is its only reader.
+- Flag: `-mllvm -safe-c-print-core`, a hidden `cl::opt` printing to
+  stderr, as the Sema cohort's test options (`safe-c-bounds-census`,
+  SemaSafeCBounds.cpp:62-70), not an Options.td flag. The `-fsafe-c`
+  driver accepts it only as `=true` (Clang.cpp:8390-8407).
 - Total first: every CFG element lowers; an unclassified one is the
-  `unknown` call (Design). Then each row of the C lowering table and
-  each lowering fault gets a lit test, clang/test/Sema/safe-c-core-*.c.
-- A `check` carries the `Expr` the old prover records its verdict on
-  (`SafeCBoundsVerdicts`, SemaSafeCBounds.cpp:7948-7953), so step 3
-  compares verdicts by that key.
+  `unknown` call. The CFG leaves out expressions under a variably
+  modified type (the five VLA faults), so the lowering walks the AST of
+  a declaration's or a `sizeof`'s type for the size expressions CodeGen
+  evaluates.
+- Lit tests, clang/test/Sema/safe-c-core-*.c: each C row of the lowering
+  table, each lowering fault, the `unknown` default with its lvalue
+  operands, `check` and `assume` emission with their kinds and sources,
+  direct calls with contracts, and indirect calls with the pointer
+  type's contract (Build order step 2).
+- A `check` carries its kind and its `Expr`. The old prover keys a
+  bounds verdict on the `Expr` alone (SemaSafeCBounds.cpp:7948-7953),
+  the AND of every obligation on it, and keeps contract verdicts by
+  obligation index outside `SafeCBoundsVerdicts` (:1624, :6573,
+  :7934-7941). Step 3 compares by (kind, `Expr`), with a call's or a
+  `ret`'s `Expr` for a contract.
 
-Found while planning step 3: with `-safe-c-ownership=true` the old
-prover does not make a slot escape when a pointer to it is passed to an
-unknown call (SemaSafeCBounds.cpp:2643, a borrow does not outlive the
-call); the Lean call rule makes it escape (`Esc.Closed`). With ownership
-on, the old prover keeps facts the slice 1 model drops, so step 3's
-comparison runs with ownership off until a slice marks borrow arguments.
+Found while planning step 3 (attorney round 7 confirmed it, narrower):
+with `-safe-c-ownership=true` the old prover does not escape a pointer
+argument of a call whose writes it does not know (`LibcWrites::Unknown`,
+SemaSafeCBounds.cpp:2641-2646); the Lean call rule escapes every derived
+argument of every call (`Esc.Closed`). The old escape set feeds only
+terminator facts and the restrict-overlap error (:5499-5509, :5580);
+integer path facts use `privatePath` (:1831-1834), which reads no
+ownership option. safe-c-static-bounds-objects.c pins the difference:
+its three mode-specific lines (:28, :38, :152) are `noown` terminator
+errors. The two escape sets differ with ownership off too: the old one
+grows along a path, escapes arguments only at unknown-write calls, and
+escapes a stored pointer only into non-local or reachable memory
+(:6168-6169); in each the old prover keeps what the model drops.
+Step 3's removal condition, from the PoC goal (remove runtime checks)
+and static-bounds.md:823-826: the two provers run in both ownership
+modes on clang/test/Sema/safe-c-* and the six ports; each difference is
+listed with its cause; a site the new prover proves and the old does
+not is checked against the Lean rule it uses; a site the old proves and
+the new does not is counted per port and mode. The old prover is
+removed when the ownership-on count is zero, so the shipped mode loses
+no proof; a borrow-argument rule in a Lean slice comes first.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
