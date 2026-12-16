@@ -314,7 +314,20 @@ in the core's proof to switch off.
 3. No access through a pointer into a popped frame: frames reuse
    addresses, so a fact on a slot kept across an unknown write needs
    it. It is a premise of the main theorem; Safe C's ownership rules
-   are meant to keep it.
+   are meant to keep it. Measured 2026-12-16 with build.noindex at
+   9b42054: the `-fsafe-c` driver passes `-mllvm -safe-c-ownership=true`,
+   and the ownership rules then reject every form probed that stores a
+   pointer parameter where it outlives the frame (a global, a
+   `_Thread_local`, a struct field, an out parameter). With
+   `-safe-c-ownership=false`, the mode of `-cc1` lit tests and of
+   ports/census.sh, Safe C accepts `static void keep(int *p) { g = p; }`
+   called as `keep(&i)`; a later frame at the same addresses keeps
+   `0 <= i < 4` on its own `i` across `*g = 1000000`, the check on
+   `a[i]` is removed, and `a[i]` reads out of bounds (SIGSEGV at -O0;
+   safe-c-notes/probe-keep-param-dangling.c, run with `-cc1 -fsafe-c
+   -fbounds-safety -fnullability-safety -fnullability-default=nonnull
+   -include safec.h -I clang/lib/Headers`). So this premise holds only with ownership on: a
+   static-bounds verdict from a build with ownership off is not sound.
 4. Sema's punning ban: no integer load reads the bytes of a stored
    pointer, and no pointer store overlaps bytes an integer fact reads.
    It is a premise of the theorem for the rule of static-bounds.md:500-502
@@ -373,7 +386,9 @@ core-language.md at 40cb91f; D3 from the second, on e409781):
   never-addressed locals, classified in the lowering; its own flip
   condition ("settles frame pop and `end` so that T3 vanishes and wants
   the escape decision inside the Lean perimeter") fired in revision 3.
-- D4, the keep rule: one keep rule over may-write sets, over a kill rule
+- D4, the keep rule (in slice 1 only the call rule's `Agree` is built;
+  a store's rule is exact): one keep rule over may-write sets, over a
+  kill rule
   for each instruction. A kill rule for each instruction must ask the
   escape answer at each site; C9 quotes that correction repeated at
   kill sites by 6c17ae2 and 9f41191 and missing at a third. The verdict
