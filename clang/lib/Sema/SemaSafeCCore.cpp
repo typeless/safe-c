@@ -37,6 +37,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
 #include <map>
+#include <set>
 #include <tuple>
 
 using namespace clang;
@@ -544,9 +545,11 @@ private:
       assumeCount(Params[I]->getType(), Reg{I}, Args);
     if (FD && Nullability)
       for (unsigned I = 0; I < Params.size(); ++I)
-        if (isNonnullType(Params[I]->getType()) ||
-            paramNonnullByDefault(FD, I, *Nullability, nullptr))
-          assumeSingle(Reg{I}, Params[I]->getType());
+        assumeSingle(Reg{I}, Params[I]->getType(),
+                     isNonnullType(Params[I]->getType()) ||
+                             paramNonnullByDefault(FD, I, *Nullability, nullptr)
+                         ? Nullness::Nonnull
+                         : Nullness::MayBeNull);
   }
 
   /// A pointer of type T counted by its annotation: [P, P + count) lies in
@@ -574,13 +577,24 @@ private:
     emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
   }
 
+  /// Whether the nullability analysis holds a pointer non-null by its
+  /// declaration.
+  enum class Nullness { Nonnull, MayBeNull };
+
   /// Increment 3's P3: a __single pointer the nullability analysis holds
-  /// non-null by its declaration points at a whole object of its pointee.
-  void assumeSingle(Operand V, QualType T) {
+  /// non-null by its declaration points at a whole object of its pointee;
+  /// c9: any other __single pointer is null or does.
+  void assumeSingle(Operand V, QualType T, Nullness N) {
     if (!T->isSinglePointerType() || T->isBoundsAttributedType())
       return;
-    if (uint64_t Bytes = sizeOfFixed(Ctx, T->getPointeeType()))
+    uint64_t Bytes = sizeOfFixed(Ctx, T->getPointeeType());
+    if (!Bytes)
+      return;
+    if (N == Nullness::Nonnull)
       emit(Assume{InBounds{std::move(V), sizeConstant(Bytes)},
+                  AssumeSource::Single});
+    else
+      emit(Assume{InBoundsOrNull{std::move(V), sizeConstant(Bytes)},
                   AssumeSource::Single});
   }
 
@@ -654,8 +668,10 @@ private:
     Cur = BlockOf.lookup(&B);
     Returned.reset();
     const BinaryOperator *Branch = branchComparison(B);
+    const UnaryOperator *Not = branchNot(B);
     for (const CFGElement &El : B)
-      if (auto CS = El.getAs<CFGStmt>(); !CS || CS->getStmt() != Branch)
+      if (auto CS = El.getAs<CFGStmt>();
+          !CS || (CS->getStmt() != Branch && CS->getStmt() != Not))
         lowerElement(El);
     terminate(B);
   }
@@ -673,6 +689,20 @@ private:
           !Side->getType()->isPointerType())
         return nullptr;
     return BO;
+  }
+
+  /// The `!e` of an integer or a pointer that B's condition is, not lowered
+  /// as a value elsewhere: B branches on e compared with 0.
+  const UnaryOperator *branchNot(const CFGBlock &B) {
+    const Expr *C = condition(B);
+    const auto *UO = C ? dyn_cast<UnaryOperator>(C->IgnoreParens()) : nullptr;
+    if (!UO || UO->getOpcode() != UO_LNot || Values.count(UO) ||
+        JoinOfArm.count(UO))
+      return nullptr;
+    QualType T = UO->getSubExpr()->getType();
+    if (!T->isIntegralOrEnumerationType() && !T->isPointerType())
+      return nullptr;
+    return UO;
   }
 
   void lowerElement(const CFGElement &El) {
@@ -1098,6 +1128,14 @@ private:
           target(*Succs[0]), target(*Succs[1])};
       return;
     }
+    if (const UnaryOperator *Not = branchNot(B)) {
+      const Expr *Sub = Not->getSubExpr();
+      F.Blocks[Cur].Term =
+          CondBr{Compare{Cmp::Eq, Sub->getType(), lower(Sub),
+                         constant(Sub->getType(), 0)},
+                 target(*Succs[0]), target(*Succs[1])};
+      return;
+    }
     Operand V = lower(C);
     F.Blocks[Cur].Term =
         CondBr{Compare{Cmp::Ne, C->getType(), V, constant(C->getType(), 0)},
@@ -1407,10 +1445,13 @@ private:
                       : load(T, A, src(CE));
       if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens());
           ME && Nullability && std::holds_alternative<Reg>(V))
-        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
-            FD && (isNonnullType(FD->getType()) ||
-                   unannotatedMeansNonnull(FD->getType(), FD, *Nullability)))
-          assumeSingle(V, T);
+        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl()))
+          assumeSingle(V, T,
+                       isNonnullType(FD->getType()) ||
+                               unannotatedMeansNonnull(FD->getType(), FD,
+                                                       *Nullability)
+                           ? Nullness::Nonnull
+                           : Nullness::MayBeNull);
       if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
       return V;
@@ -2352,10 +2393,14 @@ private:
                 std::move(WithPointer)});
     }
     assumeTypeRange(R, CE->getType());
-    if (QualType RT = CE->getCallReturnType(Ctx);
-        Nullability && !libcReturnsNullable(CE, *Nullability) &&
-        (isNonnullType(RT) || (FD && unannotatedMeansNonnull(RT, FD, *Nullability))))
-      assumeSingle(R, CE->getType());
+    if (QualType RT = CE->getCallReturnType(Ctx); Nullability)
+      assumeSingle(R, CE->getType(),
+                   !libcReturnsNullable(CE, *Nullability) &&
+                           (isNonnullType(RT) ||
+                            (FD && unannotatedMeansNonnull(RT, FD,
+                                                           *Nullability)))
+                       ? Nullness::Nonnull
+                       : Nullness::MayBeNull);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty())
       if (std::optional<Operand> C = conjunction(
               FPT->getExtraAttributeInfo().SafeCPost,
@@ -2488,7 +2533,7 @@ private:
     };
     const auto *Upper = dyn_cast_or_null<BinaryOperator>(UpperE);
     const auto *PR = std::get_if<Reg>(&P);
-    if (PPE->getNullCheck() || !Upper || Upper->getOpcode() != BO_Add || !PR ||
+    if (!Upper || Upper->getOpcode() != BO_Add || !PR ||
         !Upper->getLHS()->getType()->isPointerType())
       return Unstated();
     Operand Base = lower(Upper->getLHS());
@@ -2504,7 +2549,10 @@ private:
         convert(std::move(Lowered), N->getType(), Ctx.getSizeType(), src(PPE));
     Operand Bytes =
         op(Arith::Mul, Ctx.getSizeType(), Count, ElementBytes, src(PPE));
-    emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
+    if (PPE->getNullCheck())
+      emit(Assume{InBoundsOrNull{P, Bytes}, AssumeSource::CountAnnotation});
+    else
+      emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
     if (const Expr *L = PPE->getLowerBound();
         L && !sameAddress(L, PPE->getPointer()))
       return Unstated();
@@ -2598,6 +2646,14 @@ private:
   void cond(const Cond &C) {
     if (const auto *B = std::get_if<InBounds>(&C)) {
       OS << "bounds(";
+      operand(B->Pointer);
+      OS << ", ";
+      operand(B->Size);
+      OS << ")";
+      return;
+    }
+    if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
+      OS << "bounds_or_null(";
       operand(B->Pointer);
       OS << ", ";
       operand(B->Size);
@@ -2719,8 +2775,17 @@ struct Product {
   QualType Type;
 };
 
-/// What the prover knows of a register: nothing, an integer, or a pointer.
-using Value = std::variant<std::monostate, Interval, PointerValue>;
+/// c9: a pointer that is null or has Bounds; it has them where the state
+/// shows one of the Guards non-null, each a term that is null only when the
+/// pointer is.
+struct MaybeNull {
+  PointerValue Bounds;
+  llvm::SmallVector<unsigned, 2> Guards;
+};
+
+/// What the prover knows of a register: nothing, an integer, a pointer, or a
+/// pointer that may be null.
+using Value = std::variant<std::monostate, Interval, PointerValue, MaybeNull>;
 
 static std::optional<llvm::APInt> widen(const llvm::APSInt &C) {
   if (C.getBitWidth() >= ProofBits)
@@ -2864,12 +2929,14 @@ static bool closeFacts(Facts &M) {
 }
 
 /// What the prover knows where a block is reached: the operand each held cell
-/// of a non-escaped slot holds, and the facts.
+/// of a non-escaped slot holds, the facts, and the registers a null test
+/// shows non-null (c9).
 struct State {
   std::map<Cell, Term> Cells;
   Facts Bounds;
+  std::set<unsigned> NonNull;
   bool operator==(const State &O) const {
-    return Cells == O.Cells && Bounds == O.Bounds;
+    return Cells == O.Cells && Bounds == O.Bounds && NonNull == O.NonNull;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -2984,10 +3051,13 @@ private:
       if (const auto *Cm = std::get_if<Compare>(&C)) {
         U.push_back(&Cm->LHS);
         U.push_back(&Cm->RHS);
+      } else if (const auto *B = std::get_if<InBounds>(&C)) {
+        U.push_back(&B->Pointer);
+        U.push_back(&B->Size);
       } else {
-        const auto &B = std::get<InBounds>(C);
-        U.push_back(&B.Pointer);
-        U.push_back(&B.Size);
+        const auto &OrNull = std::get<InBoundsOrNull>(C);
+        U.push_back(&OrNull.Pointer);
+        U.push_back(&OrNull.Size);
       }
     };
     if (const auto *X = std::get_if<Op>(&I)) {
@@ -3242,6 +3312,13 @@ private:
     if (!isName(V))
       if (const auto *P = std::get_if<PointerValue>(&Values[V - 1]))
         return *P;
+    if (!isName(V))
+      if (const auto *M = std::get_if<MaybeNull>(&Values[V - 1])) {
+        for (unsigned G : M->Guards)
+          if (St.NonNull.count(G))
+            return M->Bounds;
+        return *M;
+      }
     std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
     if (!L && !H &&
         (isName(V) || !std::holds_alternative<Interval>(Values[V - 1])))
@@ -3356,6 +3433,8 @@ private:
 
   void define(Reg R, Value V) {
     unsigned Var = R.Id + 1;
+    if (S)
+      S->NonNull.erase(Var);
     if (S && Tracked.count(Var)) {
       llvm::SmallVector<uint64_t, 8> Gone;
       for (const auto &[K, C] : S->Bounds)
@@ -3424,7 +3503,8 @@ private:
     Value L = value(I.LHS), R = value(I.RHS);
     const auto *A = std::get_if<Interval>(&L);
     const auto *B = std::get_if<Interval>(&R);
-    const auto *P = std::get_if<PointerValue>(&L);
+    const auto *M = std::get_if<MaybeNull>(&L);
+    const auto *P = M ? &M->Bounds : std::get_if<PointerValue>(&L);
     std::optional<int64_t> Offset;
     if (const auto *Base = std::get_if<Reg>(&I.LHS);
         K && (*K == Arith::Add || *K == Arith::Sub) && Base &&
@@ -3462,7 +3542,14 @@ private:
         if (std::optional<Term> T = term(I.RHS);
             T && std::holds_alternative<unsigned>(*T))
           Sum.OffsetTerm = T;
-      V = std::move(Sum);
+      if (M) {
+        MaybeNull Guarded{std::move(Sum), M->Guards};
+        if (Through)
+          Guarded.Guards.push_back(I.Result.Id + 1);
+        V = std::move(Guarded);
+      } else {
+        V = std::move(Sum);
+      }
     } else if (std::optional<Interval> Range = typeRange(Ctx, I.Type);
                K && A && B && Range &&
                (*K == Arith::Add || *K == Arith::Sub || *K == Arith::Mul)) {
@@ -3534,7 +3621,8 @@ private:
   }
   void inst(const Narrow &I) {
     Value P = value(I.Pointer), N = value(I.Size);
-    const auto *Ptr = std::get_if<PointerValue>(&P);
+    const auto *M = std::get_if<MaybeNull>(&P);
+    const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
     const auto *Count = std::get_if<Interval>(&N);
     std::optional<Term> Size = term(I.Size);
     if (Count && Count->Lo && Count->Hi && *Count->Lo == *Count->Hi)
@@ -3554,12 +3642,17 @@ private:
       Reads[I.Result.Id] = std::move(Source);
       return;
     }
-    if (K) {
-      define(I.Result, PointerValue{exactly(llvm::APInt(ProofBits, 0)), *K});
+    PointerValue Narrowed =
+        K ? PointerValue{exactly(llvm::APInt(ProofBits, 0)), *K}
+          : PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo,
+                         std::nullopt, *Size};
+    if (!M) {
+      define(I.Result, std::move(Narrowed));
       return;
     }
-    define(I.Result, PointerValue{exactly(llvm::APInt(ProofBits, 0)),
-                                  *Count->Lo, std::nullopt, *Size});
+    MaybeNull Guarded{std::move(Narrowed), M->Guards};
+    Guarded.Guards.push_back(I.Result.Id + 1);
+    define(I.Result, std::move(Guarded));
   }
   void inst(const Load &I) {
     std::optional<Term> Held;
@@ -3597,7 +3690,19 @@ private:
   void inst(const Call &I) { define(I.Result, {}); }
   void inst(const Assume &I) {
     if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
-      assumeBounds(*B);
+      if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
+        Values[std::get<Reg>(B->Pointer).Id] = std::move(*P);
+      return;
+    }
+    if (const auto *B = std::get_if<InBoundsOrNull>(&I.Fact)) {
+      if (std::optional<PointerValue> P =
+              assumedBounds(B->Pointer, B->Size)) {
+        unsigned R = std::get<Reg>(B->Pointer).Id;
+        if (std::holds_alternative<PointerValue>(Values[R]))
+          Values[R] = std::move(*P);
+        else
+          Values[R] = MaybeNull{std::move(*P), {R + 1}};
+      }
       return;
     }
     const auto *C = std::get_if<Compare>(&I.Fact);
@@ -3612,24 +3717,24 @@ private:
   /// constant number of bytes gives it that many from offset zero, within the
   /// block that defines it, in place of any bounds it had: a flexible array
   /// member's count reaches past the bounds of the struct it is reached from.
-  void assumeBounds(const InBounds &B) {
-    const auto *R = std::get_if<Reg>(&B.Pointer);
+  /// None where the rule does not apply.
+  std::optional<PointerValue> assumedBounds(const Operand &Pointer,
+                                            const Operand &Bytes) const {
+    const auto *R = std::get_if<Reg>(&Pointer);
     if (!R || DefinedIn[R->Id] != Cur || Reads[R->Id] ||
         std::holds_alternative<Interval>(Values[R->Id]))
-      return;
-    Value N = value(B.Size);
+      return std::nullopt;
+    Value N = value(Bytes);
     const auto *Count = std::get_if<Interval>(&N);
     if (!Count || !Count->Lo || Count->Lo->isNegative())
-      return;
-    if (Count->Hi && *Count->Lo == *Count->Hi) {
-      Values[R->Id] =
-          PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
-      return;
-    }
-    if (std::optional<Term> Size = term(B.Size);
+      return std::nullopt;
+    if (Count->Hi && *Count->Lo == *Count->Hi)
+      return PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
+    if (std::optional<Term> Size = term(Bytes);
         Size && std::holds_alternative<unsigned>(*Size))
-      Values[R->Id] = PointerValue{exactly(llvm::APInt(ProofBits, 0)),
-                                   *Count->Lo, std::nullopt, *Size};
+      return PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo,
+                          std::nullopt, *Size};
+    return std::nullopt;
   }
   /// Increment 1's rule: an assume comparing a register with a constant
   /// narrows the register's value within the block that defines it.
@@ -3645,7 +3750,8 @@ private:
       Kind = Mirror[static_cast<unsigned>(Kind)];
     }
     if (!R || !K || DefinedIn[R->Id] != Cur || Reads[R->Id] ||
-        std::holds_alternative<PointerValue>(Values[R->Id]))
+        std::holds_alternative<PointerValue>(Values[R->Id]) ||
+        std::holds_alternative<MaybeNull>(Values[R->Id]))
       return;
     std::optional<llvm::APInt> Bound = widen(*K);
     if (!Bound)
@@ -3722,6 +3828,9 @@ private:
       bool Facts = X && Y && C.Type->isIntegralOrEnumerationType();
       if (Facts)
         addThresholds(C.Kind, through(*X), through(*Y));
+      std::optional<unsigned> Tested;
+      if (X && Y && C.Type->isPointerType())
+        Tested = nullTested(*X, *Y);
       if (Branch->Then == Branch->Else) {
         SetOut(Branch->Then, S);
       } else {
@@ -3730,6 +3839,8 @@ private:
           std::optional<State> E = S;
           if (E && Facts && !compare(*E, Kind, *X, *Y))
             E.reset();
+          if (E && Tested && Kind == Cmp::Ne)
+            E->NonNull.insert(*Tested);
           for (const Shift &Sh : Pending)
             if (E)
               if (std::optional<bool> Added = shift(*E, Sh); Added && !*Added)
@@ -3739,6 +3850,16 @@ private:
       }
     }
     return Changed;
+  }
+  /// The register a pointer comparison of X and Y with 0 tests, if it is one.
+  std::optional<unsigned> nullTested(const Term &X, const Term &Y) const {
+    for (auto [Var, K] : {std::pair(&X, &Y), std::pair(&Y, &X)}) {
+      const auto *V = std::get_if<unsigned>(Var);
+      const auto *C = std::get_if<llvm::APInt>(K);
+      if (V && C && C->isZero() && *V != Zero && !isName(*V))
+        return *V;
+    }
+    return std::nullopt;
   }
   Term through(Term T) const {
     while (const auto *V = std::get_if<unsigned>(&T)) {
@@ -3900,6 +4021,9 @@ private:
     J.Bounds = std::move(*Hull);
     if (!closeFacts(J.Bounds))
       return std::nullopt;
+    for (unsigned V : Arms[0]->NonNull)
+      if (llvm::all_of(Arms, [&](const State *A) { return A->NonNull.count(V); }))
+        J.NonNull.insert(V);
     return J;
   }
 
@@ -3943,6 +4067,11 @@ private:
     for (uint64_t K : Gone)
       New.Bounds.erase(K);
     closeFacts(New.Bounds);
+    for (auto It = New.NonNull.begin(); It != New.NonNull.end();)
+      if (Before.NonNull.count(*It))
+        ++It;
+      else
+        It = New.NonNull.erase(It);
     return New;
   }
   /// N equals T in St, when N is not yet in St's facts.
@@ -4014,6 +4143,8 @@ private:
                                                  llvm::APInt::Rounding::DOWN));
   }
   bool proves(const Cond &C) const {
+    if (std::holds_alternative<InBoundsOrNull>(C))
+      return false;
     if (const auto *B = std::get_if<InBounds>(&C)) {
       Value P = value(B->Pointer);
       const auto *Ptr = std::get_if<PointerValue>(&P);

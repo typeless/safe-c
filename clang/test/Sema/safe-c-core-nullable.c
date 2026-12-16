@@ -1,0 +1,161 @@
+// A pointer that may be null (c9, safe-c-notes/increment-4-encodings.md): a
+// '_Nullable' '__single' and a null-checking promotion are null or in bounds,
+// and a check on one is proven where a null test of the same value shows it
+// non-null; not on the null arm, with no test, after a join with an untested
+// arm, after the value is replaced, or after its address escapes.
+// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
+// RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
+// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
+// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
+// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+
+#include "Inputs/safe-c-static-bounds-libc-types.h"
+struct point { int x, y; };
+struct point *_Nullable find_point(void);
+struct point *_Nullable other_point(void);
+void use(int);
+void reach(struct point *__bidi_indexable _Nullable *_Nonnull pp);
+
+// CHECK-LABEL: core entry
+// CHECK: assume bounds_or_null(%0, 8) single
+int entry(struct point *_Nullable p) {
+  if (p)
+    return p->y;
+  return 0;
+}
+
+int boundary_last(struct point *_Nullable p) {
+  if (!p)
+    return 0;
+  struct point *b = p;
+  return b[0].y;
+}
+
+int boundary_past(struct point *_Nullable p) {
+  if (!p)
+    return 0;
+  struct point *b = p;
+  return b[1].x;
+}
+
+int null_arm(struct point *_Nullable p) {
+  struct point *b = p;
+  if (p)
+    return 0;
+// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  return b[0].y;
+}
+
+int untested(struct point *_Nullable p) {
+  struct point *b = p;
+// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  return b[0].y;
+}
+
+int join_one_arm(struct point *_Nullable p, int c) {
+  struct point *b = p;
+  if (c) {
+    if (!p)
+      return 0;
+  }
+// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  return b[0].y;
+}
+
+int shape_eq(void) {
+  struct point *_Nullable p = find_point();
+  if (p == 0)
+    return 0;
+  return p->y;
+}
+
+int shape_eq_left(void) {
+  struct point *_Nullable p = find_point();
+  if (0 == p)
+    return 0;
+  return p->y;
+}
+
+int shape_ne(void) {
+  struct point *_Nullable p = find_point();
+  if (p != 0)
+    return p->y;
+  return 0;
+}
+
+// CHECK-LABEL: core shape_not
+// CHECK: [[P:%[0-9]+]] = call find_point()
+// CHECK-NEXT: assume bounds_or_null([[P]], 8) single
+// CHECK-NOT: cond_br ne int
+// CHECK: cond_br eq struct point *{{.*}}, 0, bb
+// CHECK-LABEL: core shape_bare
+int shape_not(void) {
+  struct point *_Nullable p = find_point();
+  if (!p)
+    return 0;
+  return p->y;
+}
+
+int shape_bare(void) {
+  struct point *_Nullable p = find_point();
+  if (p)
+    return p->y;
+  return 0;
+}
+
+int reassigned(void) {
+  struct point *_Nullable n = find_point();
+  if (!n)
+    return 0;
+  n = other_point();
+// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'n->y'
+  return n->y;
+}
+
+int escaped(void) {
+  struct point *_Nullable n = find_point();
+  if (!n)
+    return 0;
+  reach(&n);
+  return n->y;
+}
+
+struct cell { int v[4]; };
+
+// CHECK-LABEL: core allocated
+// CHECK-NOT: unknown<BoundsSafetyPointerPromotionExpr>
+// CHECK: assume bounds_or_null(%{{[0-9]+}}, %{{[0-9]+}}) count
+// CHECK-NOT: unknown<BoundsSafetyPointerPromotionExpr>
+// CHECK: ret
+int allocated(void) {
+  struct cell *_Nullable c = calloc(1, sizeof *c);
+  if (!c)
+    return 0;
+  int r = c->v[3];
+  free(c);
+  return r;
+}
+
+int sum_tested(struct point *_Nullable p) {
+  struct point *b = p;
+  struct point *q = b + 1;
+  if (!q)
+    return 0;
+// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  return b[0].y;
+}
+
+int tested_last_pass(int n) {
+  int s = 0;
+  int i = 0;
+  do {
+    struct point *_Nullable q = find_point();
+// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'q->y'
+    s += q->y;
+    if (!q)
+      return s;
+  } while (++i < n);
+  return s;
+}

@@ -1,6 +1,6 @@
 // A C library function NullabilitySafety holds to return null on failure
-// gives its result no '__single' bounds, even where a types file restates it
-// unannotated under the nonnull default (increment 3, P3).
+// gives its result '__single' bounds only off null (c9), even where a types
+// file restates it unannotated under the nonnull default (increment 3, P3).
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %t/sys \
@@ -23,8 +23,8 @@ struct record *next_record(void);
 #include "own-stdlib-types.h"
 
 // CHECK-LABEL: core libc_result
-// CHECK: call getenv(
-// CHECK-NOT: ) single
+// CHECK: [[G:%[0-9]+]] = call getenv(
+// CHECK-NEXT: assume bounds_or_null([[G]], 1) single
 // CHECK: ret
 int libc_result(void) {
   return getenv("X") != 0;

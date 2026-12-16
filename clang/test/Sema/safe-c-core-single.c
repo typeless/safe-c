@@ -1,14 +1,14 @@
 // A __single pointer the nullability analysis holds non-null by its
 // declaration points at a whole object of its pointee type (increment 3, P3):
-// a parameter, a call result, and a loaded field. A '_Nullable' value stays
-// unproven after a null test.
+// a parameter, a call result, and a loaded field. A '_Nullable' one is null or
+// points at such an object (c9), and is proven after a null test.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+// RUN:   --allow-empty --implicit-check-not=lost --implicit-check-not=gained
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s --check-prefix=OFF
@@ -31,13 +31,13 @@ int param_explicit(struct point *_Nonnull p) {
 }
 
 // CHECK-LABEL: core param_nullable
-// CHECK-NOT: ) single
+// CHECK: assume bounds_or_null(%0, 8) single
 int param_nullable(struct point *_Nullable p) {
   return p ? p->y : 0;
 }
 
 // CHECK-LABEL: core param_null_tested
-// CHECK-NOT: ) single
+// CHECK: assume bounds_or_null(%0, 8) single
 int param_null_tested(struct point *p) {
   if (!p)
     return 0;
@@ -95,11 +95,10 @@ int call_result(void) {
 }
 
 // CHECK-LABEL: core call_nullable
-// CHECK-NOT: ) single
+// CHECK: assume bounds_or_null(%{{[0-9]+}}, 8) single
 // CHECK-LABEL: core field_load
 int call_nullable(void) {
   struct point *_Nullable p = find_point();
-// COMPARE: compare lost member {{.*}}safe-c-core-single.c:[[@LINE+1]]:14 'p->y'
   return p ? p->y : 0;
 }
 
@@ -111,10 +110,9 @@ int field_load(struct links *l) {
 
 // CHECK-LABEL: core field_nullable
 // CHECK: assume bounds(%{{[0-9]+}}, 16) single
-// CHECK-NOT: ) single
+// CHECK: assume bounds_or_null(%{{[0-9]+}}, 8) single
 int field_nullable(struct links *l) {
   struct point *_Nullable p = l->last;
-// COMPARE: compare lost member {{.*}}safe-c-core-single.c:[[@LINE+1]]:14 'p->y'
   return p ? p->y : 0;
 }
 

@@ -68,7 +68,14 @@ struct InBounds {
   Operand Size;
 };
 
-using Cond = std::variant<Compare, InBounds>;
+/// Pointer is null, or [Pointer, Pointer + Size) lies inside its bounds
+/// (Lean's Cond.boundsOrNull).
+struct InBoundsOrNull {
+  Operand Pointer;
+  Operand Size;
+};
+
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {
@@ -123,7 +130,7 @@ struct Op {
 };
 
 /// r := narrow(p, n): [p, p + n), an obligation that it lies inside p's
-/// bounds.
+/// bounds; a null p gives null.
 struct Narrow {
   Reg Result;
   Operand Pointer;
