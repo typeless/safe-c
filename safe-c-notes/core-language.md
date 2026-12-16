@@ -1,11 +1,12 @@
 # A core language for the bounds prover (design)
 
-Status, 2026-12-16: design, revision 6, not built. It replaces the
+Status, 2026-12-16: design, revision 7, not built. It replaces the
 language of bounds-memory-model.md (kept as the record of the
 attorney's rounds 1-3 on it); that note's flat address space and
 allocator carry over. Revision 2 answered the design attorney's round 1
 and recorded the surface comparison's verdicts; revisions 3 and 4 answer
-rounds 2 to 5 (Decisions, below). Round 5 found it minimal.
+rounds 2 to 6 (Decisions, below). Rounds 5 and 6 found revisions 5
+and 6 minimal.
 
 The user's decisions that open it, 2026-12-16, verbatim:
 
@@ -62,7 +63,8 @@ assumption and each obligation a statement.
   store to the same place gives no fact.
 - C7 (option A of the soundness map, approved "go ahead"): a Lean
   semantics of the core, a logic over it proven sound, and for each
-  rule a fault broke a switch and a hole; slice by slice until A's list
+  rule that keeps a program from being accepted a switch and a hole
+  (Bounds.lean:114); slice by slice until A's list
   is covered. A fault whose cause is a syntax form is the lowering's
   (Faults, below).
 - C8 (safe-c-lean convention, COVERAGE-2026-11-30b.md:7-11): one switch
@@ -140,7 +142,14 @@ Two layers: the core language, and a logic over it.
     `check` of `_Post` before each `ret`. An `assume ⟨_Post after a
     call⟩` holds because the callee's body checks the same `_Post`
     (for an indirect call, through the contract-identity rule above),
-    or, with no body, by trusted link 6.
+    or, with no body, by trusted link 6. An `assume ⟨_Pre at entry⟩`
+    holds because every call in the core checks the callee's `_Pre`;
+    a caller outside the core is trusted link 6.
+  - Layer 2's rules at `call` and `ret` read the declaration's contract,
+    and the contract switches turn those rules off. The emitted
+    `check` statements carry the obligation's kind and expression for
+    the prover and its error text; that they match the declaration is
+    the lowering's, tested by its lit tests (trusted link 1).
 - Terminators: `br`, `cond_br`, `ret`. A `switch` is a `cond_br` per
   case. `abort`, a trap and a no-return call branch to a block that
   branches to itself; it has no exit edge to prove.
@@ -169,7 +178,8 @@ syntax):
 A predicate on the state at each block, a rule for each instruction,
 each edge checked against its target's predicate, one keep rule over
 may-write sets (a predicate whose footprint the instruction's may-write
-set does not meet holds after it), one switch per rule a fault broke,
+set does not meet holds after it), one switch per rule that keeps a
+program from being accepted,
 and soundness against the semantics: an accepted program reaches no
 `check` that fails. The escape set is computed over the core's
 instructions: an address derived from a slot is the result of `slot s`
@@ -224,15 +234,19 @@ the flag form.
 Switches and holes, one per rule (bounds-memory-model.md:55-61,
 :125-129), split by the causes the soundness map's section 5 gives.
 Terminator facts are predicates like any other, so the two string
-faults fall under the same rules. The contract rule has two switches
-with no fault, as Bounds.lean's `callProvesPre` and `bodyProvesPost`:
+faults fall under the same rules. Five rules have a switch and no
+fault, as Bounds.lean's `accessProved`, `loopStable`, `noWrap`,
+`callProvesPre` and `bodyProvesPost` (Bounds.lean:117-128):
 
 | Rule | Faults |
 |---|---|
 | a pointer write drops the paths through that pointer | fact_on_star_q_outlives_q_increment |
 | a store to a slot drops the facts read through any pointer that may reach it | deref_after_redeclaration, local_redeclared, deref_after_literal, deref_after_struct_assignment |
 | a call or a store through a pointer may write the escaped slots (the escape set is asked) | field_of_array_after_call, field_of_array_after_store |
-| a call to a function with no body writes the memory a pointer may reach (an atomic store is such a call) | read_after_atomic_store, step_after_atomic_store |
+| a call writes the memory a pointer may reach, whether or not it has a body (an atomic store is a call with no body) | read_after_atomic_store, step_after_atomic_store |
+| a `check` is proven from the facts | none |
+| an edge proves its target's predicate, the edge back into a loop included | none |
+| an `op` is exact in the facts only where they show it does not wrap | none |
 | a call checks the callee's `_Pre` | none |
 | a body checks its `_Post` before each `ret` | none |
 
@@ -242,7 +256,7 @@ expressions the CFG leaves out), volatile_pointee. Each was a syntax
 form a walk or an arm missed; the core has no syntax form to miss,
 since the escape set is computed over instructions. What the lowering
 must get right is that it emits every evaluated operation, and every
-lvalue an unclassified construct may write, at the type
+lvalue operand of an unclassified construct, at the type
 it accesses. Each gets a lit test of the lowering (step 2), not a hole.
 This diverges from the soundness map's "Each fault in section 5 becomes
 a rule that the proof needs, with a hole theorem": those 10 have no rule
@@ -262,7 +276,11 @@ in the core's proof to switch off.
    in its later slice.
 5. The prover's facts satisfy layer 2.
 6. Each `assume` with no `check` that proves it: library facts,
-   `__unsafe`, `_Post` of a function with no body. The list of such
+   `__unsafe`, `_Post` of a function with no body (the semantics keeps
+   only the runs that meet it; an indirect call's target is such a
+   function in the model, and the contract-identity rule is the reason
+   in C), `_Pre` at entry of a function a caller outside the core calls.
+   The list of such
    `assume`s in a function is its trust inventory.
 
 ## Decisions
@@ -322,4 +340,8 @@ the slice of the rule it serves; the call rule is split again by cause
 into a call rule and a store rule. Round 5 (5014fcd, minimal), revision
 6: the switches follow the map's causes; the contract rule's two
 switches; one home for the contract; the contract-identity Sema rule;
-each lvalue operand of an unclassified construct by address.
+each lvalue operand of an unclassified construct by address. Round 6
+(86f0c64, minimal), revision 7: the switch rule as one per rule that
+keeps a program from being accepted, with the cohort's three more
+switches; the call rule for every call; what the contract switches
+turn off; the reason for `_Pre` at entry.
