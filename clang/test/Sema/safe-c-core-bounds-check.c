@@ -90,3 +90,7 @@ int *field_of_nullable(struct tail *_Nullable t) {
   // COMPARE: compare lost to-single {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:10 '&t->x'
   return &t->x;
 }
+
+void copy_param(void *__sized_by(n) dst, const void *__sized_by(n) src, size_t n) {
+  copy_bytes(dst, src, n);
+}

@@ -4394,11 +4394,18 @@ private:
   }
   /// X - Y <= C, also through P1's `mul` rule: k*x - k*y <= C follows from
   /// x - y <= C / k rounded down, and c - k*y <= C from 0 - y <= (C - c) / k
-  /// rounded down, where no product wraps (BoundsCoreMul.lean).
+  /// rounded down, where no product wraps; a product by 1 that does not wrap
+  /// is its factor (BoundsCoreMul.lean).
   bool provesScaledLE(const State &St, const Term &X, const Term &Y,
                       const llvm::APInt &C) const {
     if (provesLE(St, X, Y, C))
       return true;
+    for (bool Left : {true, false}) {
+      const Product *Unit = exactProduct(St, Left ? X : Y);
+      if (Unit && Unit->K.isOne())
+        return Left ? provesScaledLE(St, Unit->Factor, Y, C)
+                    : provesScaledLE(St, X, Unit->Factor, C);
+    }
     const Product *PY = exactProduct(St, Y);
     if (!PY)
       return false;

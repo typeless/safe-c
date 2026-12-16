@@ -25,4 +25,13 @@ theorem op_mul_le {x y c k : Int} (hk : 0 < k) (hxy : x - y ≤ c)
   rw [Int.mul_comm x k, Int.mul_comm y k] at *
   exact wrap_mul_le hk hxy hx hy
 
+/-- `mul x, 1` is `x` where `x` does not wrap, so a unit product stands for its factor. -/
+theorem op_mul_one {x : Int} (hx : -M ≤ x ∧ x < M) :
+    Op.mul.apply (.int x) (.int 1) = some (.int x) := by
+  have h : Op.mul.apply (.int x) (.int 1) = some (.int (wrap (x * 1))) := rfl
+  rw [h, Int.mul_one]
+  simp only [wrap, M] at *
+  congr 2
+  omega
+
 end SafeC.BoundsCore
