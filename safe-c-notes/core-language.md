@@ -746,17 +746,31 @@ counter-design taken), on top of increment 1:
   address; a pointer promotion whose bounds the core does not state
   (`__ended_by`, the null-check promotion, a flexible array member's)
   returned the pointer with its object's bounds, which is wider than
-  CodeGen's, and now gives an unknown pointer. The last removes the
+  CodeGen's, and now gives the result of an unknown call on the
+  pointer: unknown, and derived from it, so a store through it drops
+  the slot's cells (a store through `g.f.d[0]` reached `g.k` while a
+  bare havoc kept its cell). The last removes the
   flexible-array-member class of increment 1's gains (its bounds are
   the count's, not the object's; the reading above was wrong) and
   loses 5 to-single keys both provers proved (b29, b31, c008, c016,
   c059: a flexible-array-member struct made single): a lost key with
-  ownership on, so removal waits for a promotion that states the
-  count's bounds. 14 functions fail the dominance check (GNU `x ?: y`
+  ownership on, so removal waits on them. The old prover proves them
+  from the struct's header size; a narrow by the count would not
+  (b29's count, 60, is past its 4-byte object), so the core needs the
+  header-size bound of a single pointer to such a struct, whatever its
+  count. 14 functions fail the dominance check (GNU `x ?: y`
   in 13, `*id(0) = 1` in one) and get no proven verdict; 0 reach the
   visit cap. The redefinition drop is defensive: with it off, lit and
   every probe give the same verdicts, since the entry arm never
   carries a register the loop defines.
+- Open: a havoc the lowering puts in place of a value the function
+  computes (an unsequenced store's value) carries no derivation, so a
+  slot whose address it holds does not escape, and the core proves
+  `a[x]` after `int *p = a; (p = &x) == (p = &x); *p = 7;`. Each such
+  site must pass the computed operand to an unknown call, as the
+  promotion does; a havoc for a value from outside the function (a
+  record parameter's fields) needs none, and treating every pointer
+  havoc as derived from every slot costs 3,320 corpus keys.
 - Its soundness rests on review round 54's reading and a 2,000-program
   differential fuzz (no gained key at an executed out-of-bounds site),
   not on Lean: the cell, join and widening rules have no BoundsCore

@@ -2392,16 +2392,21 @@ private:
           Inner && !Inner->getNullCheck() && Inner->getUpperBound())
         UpperE = Inner->getUpperBound()->IgnoreParenImpCasts();
     }
+    auto Unstated = [&]() -> Operand {
+      Reg R = newReg(src(PPE));
+      emit(Call{R, Unknown{PPE}, {P}});
+      return R;
+    };
     const auto *Upper = dyn_cast_or_null<BinaryOperator>(UpperE);
     const auto *PR = std::get_if<Reg>(&P);
     if (PPE->getNullCheck() || !Upper || Upper->getOpcode() != BO_Add || !PR ||
         !Upper->getLHS()->getType()->isPointerType())
-      return havoc(PPE->getType(), src(PPE));
+      return Unstated();
     Operand Base = lower(Upper->getLHS());
     const auto *LR = std::get_if<Reg>(&Base);
     if (!LR ||
         (LR->Id != PR->Id && !sameAddress(Upper->getLHS(), PPE->getPointer())))
-      return havoc(PPE->getType(), src(PPE));
+      return Unstated();
     const Expr *N = Upper->getRHS();
     Operand Count =
         convert(lower(N), N->getType(), Ctx.getSizeType(), src(PPE));
@@ -2411,7 +2416,7 @@ private:
     emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
     if (const Expr *L = PPE->getLowerBound();
         L && !sameAddress(L, PPE->getPointer()))
-      return havoc(PPE->getType(), src(PPE));
+      return Unstated();
     return narrow(P, Bytes, src(PPE));
   }
 };
@@ -2915,7 +2920,8 @@ private:
   }
 
   /// Lean's escape set (BoundsCore.lean, Esc.Closed): the slots each register
-  /// may hold an address derived from, through every op and narrow, and the
+  /// may hold an address derived from, through every arithmetic op (Lean's
+  /// ops; a comparison's 0 or 1 holds no address) and narrow, and the
   /// slots such an address leaves by a store, a call or a return.
   void findEscapes() {
     auto Join = [&](unsigned R, const Operand &O) {
@@ -2937,7 +2943,8 @@ private:
               SlotsOf[X->Result.Id].push_back(X->Slot);
               Changed = true;
             }
-          } else if (const auto *X = std::get_if<Op>(&I)) {
+          } else if (const auto *X = std::get_if<Op>(&I);
+                     X && std::holds_alternative<Arith>(X->Kind)) {
             Changed |= Join(X->Result.Id, X->LHS);
             Changed |= Join(X->Result.Id, X->RHS);
           } else if (const auto *X = std::get_if<Narrow>(&I)) {

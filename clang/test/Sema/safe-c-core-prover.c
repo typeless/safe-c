@@ -132,3 +132,13 @@ int ended_member_past_end(void) {
   struct ended_pair x = {g, g + 2};
   return *(x.p + 5);
 }
+
+struct G { struct flexible f; int k; };
+// CHECK: compare lost subscript {{.*}}safe-c-core-prover.c:[[@LINE+6]]:10 'a[g.k]'
+int fam_store_reaches_neighbour(void) {
+  struct G g = {{1}, 0};
+  int a[4] = {0, 0, 0, 0};
+  g.k = 0;
+  g.f.d[0] = 7;
+  return a[g.k];
+}
