@@ -540,6 +540,35 @@ counter-design taken):
 - It closes no key whose pointer or index passes through a `load`; the
   harness counts how many it does close.
 
+Increment 1, built (5d45108). Census, both ownership modes the same
+except lit: lost keys lit 715 / 725, ports 11,978, holes 402, corpus
+42,112; 0 crashes. Before the prover's own rules were the question,
+the census found a lowering defect: a pointer promotion whose pointer
+is an lvalue (`__ended_by`, `__started_by`) was lowered to the
+variable's address; fixed in the same commit (26 gained keys per
+mode). 90 gained keys per mode remain, at 57 sites, all in the corpus
+and the ports. Each checks a pointer whose root is a slot, a global or
+a constant-size narrow, at an offset the prover bounds, so each rests
+on the object-size, narrow and add rules of BoundsCore.lean. By why
+the old prover refuses them:
+- 26: an object whose type has a flexible array member (`&g`,
+  `(struct F*)&a`, `g.f.d[1]`); the old prover does not know its
+  bounds, the core gives it its type's size, which the storage is at
+  least. The count check is a separate key (flex-count, unproven on
+  both sides).
+- 13: `&w` of a local struct passed as a single pointer.
+- 6: a constant index into a local array of structs (`w[1]`, `h[0]`).
+- 5: a count expression `*n` at a call whose argument is a local's
+  address (`f(a, &n)`, sysctl's `*oldlenp`).
+- 5: a value through a statement expression or a string literal
+  (`({"%s";})`, `({ga+i;})[0]` with i a `_Bool`).
+- 2: `&global_hooks`, a static struct (cJSON).
+Read one by one: the flexible-member, array-of-structs, count and
+statement-expression samples (o030_a, c015, a6_fx31, t031, b14_m11,
+g0194, sysctl.h). The others are classed by the checked pointer's root
+only; that a core check equals CodeGen's check on that Expr is not
+checked site by site.
+
 Increment 2 must settle (round 9's findings, against the printed core):
 - A condition reaches `cond_br` as a truth register (`%8 = lt int %7,
   0`, `cond_br ne int %8, 0, ...`), and a guard and the guarded access
