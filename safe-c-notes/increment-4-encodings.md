@@ -206,3 +206,53 @@ new test, then a use: rejected; a walk tested in the loop condition:
 proven); whether the 1,252 no-value keys follow from J-A through the
 conversion's narrow; whether the parson count range (c9's open item)
 rides on the same guard.
+
+### c10 after attorney round 8 (2026-12-17)
+
+The attorney judged J-A over J-C (C2, core-language.md:49-53: a join
+lowers as stores, so a phi form is not needed) and J-A over J-B (the
+removal condition, :470-471: cJSON.c:2550 `after_inserted->next` reads
+a `__bidi_indexable` cell, which J-B does not reach). J-A was
+OVER-BUILT by one element and its guard rule unsound; J-A as revised:
+
+- J1. A State map from a join name to a value, held where `valueOf`
+  reads it.
+- J2. Each arm's value for its held term is read through `valueOf`,
+  so an arm whose may-be-null value has its guard in that arm's
+  non-null set reads as a plain PointerValue.
+- J3. The hull: offset interval hull; size the least constant size.
+- J4. The name's value: a PointerValue when every arm reads as one; a
+  null-or-bounds value guarded by the name itself only when every other
+  arm holds constant 0 or a may-be-null value one of whose guards is the
+  arm's held term itself (a narrow's result, a zero-step add); any
+  other arm (no value, a nonzero constant, `p + k` of a may-be-null p)
+  gives the name no value. The attorney's counter-example for the
+  dropped condition: `T *q = c ? g : p + 1; if (q) q->v` with p null
+  at run time gives q = sizeof T, non-null, out of every object.
+- Cut: J5 (the name entering the joined non-null set when every arm
+  shows its term non-null); J2 and J4 already give a plain PointerValue
+  there, and the set's only reader reads it for a null-or-bounds value.
+- J6. State equality compares the map (the fixpoint compares States).
+- J7. A later join carries the map entries of other blocks' names.
+- J8. At a loop head, a name whose hull changes between sweeps loses
+  its value for the rest of the run, so the map cannot oscillate and
+  the fixpoint is reached (a failed fixpoint drops every verdict).
+- J9. The kill rule, at one site: before a join, a block's own names
+  leave every arm's non-null set and map, except where an arm's cell
+  still holds the name and J2 reads it (one fix at the enforcement
+  point, C9's rule, core-language.md:73-74). Today the facts have that
+  filter and the set has not, safe only because no name enters the set.
+- J10. `nullTested` admits a name, so `if (q)` and a loop condition on
+  a joined cell mark it.
+- J11. `widenAt`'s names follow J8.
+
+Open choice ch3, for surface-compare: the map in each State (J1, J6,
+J7) against one table per name beside `Values`, written at the name's
+join with a change flag. Valid states of a name's value: held by its
+cell on every path since its block; dropped for the run.
+
+RED set, before the build: the attorney's `c ? g : p + 1` case
+(rejected); a walk tested in the loop condition (proven); a test before
+the loop, an advance with no new test, then a use (rejected); a
+`c ? &y : u` join (proven, a-25's shape); cJSON.c:2550 rechecked as
+lost at HEAD.
