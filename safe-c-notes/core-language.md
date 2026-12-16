@@ -1328,13 +1328,16 @@ condition is false):
    only the runs that meet it; an indirect call's target is such a
    function in the model, and the contract-identity rule is the reason
    in C), `_Pre` at entry of a function a caller outside the core calls,
-   and `single`: a `T *__single` parameter, call result or loaded field
-   its declaration makes non-null points at a whole T. Safe C's
+   and `single`: a `T *__single` parameter, call result, loaded field,
+   array element or pointee its declaration makes non-null points at a
+   whole T, and any other is null or does (`bounds_or_null`). Safe C's
    nullability errors keep a null argument, return or store out, and
-   its conversion rules keep a `__single` pointer at a whole T; a
-   caller, callee or store outside the core or in `__unsafe`, and a
-   zeroed or uninitialised struct whose non-null field is read, are
-   trusted.
+   its conversion rules keep a `__single` pointer null or at a whole T;
+   a caller, callee or store outside the core or in `__unsafe`, and
+   zeroed or uninitialised memory read as a non-null pointer (a struct
+   field, an element of `T *_Nonnull a[2] = {0}`, calloc'd memory, an
+   uninitialised local), are trusted (review round 74: the nullability
+   analysis checks none of these).
    The list of such
    `assume`s in a function is its trust inventory.
 
