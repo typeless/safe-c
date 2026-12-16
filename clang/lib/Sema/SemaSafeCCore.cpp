@@ -2356,7 +2356,7 @@ private:
     }
     assumeTypeRange(R, CE->getType());
     if (QualType RT = CE->getCallReturnType(Ctx);
-        Nullability &&
+        Nullability && !libcReturnsNullable(CE, *Nullability) &&
         (isNonnullType(RT) || (FD && unannotatedMeansNonnull(RT, FD, *Nullability))))
       assumeSingle(R, CE->getType());
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty())

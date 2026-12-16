@@ -1094,6 +1094,11 @@ static bool isLibcNullableReturnCall(const CallExpr *CE) {
       .Default(false);
 }
 
+bool clang::libcReturnsNullable(const CallExpr *CE,
+                                const NullabilitySafetyOptions &Options) {
+  return Options.LibcNullableReturns && isLibcNullableReturnCall(CE);
+}
+
 /// Parameters of C library and POSIX functions that must not be null, as a
 /// bit mask of 0-based parameter indices; a nullable argument there warns
 /// like one passed to a _Nonnull parameter. Most system headers declare
@@ -3020,11 +3025,6 @@ private:
     return true;
   }
 
-  /// Gate the built-in C library nullable-return list on the langopt so
-  /// -fno-nullability-libc-nullable-returns fully disables it.
-  bool isLibcNullableReturn(const CallExpr *CE) const {
-    return Options.LibcNullableReturns && isLibcNullableReturnCall(CE);
-  }
 
   /// Count and report a nullable dereference to the handler.
   void reportDeref(const Expr *DerefExpr, QualType PtrType) {
@@ -3100,7 +3100,7 @@ private:
       // *strchr(s, c) is as unchecked as char *c = strchr(s, c); *c. The
       // libc result has no nullability in its type, so the type check below
       // would miss it.
-      if (isLibcNullableReturn(CE)) {
+      if (libcReturnsNullable(CE, Options)) {
         reportDeref(DerefExpr, CE->getType());
         return;
       }
@@ -3446,7 +3446,7 @@ private:
     // known non-null STL method. The C library nullable functions (malloc,
     // fopen, ...) never count.
     if (const auto *CE = dyn_cast<CallExpr>(Init)) {
-      if (isLibcNullableReturn(CE))
+      if (libcReturnsNullable(CE, Options))
         return false;
       if (isStlNonnullReturnCall(CE))
         return true;
@@ -3610,7 +3610,7 @@ private:
       return NE->shouldNullCheckAllocation();
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
       // Stdlib nullable returns (malloc, fopen, etc.) are provably nullable.
-      if (isLibcNullableReturn(CE))
+      if (libcReturnsNullable(CE, Options))
         return true;
       if (isStlNonnullReturnCall(CE))
         return false;

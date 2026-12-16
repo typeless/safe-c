@@ -23,6 +23,7 @@
 namespace clang {
 
 class AnalysisDeclContext;
+class CallExpr;
 class Decl;
 class Expr;
 class FieldDecl;
@@ -181,6 +182,12 @@ bool paramNonnullByDefault(const FunctionDecl *Callee, unsigned Index,
 /// is not a lambda's call operator. Locals carry no declared nullability.
 bool unannotatedMeansNonnull(QualType Ty, const Decl *D,
                              const NullabilitySafetyOptions &Options);
+
+/// Whether \p CE calls a C library function that returns null on failure or
+/// not-found (malloc, fopen, getenv, strchr, ...) and \p Options holds such
+/// results nullable, whatever their declarations say.
+bool libcReturnsNullable(const CallExpr *CE,
+                         const NullabilitySafetyOptions &Options);
 
 const Decl *getNullabilitySafetyDefinition(const Decl *D);
 

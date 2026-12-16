@@ -1063,7 +1063,10 @@ to-single, 189 deref, 9 subscript), no new lost key, 20 new gained
 keys, all zlib member accesses at fixed offsets through the results
 of `deflate_state_of` (which traps on null) and `inflate_state_of`
 (an `__unsafe_forge_single` the port vouches for). A `_Nullable`
-value stays lost after its null test.
+value stays lost after its null test. A C library function the
+analysis holds to return null on failure (`libcReturnsNullable`:
+malloc, getenv, strchr, ...) gives no assume whatever its declaration
+says, as the analysis reads it.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
