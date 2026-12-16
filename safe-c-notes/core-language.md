@@ -253,6 +253,14 @@ Step 2's plan (attorney round 7: MINIMAL; its findings folded in):
   :7934-7941). Step 3 compares by (kind, `Expr`), with a call's or a
   `ret`'s `Expr` for a contract.
 
+- A `check`'s condition is `cmp(op, a, b)` or `bounds(p, n)` ("[p, p+n)
+  lies inside p's bounds", `narrow`'s obligation as a predicate); a
+  contract condition lowers to ops into a register r, then
+  `check ne(r, 0)`. Lean slice 1's `Cond` is `lt` only, and its bounds
+  obligation is `narrow`'s UB; the `bounds` form joins `Cond` in a later
+  slice. Rejected: a `check` with no condition followed by the `narrow`
+  it stands for, which pairs two instructions by their order.
+
 Found while planning step 3 (attorney round 7 confirmed it, narrower):
 with `-safe-c-ownership=true` the old prover does not escape a pointer
 argument of a call whose writes it does not know (`LibcWrites::Unknown`,
