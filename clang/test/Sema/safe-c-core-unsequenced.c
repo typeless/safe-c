@@ -368,3 +368,50 @@ int own_member_store(struct point s) {
   s.x = s.x++;
   return s.x;
 }
+
+struct ua { int x; };
+struct ub { int y; };
+union uab { struct ua a; struct ub b; int z; };
+struct wrap { union uab u; int pad; };
+struct ring { union uab us[4]; int pad; };
+
+// CHECK-LABEL: core union_struct_member_read
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: add int [[R]], 5
+// CHECK: ret
+int union_struct_member_read(union uab *u) {
+  return u->b.y + (u->a.x = 5);
+}
+
+// CHECK-LABEL: core union_field_member_read
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: add int [[R]], 5
+// CHECK: ret
+int union_field_member_read(struct wrap *w) {
+  return w->u.b.y + (w->u.a.x = 5);
+}
+
+// CHECK-LABEL: core union_array_member_read
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: add int [[R]], 5
+// CHECK: ret
+int union_array_member_read(struct ring *r) {
+  return r->us[0].b.y + (r->us[0].a.x = 5);
+}
+
+// CHECK-LABEL: core union_element_member_read
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: add int [[R]], 5
+// CHECK: ret
+int union_element_member_read(union uab *__counted_by(1) e) {
+  return e[0].b.y + (e[0].a.x = 5);
+}
+
+// CHECK-LABEL: core union_sibling_field_read
+// CHECK: [[X:%[0-9]+]] = load int
+// CHECK-NOT: havoc
+// CHECK: add int [[X]], 5
+// CHECK: ret
+int union_sibling_field_read(struct wrap *w) {
+  return w->pad + (w->u.a.x = 5);
+}

@@ -2007,10 +2007,13 @@ private:
     const auto *DRE = dyn_cast<DeclRefExpr>(L);
     return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
   }
-  /// The field whose storage L is, a member of a union counting as the
-  /// union's place: none when L is not a field access or the union is
-  /// reached through a pointer.
+  /// The field whose storage L is: its last field, or, when a union is on
+  /// the chain of members and array elements from the object L is in, the
+  /// outermost such union's place. None when L is not a field access or that
+  /// union is reached through a pointer.
   static const FieldDecl *placeField(const Expr *L) {
+    const FieldDecl *Place = nullptr;
+    bool InUnion = false;
     while (true) {
       L = L->IgnoreParens();
       if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L);
@@ -2018,14 +2021,25 @@ private:
         L = OVE->getSourceExpr();
         continue;
       }
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(L);
+          ASE && (Place || InUnion) &&
+          ASE->getBase()->IgnoreParenImpCasts()->getType()->isArrayType()) {
+        L = ASE->getBase()->IgnoreParenImpCasts();
+        continue;
+      }
       const auto *ME = dyn_cast<MemberExpr>(L);
       const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
       if (!FD)
-        return nullptr;
-      if (!FD->getParent()->isUnion())
-        return FD;
+        return InUnion ? nullptr : Place;
+      if (FD->getParent()->isUnion()) {
+        InUnion = true;
+        Place = nullptr;
+      } else if (!Place) {
+        InUnion = false;
+        Place = FD;
+      }
       if (ME->isArrow())
-        return nullptr;
+        return InUnion ? nullptr : Place;
       L = ME->getBase();
     }
   }
