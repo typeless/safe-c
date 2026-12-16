@@ -137,6 +137,47 @@ int inv_init(void) {
   return r.pos;
 }
 
+struct span {
+  const char *__counted_by(len) s;
+  unsigned long len;
+  unsigned long off;
+} _Invariant(off <= len);
+int use_span(struct span *p);
+
+// CHECK-LABEL: core inv_init_counted
+// CHECK: check {{.*}} bounds-check '{q, n, 0}'
+// CHECK-NOT: {{= load .* 0$}}
+// CHECK: store const char *__single __counted_by(len) [[A:%[0-9]+]], {{%[0-9]+}}
+// CHECK-NEXT: [[L:%[0-9]+]] = add unsigned long * [[A]], 8
+// CHECK-NEXT: store unsigned long [[L]], {{%[0-9]+}}
+// CHECK-NEXT: [[O:%[0-9]+]] = add unsigned long * [[A]], 16
+// CHECK-NEXT: store unsigned long [[O]], 0
+// CHECK: check ne int {{%[0-9]+}}, 0 inv-init '{q, n, 0}'
+int inv_init_counted(const char *__counted_by(n) q, unsigned long n) {
+  struct span r = {q, n, 0};
+  return use_span(&r);
+}
+
+struct optional_span {
+  char *_Nullable __counted_by_or_null(cap) p;
+  unsigned cap;
+  unsigned len;
+} _Invariant(len <= cap);
+int use_optional_span(struct optional_span *o);
+
+// CHECK-LABEL: core inv_init_counted_or_null
+// CHECK-NOT: {{= load .* 0$}}
+// CHECK: store char *__single __counted_by_or_null(cap) _Nullable [[A:%[0-9]+]], 0
+// CHECK-NEXT: [[C:%[0-9]+]] = add unsigned int * [[A]], 8
+// CHECK-NEXT: store unsigned int [[C]], 0
+// CHECK-NEXT: [[L:%[0-9]+]] = add unsigned int * [[A]], 12
+// CHECK-NEXT: store unsigned int [[L]], 0
+// CHECK: check ne int {{%[0-9]+}}, 0 inv-init '{0}'
+int inv_init_counted_or_null(void) {
+  struct optional_span o = {0};
+  return use_optional_span(&o);
+}
+
 int next_step(void);
 
 // CHECK-LABEL: core loop_inv

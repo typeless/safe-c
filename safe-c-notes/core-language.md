@@ -375,6 +375,13 @@ Step 2 as built (decisions taken while building; each can be reversed):
   unsequenced read of a struct is a `havoc` per leaf. The old prover
   accepts two unsequenced stores to one place too (C makes it UB;
   -Wunsequenced warns); it stays as is until the new prover replaces it.
+- A record initializer under a `BoundsCheckExpr` (a struct with a
+  counted field) or a `MaterializeSequenceExpr` (a counted-or-null
+  field) was copied leaf by leaf from address 0 and got no `inv-init`
+  check; the comparison found it (77 one-sided keys on the ports).
+  `lowerInto` now peels both. Residual, unfenced: `lower` of a record
+  initializer list still returns the constant 0, which no path reads
+  as an address now; a new caller that does would copy from 0 again.
 - `narrow` matched CodeGen's upper bound on 25 probed forms (review
   round 47); it is smaller than CodeGen's for `&a` of a VLA (the element)
   and a flexible array member (0 bytes): stricter, so proofs are lost
@@ -469,6 +476,37 @@ its counter-design taken; round 2: MINIMAL once one clause was cut):
   domain, after the design attorney and a surface comparison with the
   old prover's sources, kills, loops and guarded facts
   (static-bounds.md:37-100, :324-370) as its requirements.
+
+Step 3's fact domain, requirements (draft, 2026-12-16; each is a
+source of proofs the old prover has, so a key it proves is lost
+without it; static-bounds.md is the old prover's record):
+- F1 integer facts: difference bounds `x - y <= c`, `x <= c`, `x >= c`
+  between integer values and constants, joined at merges and widened
+  at loop heads to the thresholds the function's comparisons state
+  (static-bounds.md:39-41, :62-79); a bound proved from a stored fact,
+  the two values' own bounds, or through one other value (:80-83).
+- F2 sources: constants, type ranges, `x % n`, `x & m`, casts to
+  unsigned char (:43-48), branch conditions on the edge taken with the
+  `&&`/`||` rules (:49-56), and in the core every `assume` with its
+  source (C1).
+- F3 wrapping: a sum or difference is exact only where the facts show
+  it does not wrap; `j++`/`j--` keep the old value (:89-95).
+- F4 pointers: a pointer value's offset from its lower bound and its
+  size, as terms over F1's values (:84-85, `PtrVal`
+  SemaSafeCBounds.cpp:1195-1199); in the core, from `slot`, `global`,
+  `narrow`, `add` and the count `assume`.
+- F5 memory: a fact on a cell survives a store or call that cannot
+  write it (static-bounds.md:489-560); in the core, a non-escaped slot's
+  cells by the escape set, other cells by the place keys and may-write
+  set of each `store` and `call` (Build order step 3, D4).
+- F6 guarded facts: one bound set per flag local (:324-370).
+- F7 terminators: a terminated pointer's terminator position
+  (TermStep, TermAssign, TermFromIndexable checks).
+- F8 contracts: `_Pre` at entry, `_Post` after a call, struct and loop
+  invariants as `assume`s, and their `check`s (:139-320, :386-419).
+- F9 cost: every port's -fsyntax-only stays within the old prover's
+  time order (guarded facts' caps, :355-363).
+The order to build them in comes from the lost keys by kind and port.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user

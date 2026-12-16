@@ -24,6 +24,63 @@ int proven_pre(int k) {
   return callee(k);
 }
 
+struct counted {
+  const char *__counted_by(len) s;
+  unsigned long len;
+  unsigned long off;
+} _Invariant(off <= len);
+int use(struct counted *p);
+int take(struct counted c);
+
+// CHECK-NOT: one-sided
+// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:22 '{q, n, 0}'
+int counted_declaration(const char *__counted_by(n) q, unsigned long n) {
+  struct counted c = {q, n, 0};
+  return use(&c);
+}
+
+// CHECK-NOT: one-sided
+// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:31 '{q, n, 0}'
+int counted_argument(const char *__counted_by(n) q, unsigned long n) {
+  return take((struct counted){q, n, 0});
+}
+
+// CHECK-NOT: one-sided
+// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:26 '{q, n, 0}'
+struct counted counted_return(const char *__counted_by(n) q, unsigned long n) {
+  return (struct counted){q, n, 0};
+}
+
+// CHECK-NOT: one-sided
+// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{q, n, 0}'
+int counted_assignment(const char *__counted_by(n) q, unsigned long n) {
+  struct counted c = {0, 0, 0};
+  c = (struct counted){q, n, 0};
+  return use(&c);
+}
+
+// CHECK-NOT: one-sided
+// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:31 '{q, n, 0}'
+int counted_literal(const char *__counted_by(n) q, unsigned long n) {
+  return use(&(struct counted){q, n, 0});
+}
+
+struct optional {
+  char *_Nullable __counted_by_or_null(cap) p;
+  unsigned cap;
+  unsigned len;
+} _Invariant(len <= cap);
+int use_optional(struct optional *o);
+
+// CHECK-NOT: one-sided
+// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{0}'
+// CHECK: compare lost to-single {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '&o'
+int optional_zero(void) {
+  struct optional o = {0};
+  return use_optional(&o);
+}
+
+// CHECK-NOT: one-sided
 // CHECK-NOT: compare
 int unproven_subscript(int i) {
   int a[4] = {0, 0, 0, 0};

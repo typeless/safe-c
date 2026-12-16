@@ -789,6 +789,16 @@ private:
     }
   }
 
+  /// Lowers the opaque values MSE binds, if it binds them; returns the
+  /// expression it wraps.
+  const Expr *lowerBindings(const MaterializeSequenceExpr *MSE) {
+    if (MSE->isBinding())
+      for (auto It = MSE->opaquevalues_begin(); It != MSE->opaquevalues_end();
+           ++It)
+        lower(*It);
+    return MSE->getWrappedExpr();
+  }
+
   /// Stores Init's value at A, an object of type T, as C initializes it.
   void lowerInto(Operand A, QualType T, const Expr *Init, bool Static) {
     const Expr *E = Init;
@@ -797,6 +807,10 @@ private:
         E = PE->getSubExpr();
       else if (const auto *FE = dyn_cast<FullExpr>(E))
         E = FE->getSubExpr();
+      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
+        E = BCE->getGuardedExpr();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+        E = lowerBindings(MSE);
       else
         break;
     }
@@ -1157,13 +1171,8 @@ private:
         return lower(Src);
       return unknown(E, {});
     }
-    if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E)) {
-      if (MSE->isBinding())
-        for (auto It = MSE->opaquevalues_begin(); It != MSE->opaquevalues_end();
-             ++It)
-          lower(*It);
-      return lower(MSE->getWrappedExpr());
-    }
+    if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+      return lower(lowerBindings(MSE));
     if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E)) {
       for (const OpaqueValueExpr *OVE : BCE->opaquevalues())
         lower(OVE);
