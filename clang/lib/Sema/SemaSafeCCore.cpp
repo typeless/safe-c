@@ -3466,6 +3466,10 @@ private:
   void inst(const Havoc &I) { define(I.Result, {}); }
   void inst(const Call &I) { define(I.Result, {}); }
   void inst(const Assume &I) {
+    if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
+      assumeBounds(*B);
+      return;
+    }
     const auto *C = std::get_if<Compare>(&I.Fact);
     if (!C || !C->Type->isIntegralOrEnumerationType())
       return;
@@ -3473,6 +3477,22 @@ private:
     std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
     if (X && Y && !compare(*S, C->Kind, *X, *Y))
       S.reset();
+  }
+  /// Increment 3's source rule: an assume that a pointer register has a
+  /// constant number of bytes gives it that many from offset zero, within the
+  /// block that defines it.
+  void assumeBounds(const InBounds &B) {
+    const auto *R = std::get_if<Reg>(&B.Pointer);
+    if (!R || DefinedIn[R->Id] != Cur || Reads[R->Id] ||
+        !std::holds_alternative<std::monostate>(Values[R->Id]))
+      return;
+    Value N = value(B.Size);
+    const auto *Count = std::get_if<Interval>(&N);
+    if (!Count || !Count->Lo || !Count->Hi || *Count->Lo != *Count->Hi ||
+        Count->Lo->isNegative())
+      return;
+    Values[R->Id] =
+        PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
   }
   /// Increment 1's rule: an assume comparing a register with a constant
   /// narrows the register's value within the block that defines it.

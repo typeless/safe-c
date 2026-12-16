@@ -925,6 +925,19 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   (`CellHolds`). The C++ join gives a cell whose arms differ a name,
   which has no pointer value, so no pointer hull is needed.
 
+Increment 3, built so far. P2's base rule (2026-12-17): an `assume
+bounds(p, n)` with a constant n gives p n bytes from offset zero, in
+the block that defines p and when p does not read a held cell, as
+increment 1's narrowing does for an integer. Census: lost keys 632 to
+610 in lit, 11,685 to 11,480 in ports, 382 to 380 in holes, 34,174 to
+34,089 in the corpus (ownership on); no key newly lost, compared per
+key and job; 0 crashes. Three keys are newly gained, all in programs
+still rejected: `q[4]` in attack4 a2_ret_n3.c, proven from the
+callee's return count (the callee's `return p` is the error that
+discharges that premise), and the to-single and member keys of
+`(struct F*)p` in spatial d009.c, where p has exactly the 4 bytes
+`struct F` takes (the flexible array's count stays an error).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
