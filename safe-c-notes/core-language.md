@@ -1199,6 +1199,34 @@ are branches a constant-null pointer makes dead); 7,893 lost keys
 remain. Still lost and not addressed: a comparison or logical value
 has no [0, 1] range (`t[a && b]` into two elements).
 
+A same-line null test does not tell a check proven in a live state
+from one proven because its block has no state, so the new gained keys
+were split by a temporary mark on checks in a block with no state.
+Of the 13,765, 13,613 are in such blocks: in 13,378 the region never
+runs (llvm-cov over each program), in 229 the statement runs but the
+check is under the conversion's own null test and the operand is null
+each time (a runtime wrapper, which fires on a non-null control), and
+6 were read by hand. The other 152 are proven in a live state; ASan
+over their 27 programs reports nothing on their lines. The fuzz
+oracle now also counts a dead-proven key whose region runs, compiles
+the int-to-pointer seeds it skipped before, and has a fourth generator
+of integer `&&`, `||`, `?:` and comparison values used as indexes and
+conditions: 0 hits over 6,076 gained keys (4,580 dead-proven) at this
+commit, 66 with the logical lowering fix reverted.
+
+Causes of the 7,893 lost keys at this commit, from a temporary probe
+that names why each failed check failed: 4,401 compare a value that
+is not an integer interval, 3,668 of them bounds-check (clang's
+`BoundsCheckExpr` at a `__sized_by`/`__counted_by` call or assignment
+reads `__builtin_get_pointer_{upper,lower}_bound`, which the core
+lowers as an unknown call; the condition is `p <= upper(p) && lower(p)
+<= p && n <= (upper(p) - p) / K`); 799 compare a havoc with a constant
+(784 term-from-indexable, the `__null_terminated_to_indexable` call
+S2 names); 877 fail the window test on a known pointer (775
+subscript); 819 have no pointer value (557 subscript); 233 may be
+null; 545 lower to more than one check with different causes; 11 are
+in functions the dominance test drops.
+
 A null-checking promotion's count (review round 71): the lowering
 still emitted the count's range assume (`n >= 0`, `n * k` within the
 largest object) before `bounds_or_null`, on null runs too, where
