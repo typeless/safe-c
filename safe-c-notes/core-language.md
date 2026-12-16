@@ -1,11 +1,11 @@
 # A core language for the bounds prover (design)
 
-Status, 2026-12-16: design, revision 3, not built. It replaces the
+Status, 2026-12-16: design, revision 4, not built. It replaces the
 language of bounds-memory-model.md (kept as the record of the
 attorney's rounds 1-3 on it); that note's flat address space and
 allocator carry over. Revision 2 answered the design attorney's round 1
-and recorded the surface comparison's verdicts; revision 3 answers
-round 2 (Decisions, below).
+and recorded the surface comparison's verdicts; revisions 3 and 4 answer
+rounds 2 and 3 (Decisions, below).
 
 The user's decisions that open it, 2026-12-16, verbatim:
 
@@ -116,12 +116,16 @@ Two layers: the core language, and a logic over it.
   - `r := havoc τ`: a value the analysis may not know (a volatile read;
     a read unsequenced with a store to the same place, C6; a
     declaration with no initializer).
-  - `effect(a1, ..., an)`: an unclassified operation on its operands;
-    it may write any memory a pointer may reach. The lowering's default
-    for anything it does not classify (static-bounds.md:565-568).
-  - `r := call f(args)` and `r := call_indirect σ(fp, args)`; σ is a
-    signature with a contract or none. A none call lowers to
-    `effect(fp, args)` then `r := havoc τ`.
+  - `r := call f(args)`: a call to a function with a body in the core
+    runs that body. A call to a function with no body checks its
+    `_Pre`, may write any memory a pointer may reach, returns a `havoc`
+    value, and assumes its `_Post` (static-bounds.md:498-499).
+  - `r := call_indirect σ(fp, args)`: σ is the pointer's function type
+    with its contract, empty when it has none; the call acts as a call
+    to a function with no body and σ's contract.
+  - The lowering's default for anything it does not classify
+    (static-bounds.md:565-568) is a call to a function with no body and
+    no contract, with each lvalue operand passed by its address.
   - `assume φ ⟨source⟩`: φ holds here; source is one of type range,
     count annotation, `_Pre` at entry, `_Post` after a call, struct
     invariant, loop invariant, library fact, `__unsafe`.
@@ -138,7 +142,7 @@ syntax):
 | C `goto`, `switch`, loops | blocks and terminators |
 | declaration, compound literal, struct assignment, union member | `slot`, stores of each byte range; a union member is an offset in one slot |
 | VLA, `sizeof` of a VLA | `slot` with a computed size; the size expression's operations lowered where C evaluates them |
-| volatile, atomic | `havoc` on read; atomic read-modify-write as `effect` until classified |
+| volatile, atomic | `havoc` on read; an atomic read-modify-write as an unclassified operation until classified |
 | C++ constructor, destructor, temporary | calls on the object's slot (the CFG's implicit and temporary destructors) |
 | C++ `throw`, `try`, `catch` | the throw stores a flag in a global and returns; each call site in a try or with destructors pending loads the flag and branches to its landing block |
 | C++ virtual call, function pointer | `call_indirect` through the loaded pointer |
@@ -156,10 +160,12 @@ each edge checked against its target's predicate, one keep rule over
 may-write sets (a predicate whose footprint the instruction's may-write
 set does not meet holds after it), one switch per rule a fault broke,
 and soundness against the semantics: an accepted program reaches no
-`check` that fails. The escape set (the slots whose address reaches
-anything but a `load` or `store` address operand) is computed over the
-core's instructions and bounds the may-write set of a call, an
-`effect` and a store through a pointer.
+`check` that fails. The escape set is computed over the core's
+instructions: an address derived from a slot is the result of `slot s`
+or of an `op` or `narrow` on a derived address; the slot escapes when
+a derived address is stored as a value, passed to a call, returned, or
+compared. The escape set bounds the may-write set of a call and of a
+store through a pointer.
 
 ## Build order (C1)
 
@@ -172,8 +178,9 @@ core's instructions and bounds the may-write set of a call, an
    `-cc1` flag that prints the core; a lit test for each C lowering row
    and each lowering fault.
 3. The prover over the core: the fact domain and kill rules rewritten
-   to read core instructions, its escape set computed over the C++ core
-   (most of SemaSafeCBounds.cpp:1476-7655, cir-prover.md:160). It runs
+   to read core instructions, one drop test of a fact's footprint
+   against an instruction's may-write set (D4), its escape set computed
+   over the C++ core (most of SemaSafeCBounds.cpp:1476-7655, cir-prover.md:160). It runs
    beside the old prover; their verdicts are compared on
    clang/test/Sema/safe-c-* and the six ports until they agree, then the
    old prover is removed.
@@ -187,27 +194,28 @@ approved option A; D1 keeps the logic able to host the checker.
 ## Slices
 
 Slice 1, the fragment: bytes, slots, registers, `op`, `narrow`, `load`,
-`store`, `slot`, `havoc`, `effect`, `call`, `assume`, `check`, `br`,
-`cond_br`, `ret`; the allocator; the escape set. Left out of the Lean
-model: `call_indirect` and the flag form.
+`store`, `slot`, `havoc`, `call`, `assume`, `check`, `br`, `cond_br`,
+`ret`; the allocator; the escape set.
 
 Later slices, the rest of option A (bounds-memory-model.md, Scope):
-struct invariant rules 1-5; the C library lists
+`call_indirect` with σ's contract; the annotation rules (a contract
+checked at a call and assumed after it, a loop invariant, a count
+annotation); struct invariant rules 1-5; the C library lists
 (static-bounds.md:494-498); a fresh allocation and `_Take`/`_Set`
-(:512-519); `free`.
+(:512-519); `free`; with build step 4, the flag form.
 
 ## Faults
 
 Switches and holes, one per rule (bounds-memory-model.md:55-61,
-:125-129). Terminator facts are predicates like any other, so the two
-string faults fall under the same rules:
+:125-129); an atomic store is an unclassified operation, so its two
+faults join the call rule. Terminator facts are predicates like any
+other, so the two string faults fall under the same rules:
 
 | Rule | Faults |
 |---|---|
 | a pointer write drops the paths through that pointer | fact_on_star_q_outlives_q_increment |
 | a store to a slot drops the facts read through any pointer that may reach it | deref_after_redeclaration, local_redeclared, deref_after_literal, deref_after_struct_assignment |
-| a call or a store through a pointer drops the bytes of every escaped slot | field_of_array_after_call, field_of_array_after_store |
-| an `effect` drops every fact on memory a pointer may reach | read_after_atomic_store, step_after_atomic_store |
+| a call to a function with no body, or a store through a pointer, drops every fact on memory a pointer may reach (escaped slots, globals, the arena) | field_of_array_after_call, field_of_array_after_store, read_after_atomic_store, step_after_atomic_store |
 
 Lowering faults, 10: deref_after_union_redeclaration, the eight VLA
 faults (three `sizeof` operands the escape walk skipped, five
@@ -230,6 +238,7 @@ in the core's proof to switch off.
    are meant to keep it.
 4. Sema's punning ban: no integer load reads the bytes of a stored
    pointer, and no pointer store overlaps bytes an integer fact reads.
+   It is a premise of the main theorem.
 5. The prover's facts satisfy layer 2.
 6. Each `assume` with no `check` that proves it: library facts,
    `__unsafe`, `_Post` of an external function. The list of such
@@ -240,8 +249,8 @@ in the core's proof to switch off.
 Surface comparison, 2026-12-16 (dispatch on core-language.md at
 40cb91f):
 
-- D1, layers: predicates proven sound, with the prover's atoms as an
-  instance of them. Over atoms only: "the soundness theorem covers
+- D1, layers: predicates proven sound; the prover's atoms are meant to
+  be an instance of them, which is not built. Over atoms only: "the soundness theorem covers
   every fact the prover may hold" is structural with predicates and
   conventional with atoms (the prover's State also holds Unit, NonTerm,
   TermPaths, Objs, Escaped, Guards, and up to 8 States per block,
@@ -255,17 +264,21 @@ Surface comparison, 2026-12-16 (dispatch on core-language.md at
   label for each form and a map from CFG blocks to tree positions.
   Divergence from the cohort's structured `Stmt` and `exec`
   (Bounds.lean:37, :90) is declared here.
-- D3, locals: every local in a slot, with the escape set over the core.
-  The verdict picked registers for never-addressed locals, held against
-  every-local-in-a-slot five items (T1-T5), and found that its own
-  variant (b), the escape set over slots that keeps
-  static-bounds.md:509-511, carries T2, T3 and T5 "for unescaped
-  aggregates only", each "the all-slots item over fewer slots". T4 left
-  with the storage events (round 1). T3 is trusted link 3 under both.
-  What remains is T1, a scalar's fact kept through the one keep rule,
-  against promotion and the theorem that it preserves the semantics,
-  which needs trusted link 3 too (attorney round 2). Every local in a
-  slot has fewer elements; decided by the session, 2026-12-16.
+- D3, locals: every local in a slot, with one escape set over slots
+  computed over the core. The surface comparison judged it again on
+  e409781 (2026-12-16) against lowering every local to a slot and
+  promoting a slot whose address is used only as a `load` or `store`
+  address to a register. Pick: every local in a slot, "by rule 3: B1
+  and B5 are two equivalence terms that A does not have": promotion
+  needs a theorem that it preserves the semantics, proved under the
+  escape invariant and trusted link 3, and a C++ promotion believed to
+  match the Lean one. "promotion does not buy T1 off. B must first
+  prove, for the program before promotion, that nothing but a direct
+  store changes a non-escaped scalar slot. That statement is A's keep
+  of a scalar fact." The first comparison picked registers for
+  never-addressed locals, classified in the lowering; its own flip
+  condition ("settles frame pop and `end` so that T3 vanishes and wants
+  the escape decision inside the Lean perimeter") fired in revision 3.
 - D4, the keep rule: one keep rule over may-write sets, over a kill rule
   for each instruction. A kill rule for each instruction must ask the
   escape answer at each site; C9 quotes that correction repeated at
@@ -277,4 +290,6 @@ Design attorney round 1 (40cb91f), cut in revision 2: storage end and
 begin events, the unwind successor and `resume`, `switch`, `stop`, a
 switch per fault (now one per rule). Round 2 (71cb436), cut in revision
 3: layer 3, the checker and its build step, the back-edge test,
-promotion.
+promotion. Round 3 (e409781), cut in revision 4: `effect` (a call to a
+function with no body covers it) and its rule, merged with the call
+rule.
