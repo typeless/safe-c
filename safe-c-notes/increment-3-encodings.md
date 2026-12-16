@@ -31,7 +31,8 @@ Found by the run, true for both candidates: `shift` (SemaSafeCCore.cpp
 :3411-3420) adds the offset equality only when the index's numeric
 bounds show that the add does not wrap in its type. With a `size_t` count, `i < n` gives none,
 so 8 of the 11 register-count subscript samples (1, 2, 4, 5, 15, 16,
-24, 27) stay lost unless the count's source bounds n.
+24, 27) stay lost unless the count's source bounds n; c6 below found
+that bounding n is necessary for all 8 and enough for at most 5.
 
 ## c5, the call-site bounds-check condition
 

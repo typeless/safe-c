@@ -885,8 +885,10 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   `increment-3-encodings.md`). The `mul` may wrap, so the prover cannot
   infer it, and 2^61 is FactBound, so the fact is kept. Without it
   `shift` cannot show that a `size_t` index below n does not wrap in
-  the add's type; with it, subscript samples #1, #4, #5, #15 and #27
-  can be reached (#2, #24 and #16 need other facts).
+  the add's type. With it and P1, subscript samples #1 and #4 are
+  expected to be reached; #5, #15 and #27 also need P2's pointer side
+  for a pointer read through a held cell, which `assumeBounds` skips
+  today; #2, #24 and #16 need other facts. All by trace, not run.
 - P3, a `__single` value's object: the lowering emits `assume
   bounds(v, sizeof(T)) single` after a load or a call whose type is `T
   *__single` (or a call returning `T *` with -fbounds-safety's
@@ -922,7 +924,9 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   harness (AnalysisBasedWarnings.cpp:4391). No in-scope sample has a
   register n with k > 1; that path needs its own test. The constant-true samples become `check eq
   size_t 0, 0`, which the prover decides today.
-- Not in it: nullable values; loaded pointer fields' counts and
+- Not in it: subscript samples #2 and #24 (a `_Pre` with `!=` gives
+  the guard's `size - 1` no lower bound) and #16 (a guard on `(int)i`
+  the join does not relate to i); nullable values; loaded pointer fields' counts and
   indices (6 subscript keys); promotions (8 bounds-check, 3 to-single,
   5 member keys); a relation with an unknown count beyond x - y <= c;
   a `bound` instruction and comparisons as values (c5).
@@ -1094,7 +1098,7 @@ Lean rule (`assume` there is "trust": the state is dropped if the
 condition is false):
 - type-range: Sema's ban on punning writes (above);
 - count annotation: every store to a count or a counted pointer keeps
-  the pair consistent (-fbounds-safety's assignment checks), and an
+  the pair consistent (-fbounds-safety's assignment checks), and no
   object holds more than 2^61 bytes (increment 3's count range);
 - precondition at entry: `FnOk`'s entry premise;
 - postcondition after a call: the `call` rule's `post`;
