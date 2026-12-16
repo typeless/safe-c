@@ -1,8 +1,8 @@
--- The prover's kept cells over the core (core-language.md, increment 2): the C++ prover holds, per block, an
--- fact for each cell of a slot that does not escape (an integer's interval, or a pointer's value), keeps it across a store whose address the escape set
--- does not derive from that slot, reads a load of it as the held value, and joins two arms by the hull. Each rule
--- here is derived from `OkI` and `Edge` under `Fence`, so a prover that applies only these rules is an instance of
--- the checker `bounds_sound` covers. A pointer `havoc` has no rule: `step` gives every havoc an integer.
+-- The prover's kept cells over the core (core-language.md, increment 2): the C++ prover holds, per block, a fact
+-- for each cell of a slot that does not escape (an integer's interval, or a pointer's value), keeps it across a
+-- store whose address the escape set does not derive from that slot, reads a load of it as the held value, and
+-- joins two arms by the hull. Each rule here is derived from `OkI` and `Edge` under `Fence`; that the C++ prover
+-- applies only these rules is argued by hand. A pointer `havoc` has no rule: `step` gives every havoc an integer.
 import SafeC.BoundsCoreSound
 
 namespace SafeC.BoundsCore
