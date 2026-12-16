@@ -593,7 +593,51 @@ arxiv.org/abs/1304.3596 (Blazy et al., CompCert's verified value
 analysis); microsoft.com/en-us/research/?p=157493 (Pentagons);
 github.com/seahorn/crab, github.com/seahorn/clam;
 frama-c.com/download/frama-c-eva-manual.pdf. Read from search
-summaries; each is read in full before a design cites it.
+summaries, except CompCert's `Icond` and SimplLocals and LLVM's
+mem2reg, which are from memory; each is read in full before a design
+cites it.
+
+Increment 2, candidates (for the surface comparison):
+- Both: `cond_br` takes the comparison when the C condition is one
+  (Lean's `condBr` takes a `Cond`); the edge assumes the comparison on
+  its operands. The truth register stays for a condition that is not a
+  comparison and for a comparison used as a value.
+- A, values in cells: the prover keeps, per non-escaped scalar cell,
+  the register whose value the cell holds (the last `store`'s value, or
+  a fresh name at a join where the arms differ); a `load` of the cell
+  is that register. Facts stay on registers. No change to the core or
+  to Lean's core; the escape set and `Fence` decide which cells are
+  kept across a `store` or `call` (Lean's `D`, `E`).
+- B, promotion: before the prover, a pass over the core replaces each
+  non-escaped scalar slot by registers, with block parameters at joins
+  (or phis), as SimplLocals and mem2reg do; the prover then sees no
+  `load` or `store` of those slots. The core and Lean's core gain block
+  parameters, and the pass needs its own proof (it is a refinement of
+  the program, not an analysis).
+- Both need F1 relations (difference bounds, or Pentagons' `x < y`) for
+  `i < n` checks; that choice is separate.
+
+Increment 2, verdict (surface comparison, 2026-12-16): A. B carries 15
+obligations A does not (4 junk states in the core's type, 4 pass cases,
+4 couplings, a refinement theorem and a believed C++-to-Lean pass
+match); A adds no Lean rule: a cell fact is an assertion under the
+existing `load`, `store`, `Fence` and `Agree` rules, as `keepX_ok`
+shows across a call (BoundsCoreKeep.lean). This re-tests and keeps D3
+below. Carried by A:
+- accepted Lean programs for a kept cell across a store and at a join;
+- one drop test of a cell's footprint against an instruction's
+  may-write set (D4), with Lean's `Esc.Closed`, not the old prover's
+  escape;
+- a cell holds an operand or a join name, not a copy of facts, so a
+  parameter's type-range assume after its store still reaches loads;
+- a one-site check that each register's definition dominates its uses,
+  which the facts on names assume (`lower` returns a cached operand
+  wherever asked);
+- precision: a stored derived address escapes its slot in Lean
+  (BoundsCore.lean:234), so `int *p = a;` escapes `a`; if the harness
+  shows such keys blocking the removal, the remedy is a Lean slice for
+  an address held in a non-escaped cell.
+
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
