@@ -2302,8 +2302,8 @@ private:
       assumeTrue(*C, AssumeSource::StructInvariant);
   }
 
-  /// _Take of a pointer without bounds, as CodeGen emits it: the pointer is
-  /// loaded, null is stored in its place and 0 in each count field. When an
+  /// _Take as CodeGen emits it: the pointer is loaded, with its bounds when
+  /// it carries them, null is stored in its place and 0 in each count field. When an
   /// _Invariant names a count, the struct satisfies it before, and its atoms
   /// over the first such count are checked after (the old prover's
   /// proveFieldWrite for a call).
@@ -2369,8 +2369,7 @@ private:
         lower(A);
       return lower(CE->getArg(0));
     }
-    if (Builtin == Builtin::BI__builtin_safec_take && CE->getNumArgs() == 1 &&
-        !CE->getArg(0)->getType()->isPointerTypeWithBounds())
+    if (Builtin == Builtin::BI__builtin_safec_take && CE->getNumArgs() == 1)
       return lowerTake(CE);
     llvm::SmallVector<Operand, 4> Args;
     std::optional<Operand> Pointer;

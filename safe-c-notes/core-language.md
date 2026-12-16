@@ -1136,6 +1136,17 @@ which holds where the pointer is not null, and the core has no fact
 that holds only there. Open: a count range under the same guard as the
 null-or-bounds value.
 
+`_Take` (C9 siblings): a `__single` field taken by `_Take(l->head)`
+now gets the same fact as one read, through one helper
+(`assumeFieldPointer`); census, 3,350 lost keys gone (2,604 member, 746
+to-single), none new. `_Take` of a pointer with bounds lowered as an
+unknown call on the slot's address, so the slot escaped and every use
+of the local in the function lost its held cell; it now lowers as
+CodeGen emits it, a load of the pointer with its bounds and a null
+store (CGBuiltin.cpp, `BI__builtin_safec_take`); census, 5 lost keys
+gone and 2 gained (holes a32.c `u[0]` for `u = _Take(t)` of a tested
+`calloc(1, sizeof *t)`: one 8-byte element, within its bounds).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

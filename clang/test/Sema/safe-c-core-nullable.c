@@ -189,3 +189,16 @@ int taken_field(struct tlist *l) {
   release(n);
   return v;
 }
+
+// CHECK-LABEL: core taken_local
+// CHECK-NOT: call __builtin_safec_take
+// CHECK: ret %
+int taken_local(struct tlist *l) {
+  struct tnode *_Owned _Nullable n = _Take(l->head);
+  if (!n)
+    return 0;
+  int v = n->v;
+// COMPARE: compare gained to-single {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:11 '_Take(n)'
+  release(_Take(n));
+  return v;
+}
