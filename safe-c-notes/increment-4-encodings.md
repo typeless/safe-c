@@ -324,3 +324,68 @@ Settled for the build:
   the writer; the entry grid {unset, held, dropped} x {hull equal,
   hull differs, no value, rename} is enumerated in the RED set's unit
   cases where a source program reaches them.
+
+## c11, ranges of `/ % & << >>` (draft 2026-12-17)
+
+Problem: the core prover gives an `op` result a range only for `add`,
+`sub` and `mul` (SemaSafeCCore.cpp `inst(const Op &)`); every other
+arithmetic op gives no value, so an index `x % 10`, `x & 15`,
+`(1 << n) - 1` or `i / 2` has none and its check is lost. Lean `Op`
+has the same three constructors (BoundsCore.lean:38). The old prover
+has a rule for each (SemaSafeCBounds.cpp `binop`, :3821-3888). In the
+c10 census (tmp.BCxwGK1f4k) 15 of the 382 distinct lost subscript
+keys have one of `% & << >> /` in the index expression (read from the
+source at the key's column; 8 of them in the static-bounds lit file);
+an index computed by such an op on an earlier line is not counted.
+The static-bounds lit file
+loses `a[x % 10]`, `b[x & 15]`, `t[(1 << need) - 1]`,
+`t[(int)(val & ((1L << need) - 1))]`, `t[1 << (n - 1)]`, `a[i / 2]`
+(safe-c-static-bounds-accept.c:50-73).
+
+Requirement: core-language.md:469-471, zero lost keys with ownership
+on; soundness against the semantics (:190-191).
+
+Reference (the old prover's rules, which the core's must reach):
+- R1. `x % y`: `x % y ≤ y - 1` when `y ≥ 1`; also `0 ≤ x % y ≤ x`
+  when `x ≥ 0`.
+- R2. `x & m`, either operand: `0 ≤ x & m ≤ m` when `m ≥ 0`.
+- R3. `c << n`, constant `c ≥ 0`, `n` in `[lo, hi]` with
+  `0 ≤ lo`: `[c << lo, c << hi]` when `c << hi` is at most the type's
+  maximum.
+- R4. `x / c` with `c ≥ 1`, and `x >> c` with `c ≥ 0`: `0 ≤ r ≤ x`
+  when `x ≥ 0`, and `r ≤ ⌊hi(x) / c⌋` (`⌊hi(x) / 2^c⌋`) for a
+  constant `c`.
+
+Facts:
+- H1. C `/` and `%` truncate (C11 6.5.5p6): Lean `Int.tdiv`,
+  `Int.tmod`; a zero divisor and `INT_MIN / -1` are UB, so `apply`
+  gives none for a zero divisor and the wrapped quotient otherwise.
+- H2. Lean core has no `Int.land`; `x & y` in the model's one width
+  `2M` is `wrap` of `Nat.land` of the two residues mod `2M`;
+  `Nat.land_le_right` gives R2 when `0 ≤ m < M`.
+- H3. `<<` of a negative value or by a count outside `[0, width)` is
+  UB (6.5.7p3-4); R3 needs only `c ≥ 0`, `n ≥ 0` and no wrap.
+- H4. R1's `x % y ≤ y - 1` and R2's `x & m ≤ m` and R4's `r ≤ x` are
+  difference facts between registers, as `add`'s shift is; the
+  intervals alone reach a constant divisor or mask only.
+
+Candidates:
+- K-A, intervals only: each op's result gets the interval R1-R4 give
+  from the operands' intervals; no difference facts. Reaches constant
+  divisors and masks (`a[x % 10]`); misses `a[i % n]` with `n` the
+  count.
+- K-B, intervals and difference facts: K-A plus, where the bounding
+  operand is a register term, the difference fact `r - y ≤ -1` (R1),
+  `r - m ≤ 0` (R2), `r - x ≤ 0` (R1, R4), as `shift` adds `add`'s.
+- K-C, one Lean `Op` constructor per op with one interval lemma each,
+  against a single `Op.bits` constructor with a table of laws.
+
+Each of the 15 keys reaches with K-A: `x % 10`, `x & 15`, `i & 1`,
+`i & 63`, `f(...) & 1`, `a[1] & 1`, `i / 2`, `t >> 4` bound by a
+constant; `(1 << need) - 1`, `1 << (n - 1)`, `(1U << n) - 1` by R3
+from the count's interval; `val & ((1L << need) - 1)` by R2 from the
+mask's R3 interval `[0, 8191]`. None has a register divisor or mask.
+
+Open: whether any key outside the 15 needs K-B over K-A (a non-constant
+divisor or mask); whether `|` and `^` need a rule (the old prover has
+none: `binop` gives them only the type range).
