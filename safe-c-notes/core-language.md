@@ -792,12 +792,16 @@ counter-design taken), on top of increment 1:
   Review rounds 57 and 58 ran 2,401 programs from a grammar with those
   shapes, with 0 gained keys, but that grammar could not find them:
   each program stored `&x` and `&y` into a record, so both always
-  escaped. The grammar, fixed, is now `ports/alias-fuzz-gen.py`, and
-  `ports/alias-fuzz.sh` reports a finding when a gained key's site ran
-  out of bounds in the ASan reference build. With the bound builtin's
-  call put back to a havoc it reports 11 findings in 300 programs; on
-  this build, 2,000 programs give 1 gained key and 0 findings (seed
-  560: `x` after `if (c) x = 0`, in bounds on both paths).
+  escaped, and one shape that let `x` escape hid every other shape's
+  holes in the same program (review round 59). The grammar is now
+  `ports/alias-fuzz-gen.py`, with each shape in its own function and
+  its own locals, and `ports/alias-fuzz.sh` reports a finding when a
+  gained key's site ran out of bounds in the ASan reference build.
+  Each hole class put back gives findings in 300 programs: the bound
+  builtin's havoc 21; the unstated promotion's havoc 16; a store whose
+  value does not escape 153; the unsequenced store, which needs both
+  its store site and its read site reverted (either one alone lets the
+  address escape), 22. On this build 2,000 programs give 0 gained keys.
 - "A pointer with no derivation points only into escaped slots" is now
   held by the constructors, not by each site (surface-compare verdict,
   candidate E): `havoc` asserts its type is not a pointer; `load` takes
@@ -837,6 +841,53 @@ counter-design taken), on top of increment 1:
   W3 :95-102 local_pointer, W4 :598-605 fill_to_guarded_count, and a
   probe `a[s.idx]` with s a local struct.
 
+
+Increment 3, proposal (for the design attorney; not built). Measured
+first (2026-12-17, 30 keys sampled per kind from the ports' lost keys
+with ownership on, each traced through `-safe-c-print-core`; totals
+member 1,317 unique keys, to-single 956, bounds-check 743, subscript
+626):
+
+| cause | member | to-single | bounds-check | subscript |
+|---|---|---|---|---|
+| a call result, incl. `unknown<GetBoundExpr>` and an unstated promotion | 21 | 23 | 27 | 6 |
+| `narrow` of a loaded counted pointer (`assume bounds(p, n) count` ignored) | 0 | 0 | 0 | 23 |
+| a `__single` pointer's one object | 2 | 7 | 0 | 1 |
+| a loaded pointer field | 6 | 0 | 0 | 0 |
+| a relation with an unknown count | 1 | 0 | 0 | 0 |
+| a constant-true check (`eq 0, 0`) | 0 | 0 | 3 | 0 |
+
+Elements, each with the class it answers:
+- P1, sizes as operands: a pointer value is (offset interval, size
+  operand), the size a constant or a register; `check bounds(q, n)`
+  is proven from the facts on offset, n and size (x - y <= c over
+  them). Answers the counted subscripts (23 of 30) together with P2.
+- P2, `assume bounds(p, n)` as a source: after it, p's value is offset
+  [0, 0] and size n, so the `narrow(p, n)` that follows has a value.
+  Its sources are the count annotation (already emitted) and P3.
+- P3, a `__single` value's object: the lowering emits `assume
+  bounds(v, sizeof(T)) single` where a `T *__single` value is defined
+  (a parameter at entry, a load, a call result) and is not null, as
+  the old prover trusts the type (the 5 lost to-single keys of the
+  flexible-array-member class need this header size too).
+- P4, a `bound` instruction: `__ptr_lower_bound(p)` and
+  `__ptr_upper_bound(p)` lower to `r = bound lower|upper p`, derived
+  from p (Esc.Closed gains the clause), with Lean's step `ptr x lo hi
+  -> ptr lo lo hi | ptr hi lo hi`. Replaces the unknown call of
+  b32b77c, so the call-site bounds checks (27 of 30) can be decided.
+  The unstated promotions keep their call.
+- P5, pointer comparisons and truth registers: `le p, q` with p and q
+  derived from one base is decided from their offsets; a comparison's
+  0 or 1 and `and`/`ne` of such registers are tracked, so `check ne`
+  of a conjunction is proven when each conjunct is. Needed by P4's
+  checks and by the constant-true keys.
+- Not in it: loaded pointer fields (6 of 30 member keys; cells of
+  escaped memory, F5's memory part), the promotions of
+  `__counted_by_or_null` fields (a part of the 21 member call
+  results), a relation with an unknown count beyond x - y <= c.
+- Lean: P4's step and Closed clause; P1's `bounds` check over a size
+  operand is the existing `Cond.bounds`; P2 and P3 are `assume` rules
+  that exist, and P3's trust is a Described-style premise to add.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
