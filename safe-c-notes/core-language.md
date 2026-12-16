@@ -248,11 +248,11 @@ Step 2's plan (attorney round 7: MINIMAL; its findings folded in):
   direct calls with contracts, and indirect calls with the pointer
   type's contract (Build order step 2).
 - A `check` carries its kind and its `Expr`. The old prover keys a
-  bounds verdict on the `Expr` alone (SemaSafeCBounds.cpp:7948-7953),
+  bounds verdict on the `Expr` alone (SemaSafeCBounds.cpp:7866-7871),
   the AND of every obligation on it, and keeps contract verdicts by
-  obligation index outside `SafeCBoundsVerdicts` (:1624, :6573,
-  :7934-7941). Step 3 compares by (kind, `Expr`), with a call's or a
-  `ret`'s `Expr` for a contract.
+  obligation index outside `SafeCBoundsVerdicts` (:1603, :6492,
+  :7857-7864). Step 3 compares a bounds kind by its `Expr` and a
+  contract by (kind, `Expr`), with a call's or a `ret`'s `Expr`.
 
 - A `check`'s condition is `cmp(op, a, b)` or `bounds(p, n)` ("[p, p+n)
   lies inside p's bounds", `narrow`'s obligation as a predicate); a
@@ -337,7 +337,10 @@ Step 2 as built (decisions taken while building; each can be reversed):
   partly overlap (no pointer punning: Sema's ban, and with ownership on
   the pointer cast rule). Two field keys also overlap when one field's
   type holds the other's struct (a store to `s->y` writes `q->z` when
-  `q == &s->y`).
+  `q == &s->y`). A union on the member chain keys the place by the
+  outermost such union: the field that holds it (`w->u.b.y` and
+  `w->u.a.x` are both `memory.u`), or plain memory when it is reached
+  through `->`, `*` or a pointer subscript (review round 48).
 - Two unsequenced stores that may write one place (`i++ + (i = 1)`,
   `i = i++`) each store a `havoc`, not their value: the same final state
   as one `havoc` after the full expression, without reusing an address
@@ -362,7 +365,13 @@ Step 2 as built (decisions taken while building; each can be reversed):
   `narrow(p, count*size)` at the promotion, as CodeGen builds them
   (CGExprAgg.cpp:516-568); before, the checked pointer kept its whole
   object's bounds. Not covered: `__counted_by_or_null`, and a promotion
-  whose lower bound is not the pointer (assume, no narrow). An
+  whose lower bound is not the pointer (assume, no narrow). A flexible
+  array member reached through a `__bidi_indexable` struct pointer gets
+  no narrow, as CodeGen takes its span from that pointer's bounds there.
+  Read 2026-12-16: CodeGen's lower bound is the pointer when the
+  promotion has none (CGExprAgg.cpp:539-549) and its upper is the
+  promotion's upper expression (:553); `a->p[i] + b->p[0]` narrows each
+  by its own struct's count. An
   unsequenced read of a struct is a `havoc` per leaf. The old prover
   accepts two unsequenced stores to one place too (C makes it UB;
   -Wunsequenced warns); it stays as is until the new prover replaces it.
@@ -403,6 +412,63 @@ not is checked against the Lean rule it uses; a site the old proves and
 the new does not is counted per port and mode. The old prover is
 removed when the ownership-on count is zero, so the shipped mode loses
 no proof; a borrow-argument rule in a Lean slice comes first.
+
+Step 3's plan (before any prover code; attorney round 8: OVER-BUILT,
+its counter-design taken; round 2: MINIMAL once one clause was cut):
+- Shadow mode. CodeGen keeps a check unless its `Expr` has a proven
+  verdict; a missing verdict outside a system header is a build error
+  (CGExpr.cpp:1794-1821). A wrong proven verdict would remove a check,
+  so the new prover's verdicts go into no `ASTContext` table and it
+  reports no diagnostic; CodeGen and the errors stay on the old prover
+  until it is removed.
+- Data flow: `checkSafeCStaticBounds` returns the old verdicts on every
+  run: per `Expr` for the bounds kinds (the AND it already keeps,
+  SemaSafeCBounds.cpp:6499-6501), per obligation (kind, `Expr`,
+  proven) for contracts (:6492-6494). `lowerSafeCCore` returns
+  the core function and runs when the print or the comparison flag is
+  on; printing moves to the call site. `proveSafeCCore`, in
+  SemaSafeCCore.cpp (no requirement asks for a file of its own), takes
+  the core function and returns one verdict per `check`; its first body
+  proves nothing. AnalysisBasedWarnings.cpp, after the branch that
+  picks the analysis context, joins the two under
+  `-mllvm -safe-c-core-compare`, a hidden `cl::opt` like
+  `-safe-c-print-core`; both options are defined there, where they are
+  read.
+- Open, for the removal: a global's `_Invariant` initializer is proven
+  by the old Analyzer outside any function body
+  (`checkSafeCInvariantGlobal`, SemaSafeCBounds.cpp:9152-9167), so the
+  comparison never sees it; something must prove it after the old
+  prover is removed.
+- Key: a bounds kind by its `Expr`, the unit CodeGen removes a check
+  at; a contract by (kind, `Expr`), since `return f(x);` puts a `Pre`
+  and a `Post` on one `Expr` (:1483, :6839). Each side's verdict is the
+  AND of its checks on the key, so one `Expr` lowered twice (a leaf
+  copy, an eager `&&`) is proven only when every copy is.
+- Output: one line per key whose sides differ: lost (old proven, new
+  not), gained (new proven, old not), one-sided (a key on one side
+  only; after removal an old-only key is CodeGen's "unproven bounds
+  check reached code generation" error). The lowering's parity run
+  (2026-12-16, lit, by the agent that built the lowering, no artifact
+  kept) found 24 such keys, core checks with no old verdict,
+  all in expressions of a VLA type. A gained key is read against the
+  Lean rule it uses (the table below): it is how a too-wide `narrow` or
+  a missing `havoc` shows.
+- Each difference is listed in this note with its cause, by hand: the
+  lowering's deliberate tightenings (the C6 `havoc`s, the counter
+  `havoc`s, the `&vla` and flexible member narrow), an `unknown`, a
+  check the core cannot express (`checkUnexpressed`). No computed loss
+  floor: every `havoc` is followed by its type-range `assume`, so a
+  check that reads one can still be proven.
+- The removal condition above reads the Build order's "until they agree"
+  as: every difference listed with its cause, zero lost keys with
+  ownership on, each gained key checked against its Lean rule. A lost
+  key left with ownership on blocks the removal; removing the old
+  prover anyway is the user's decision.
+- Order: the harness with the prover that proves nothing (every
+  old-proven key prints lost: the count to close); then the fact
+  domain, after the design attorney and a surface comparison with the
+  old prover's sources, kills, loops and guarded facts
+  (static-bounds.md:37-100, :324-370) as its requirements.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -494,6 +560,48 @@ it accesses. Each gets a lit test of the lowering (step 2), not a hole.
 This diverges from the soundness map's "Each fault in section 5 becomes
 a rule that the proof needs, with a hole theorem": those 10 have no rule
 in the core's proof to switch off.
+
+## The C++ core against Lean's rules (2026-12-16)
+
+Each C++ core form (SemaSafeCCore.h) beside the Lean form and `OkI`
+rule (safe-c-lean/SafeC/BoundsCore.lean:34-62, :273-300) that covers
+it. A gap is a form the step 3 prover may use only once a Lean slice
+covers it, or with the gap stated beside the verdict it gives.
+
+| C++ core | Lean | Rule | Gap |
+|---|---|---|---|
+| `slot` of a fixed-size slot | `slot r s` | `slot` (needs `s < nslots`) | none |
+| `slot` of a computed-size slot (VLA) | none | none | slots have one size, fixed per function |
+| `global` | `global r g` | `global` | none |
+| `op` add, sub | `op r .add/.sub` | `op`, `opExact` | one width: Lean's `wrap` has no type, signedness or size |
+| `op` mul, div, rem, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
+| `op` with a comparison (a 0 or 1 result) | none | none | Lean's `Cond` is not a value |
+| `narrow` | `narrow r p n` | `narrow` | none; Lean's narrow is UB outside the bounds, as the C++ comment states it as an obligation |
+| `load`, `store` of a scalar | `load r a`, `store a v` | `load`, `store`, `storeKeeps` | a cell holds one value: no byte size, no type |
+| `havoc` of an integer | `havoc r` | `havoc` | none |
+| `havoc` of a pointer | none | none | Lean's havoc gives an integer |
+| `call` direct | `call r f args` | `call` | none |
+| `call` indirect | none | none | Lean's callee is a constant `f` |
+| `call` unknown | `call` to an `ext` callee with `pre` true | `call` with `Described` | the lvalue operands it escapes are the call's arguments |
+| `assume` / `check` lt | `assume (.lt a b)` / `check (.lt a b)` | `assume`, `check` | none |
+| `assume` / `check` le, gt, ge, eq, ne | none | none | `Cond` is `lt` only |
+| `assume` / `check` `bounds(p, n)` | none | none | `Cond` has no bounds form; `narrow`'s premise states it |
+| `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | `cond_br` on a comparison other than lt |
+| `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
+
+An `assume` is sound only through its source's premise, outside the
+Lean rule (`assume` there is "trust": the state is dropped if the
+condition is false):
+- type-range: Sema's ban on punning writes (above);
+- count annotation: every store to a count or a counted pointer keeps
+  the pair consistent (-fbounds-safety's assignment checks);
+- precondition at entry: `FnOk`'s entry premise;
+- postcondition after a call: the `call` rule's `post`;
+- struct invariant: Sema's invariant rules (above);
+- loop invariant: the loop's `_Invariant` check on entry and on the back
+  edge (not in slice 1);
+- library fact: `Described`, through the types files;
+- unsafe: none (trust by the programmer's `__unsafe`).
 
 ## Trusted links
 
