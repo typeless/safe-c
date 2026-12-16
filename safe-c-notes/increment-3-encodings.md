@@ -113,3 +113,49 @@ does not relate) are reached by no candidate.
 The premise extends from parameters (the old prover's entry facts) to
 every site the count source emits, promotions included; the trusted
 link reads "no object holds more than 2^61 bytes".
+
+## c8, the shared "non-null by declaration" query for P3 (2026-12-17)
+
+P3's lowering must emit `assume bounds(v, sizeof T) single` only where
+NullabilitySafety holds v non-null by its declaration, with the
+analysis's own answer, not a copy. The ruler is the analysis's
+obligation side (what it checks of producers), not its use side
+(`isNullableType`, NullabilitySafety.cpp :581-591, which has no
+system-header test).
+
+Candidates:
+- C1: `declaresNonnull(ASTContext, NullabilityKind Default, QualType,
+  const Decl *)` plus a per-parameter function. It cannot see the libc
+  nullable-return override (:3619-3620, by name at :1012-1022), answers
+  no for a pointee load (null Decl, :2426), and leaves the explicit
+  `_Nonnull` half (file-static `isNonnullType`, :708-711) to compose at
+  three lowering sites.
+- C2: the analysis exports its per-function result. The analysis runs
+  at the end of the TU, callee before caller (AnalysisBasedWarnings.cpp
+  :4150-4151), and the lowering runs per function (:4364-4365), so no
+  result exists when the lowering asks; and the analysis of F makes
+  none of the four judgments.
+- C3: a query object built per function from the Options and the
+  ASTContext; it borrows both, and the analysis's TransferFunctions
+  already holds them.
+- C4: free functions in NullabilitySafety.h beside
+  `isNullabilitySafetyOptedIn` and `functionNullTestsParam`, one per
+  site kind (a parameter by callee and index, a direct call's result
+  by callee, a field by FieldDecl, a pointee slot by type and
+  location), each taking `const NullabilitySafetyOptions &`, deriving
+  the type itself and returning the explicit-or-default disjunction.
+  The analysis's private members (:2425-2471) become these functions.
+
+Verdict: C4. Over C1 by rule 1 (C1's four lowering-side compositions
+are conventions) and rule 3 (five believed equivalences against one);
+over C3 by totals (2 against 1); C2 cannot be built without moving the
+lowering to the end of the TU.
+
+Residual: the hoist's equivalence, discharged by the nullability suite
+passing unchanged; agreement of lowering and analysis as one
+print-core case per site kind, held and not held; `returns_nonnull` and
+the analysis's all-returns-nonnull summary make it hold results the
+declared judgment does not, so the lowering's yes implies the
+analysis's, not the reverse. Open: whether `__attribute__((nonnull))`
+and the libc non-null mask (:2358-2359) count as "by its declaration";
+P3's text names `_Nonnull` and the default only.

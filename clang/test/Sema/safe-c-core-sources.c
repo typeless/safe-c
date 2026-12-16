@@ -21,3 +21,50 @@ int count_constant_one_past(int *__counted_by(4) p, int i) {
     return p[i];
   return 0;
 }
+
+typedef __SIZE_TYPE__ size_t;
+
+char count_register_bytes(char *__counted_by(n) p, size_t n, size_t i) {
+  if (i < n)
+    return p[i];
+  return 0;
+}
+
+int count_register_elements(int *__counted_by(n) p, size_t n, size_t i) {
+  if (i < n)
+    return p[i];
+  return 0;
+}
+
+int count_register_loop(int *__counted_by(n) p, size_t n) {
+  int s = 0;
+  for (size_t i = 0; i < n; i++)
+    s += p[i];
+  return s;
+}
+
+int count_register_int(int *__counted_by(n) p, int n, int i) {
+  if (i >= 0 && i < n)
+    return p[i];
+  return 0;
+}
+
+int count_register_constant_index(int *__counted_by(n) p, int n) {
+  if (n > 2)
+    return p[2];
+  return 0;
+}
+
+int count_register_one_past(int *__counted_by(n) p, size_t n, size_t i) {
+  if (i <= n)
+    // CHECK: [[@LINE+1]]:12: error: Safe C cannot prove 'i < n' for 'p[i]'
+    return p[i];
+  return 0;
+}
+
+int count_register_unbounded_index(int *__counted_by(n) p, size_t n, size_t i) {
+  if (n > 0)
+    // CHECK: [[@LINE+1]]:12: error: Safe C cannot prove 'i < n' for 'p[i]'
+    return p[i];
+  return 0;
+}
