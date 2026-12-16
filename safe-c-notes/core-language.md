@@ -890,10 +890,19 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
 - P3, a `__single` value's object: the lowering emits `assume
   bounds(v, sizeof(T)) single` after a load or a call whose type is `T
   *__single` (or a call returning `T *` with -fbounds-safety's
-  `__single` default) and whose nullability is `_Nonnull`, written or
-  by `-fnullability-default=nonnull` in a Safe C file. A type with no
-  nullability (a system header with no types file) gets no assume. A
-  parameter is read through a load of its slot, so no entry assume.
+  `__single` default) whose declaration makes it non-null: `_Nonnull`
+  written, or unannotated outside a system header under
+  `-fnullability-default=nonnull`. The default is not on the type
+  (Sema only stops the missing-nullability warning, SemaType.cpp
+  :4667-4673); NullabilitySafety decides it from the declaration
+  (`unannotatedMeansNonnull`, NullabilitySafety.cpp:2425-2435, for a
+  field or a return; `unannotatedParamsAreNonnull` for parameters), so
+  the lowering asks the same predicate, shared, not a copy. A local has
+  no declared nullability and gets no assume. A parameter also gets
+  the assume at entry: a later load of its slot reads the held cell,
+  so it resolves to the parameter's register, defined at entry (P2's
+  rule applies only in the defining block; count_constant in
+  safe-c-core-sources.c is proven only through the entry assume).
   Nullable values (26 of the 36 direct-call samples, and the 6 loaded
   `_Nullable` fields) stay lost: they need a fact that holds on the
   non-null arm of a null test, which no element gives.
