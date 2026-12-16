@@ -789,11 +789,15 @@ counter-design taken), on top of increment 1:
   builtins), and the claim that no other lowering site has the fault
   is round 55's reading of the `havoc(` sites, plus probes of forge,
   a record copy, a conditional, a comma and a record-returning call.
-  Review round 57 then ran 2,401 programs from a grammar with those
-  shapes (the bound builtins, unsequenced writes of an address, a
-  flexible array member inside a local struct or union, forge, record
-  copies with pointer fields, conditionals and commas): 0 gained keys.
-  The core is weak on these programs, so that is weak evidence.
+  Review rounds 57 and 58 ran 2,401 programs from a grammar with those
+  shapes, with 0 gained keys, but that grammar could not find them:
+  each program stored `&x` and `&y` into a record, so both always
+  escaped. The grammar, fixed, is now `ports/alias-fuzz-gen.py`, and
+  `ports/alias-fuzz.sh` reports a finding when a gained key's site ran
+  out of bounds in the ASan reference build. With the bound builtin's
+  call put back to a havoc it reports 11 findings in 300 programs; on
+  this build, 2,000 programs give 1 gained key and 0 findings (seed
+  560: `x` after `if (c) x = 0`, in bounds on both paths).
 - "A pointer with no derivation points only into escaped slots" is now
   held by the constructors, not by each site (surface-compare verdict,
   candidate E): `havoc` asserts its type is not a pointer; `load` takes
@@ -808,7 +812,10 @@ counter-design taken), on top of increment 1:
   The census is unchanged; a volatile-only site that read an atomic
   object with a `load` now gives `uncomputed`. What stays by
   convention: a site that calls `uncomputed` for a computed value
-  writes a false name, and an unknown call must list every operand
+  writes a false name, a `load` caller must pass the object's
+  qualified type (four that stripped it now pass it; Sema rejects a
+  volatile or atomic field in an `_Invariant`), and an unknown call
+  must list every operand
   (`unknown(E, {})` for an `OpaqueValueExpr` with no source is
   unchecked). A pointer havoc has no Lean rule: BoundsCore gives every
   havoc an integer. The cell, join and widening rules have no

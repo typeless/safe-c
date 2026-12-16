@@ -1549,7 +1549,7 @@ private:
       return;
     }
     llvm::APSInt Term = VTT->getTerminatorValue(Ctx);
-    Operand V = load(ET.getUnqualifiedType(), P, src(E));
+    Operand V = load(ET, P, src(E));
     check(Compare{Cmp::Ne, ET.getUnqualifiedType(), V,
                   Ctx.MakeIntValue(Term.getExtValue(), ET)},
           CheckKind::TermStep, E);
@@ -1726,8 +1726,8 @@ private:
       if (const auto *FD = dyn_cast<FieldDecl>(VD); FD && N.Object) {
         if (FD->isBitField())
           return std::nullopt;
-        return load(FD->getType().getUnqualifiedType(),
-                    fieldAddress(*N.Object, FD, src(E)), src(E));
+        return load(FD->getType(), fieldAddress(*N.Object, FD, src(E)),
+                    src(E));
       }
       if (const auto *V = dyn_cast<VarDecl>(VD); V && N.Locals) {
         return load(V->getType(), addressOfDecl(V), src(E));
@@ -1793,7 +1793,7 @@ private:
       const auto *V = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
       if (!V)
         return std::nullopt;
-      return load(V->getType().getUnqualifiedType(), addressOfDecl(V), src(E));
+      return load(V->getType(), addressOfDecl(V), src(E));
     }
     if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
       if (const auto *V = dyn_cast<VarDecl>(DRE->getDecl()))
@@ -2209,7 +2209,7 @@ private:
     if (Named != Counts.end())
       assumeInvariantAt(*Object, *Named);
     QualType PT = Taken->getType().getUnqualifiedType();
-    Operand V = load(PT, A, src(CE));
+    Operand V = load(Taken->getType(), A, src(CE));
     emit(Store{PT, A, constant(PT, 0)});
     for (const FieldDecl *Count : Counts) {
       QualType CT = Count->getType().getUnqualifiedType();
