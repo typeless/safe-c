@@ -389,3 +389,26 @@ mask's R3 interval `[0, 8191]`. None has a register divisor or mask.
 Open: whether any key outside the 15 needs K-B over K-A (a non-constant
 divisor or mask); whether `|` and `^` need a rule (the old prover has
 none: `binop` gives them only the type range).
+
+### c11 after attorney round 1 (2026-12-17)
+
+The attorney ruled the draft OVER-BUILT with counter-design K5:
+prover clauses R1a (`x % y ≤ y - 1` under `y ≥ 1`), R1b (`0 ≤ x % y`
+under `y ≥ 1` and `x ≥ 0`), R2, R3, R4 (`0 ≤ r` and the floor bound
+for a constant divisor or count), and the difference facts D1
+(`r - y ≤ -1`) and D2 (`r - m ≤ 0`); no Lean constructor, with
+core-language.md's gap row for these ops restated beside the verdict
+(:1311-1314 permits a slice or a stated gap). K-B over K-A is
+required: 11 lost keys need a register bound (map.h:57-112 `i = h %
+cap` into `__counted_by(cap)`; parson.c:625-626 `ix & (cell_capacity -
+1)`). R1c (`r ≤ x`) and D3 are cut; K-C's choice is uncited, and moot once
+the Lean slice is cut.
+
+Findings the next revision must answer: the draft's 382 is 820
+distinct lost subscript keys (808 locations), and 27, not 15, have an
+op in the index (12 more in lz4, lz4/test.c, heatshrink, stb_image);
+an op with no rule gives no value, not its type range, while the old
+prover gives the type range; a premise the facts do not show has no
+stated result; `unsigned x % 10` is negative in the one-width model
+for x ≥ 2^31, so a Lean slice would need unsigned ops. Parked: c11
+reaches 38 keys, and the loop fix (Ne prune) goes first.
