@@ -187,6 +187,20 @@ int forge_local(void) {
   return a4[x];
 }
 
+int forge_narrower_than_object(void) {
+  int *__bidi_indexable q;
+  __unsafe { q = __unsafe_forge_bidi_indexable(int *, a256, 4); }
+  return q[3];
+}
+
+int forge_single_widened(void) {
+  __unsafe {
+    int *__single s = __unsafe_forge_single(int *, a256);
+    int *__bidi_indexable q = s;
+    return q[3];
+  }
+}
+
 int record_copy_carries_local(void) {
   int x = 1;
   struct holder h = {&x};

@@ -1018,6 +1018,15 @@ against the old prover is a finding. Seeds 1-40, 50 functions each:
 0 gained, 0 crashes; the core proves 190 of the 334 functions the old
 prover proves (164 of them with k > 1).
 
+A forge's bounds (review round 66): `__unsafe_forge_bidi_indexable(T *,
+a, 4)` lowered as `assume bounds(a, 4) unsafe` on a's own register, and
+`assumeBounds` leaves a register that already has a value alone, so
+the forged pointer kept a's whole object and `q[3]` was proven where
+the run traps. A forge now lowers as the assume followed by `narrow a,
+4`, so its pointer has exactly the stated bounds; a `__single` forge
+narrows to one pointee, and a forge with neither (`__terminated_by`)
+is an unknown call. Census: no key changed; corpus unchanged.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
