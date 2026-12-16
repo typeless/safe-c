@@ -763,14 +763,12 @@ counter-design taken), on top of increment 1:
   visit cap. The redefinition drop is defensive: with it off, lit and
   every probe give the same verdicts, since the entry arm never
   carries a register the loop defines.
-- Open: a havoc the lowering puts in place of a value the function
-  computes (an unsequenced store's value) carries no derivation, so a
-  slot whose address it holds does not escape, and the core proves
-  `a[x]` after `int *p = a; (p = &x) == (p = &x); *p = 7;`. Each such
-  site must pass the computed operand to an unknown call, as the
-  promotion does; a havoc for a value from outside the function (a
-  record parameter's fields) needs none, and treating every pointer
-  havoc as derived from every slot costs 3,320 corpus keys.
+- An unsequenced store keeps its havoc value, and its computed value
+  goes to an unknown call, so a slot whose address it holds escapes:
+  with a bare havoc the core proved `a[x]` after `int *p = a;
+  (p = &x) == (p = &x); *p = 7;`. Treating every pointer havoc as
+  derived from every slot instead costs 3,320 corpus and 136 port keys, because a
+  record parameter's havoc fields then drop every cell.
 - Its soundness rests on review round 54's reading and a 2,000-program
   differential fuzz (no gained key at an executed out-of-bounds site),
   not on Lean: the cell, join and widening rules have no BoundsCore

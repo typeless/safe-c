@@ -142,3 +142,13 @@ int fam_store_reaches_neighbour(void) {
   g.f.d[0] = 7;
   return a[g.k];
 }
+
+// CHECK-NOT: gained {{.*}} 'a[x]'
+int unsequenced_pointer_store(void) {
+  int x = 0;
+  int a[4] = {0, 0, 0, 0};
+  int *p = a;
+  int same = (p = &x) == (p = &x);
+  *p = 7;
+  return a[x] + same;
+}

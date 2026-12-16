@@ -1511,6 +1511,8 @@ private:
                Unsequenced.Stores.count(UO)
                    ? havoc(T.getUnqualifiedType(), src(UO))
                    : New});
+    if (Unsequenced.Stores.count(UO))
+      emit(Call{newReg(src(UO)), Unknown{src(UO)}, {New}});
     emitWriteChecks(UO, Sub);
     return UO->isPrefix() ? New : Old;
   }
@@ -1931,9 +1933,10 @@ private:
     Operand V = lower(R);
     emitTerminatedAssign(BO, L);
     assumeInvariantBeforeWrite(L);
-    if (Unsequenced.Stores.count(BO))
+    if (Unsequenced.Stores.count(BO)) {
       storeHavoc(A, T, src(BO));
-    else if (isRecord(T))
+      emit(Call{newReg(src(BO)), Unknown{src(BO)}, {V}});
+    } else if (isRecord(T))
       copyLeaves(A, V, T, BO);
     else
       emit(Store{T.getUnqualifiedType(), A, V});
@@ -1998,6 +2001,8 @@ private:
     emitTerminatedAssign(CAO, L);
     emit(Store{UT, A,
                Unsequenced.Stores.count(CAO) ? havoc(UT, src(CAO)) : New});
+    if (Unsequenced.Stores.count(CAO))
+      emit(Call{newReg(src(CAO)), Unknown{src(CAO)}, {New}});
     emitWriteChecks(CAO, L);
     return New;
   }
