@@ -224,7 +224,7 @@ OVER-BUILT by one element and its guard rule unsound; J-A as revised:
 - J4. The name's value: a PointerValue when every arm reads as one; a
   null-or-bounds value guarded by the name itself only when every other
   arm holds constant 0 or a may-be-null value one of whose guards is the
-  arm's held term itself (a narrow's result, a zero-step add); any
+  arm's held term itself (restated after round 9, below); any
   other arm (no value, a nonzero constant, `p + k` of a may-be-null p)
   gives the name no value. The attorney's counter-example for the
   dropped condition: `T *q = c ? g : p + 1; if (q) q->v` with p null
@@ -266,11 +266,11 @@ by the round's findings:
 - J4's guard condition, restated: an arm may be may-be-null only when
   its held term is among its own value's guards: a narrow's result, or a
   loaded register its `assume bounds_or_null` guards by itself (the
-  cJSON.c:2550 case). No lowering emits a zero-step pointer add today,
-  and the prover's zero-step rule (adds the result's own term whatever
-  the source's guards hold) is unsound for `add (p + k), 0`; c10's
-  build makes that rule add the result's term only when the source's
-  guards hold the source's own term, the same condition as J4.
+  cJSON.c:2550 case). The prover's zero-step add rule (the result
+  joined its own guards whatever the source's guards held) was unsound
+  for `add (p + k), 0`; no lowering emits a zero-step pointer add, so
+  attorney round 10 judged a conditioned push over-cited, and the push
+  is removed: an add's result carries the source's guards only.
 - J7: a later join keeps another block's name entry only when present
   and equal on every arm, the rule the non-null set uses.
 - J8: "changes" is a present entry replaced by a different one;

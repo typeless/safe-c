@@ -3580,10 +3580,7 @@ private:
             T && std::holds_alternative<unsigned>(*T))
           Sum.OffsetTerm = T;
       if (M) {
-        MaybeNull Guarded{std::move(Sum), M->Guards};
-        if (Through)
-          Guarded.Guards.push_back(I.Result.Id + 1);
-        V = std::move(Guarded);
+        V = MaybeNull{std::move(Sum), M->Guards};
       } else {
         V = std::move(Sum);
       }
