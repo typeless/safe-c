@@ -1010,6 +1010,13 @@ its uses, so a term a pointer names is not redefined while the pointer
 lives. Census against the count range's: 195 lost keys gone (163
 subscript, 16 deref, 13 to-indexable, 3 member), none new lost or
 gained; corpus verdicts unchanged.
+1a's differential residual is `clang/utils/safe-c/fuzz/counted.ts`:
+random counted-buffer subscripts (six element types, seven count
+types, six index types, thirteen guards, eight index forms, loops and
+branches) compiled with `-safe-c-core-compare`, where a `gained` line
+against the old prover is a finding. Seeds 1-40, 50 functions each:
+0 gained, 0 crashes; the core proves 190 of the 334 functions the old
+prover proves (164 of them with k > 1).
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
