@@ -56,3 +56,40 @@ int offset_arm(int c, struct node g[2]) {
     return q->v;
   return 0;
 }
+
+void use_int(int);
+
+void reassigned_under_test(int k) {
+  int n = 0;
+  int *i = &n;
+  struct node *_Nullable a = 0;
+  for (int x = 0; x < k; x++) {
+    if (a)
+// COMPARE: compare gained member {{.*}}safe-c-core-join.c:[[@LINE+1]]:12 'a->v'
+      i = &a->v;
+    use_int(*i);
+    a = find();
+  }
+}
+
+void null_until_assigned(int k) {
+  int a[2] = {0};
+  int *_Nullable p = 0;
+  for (int x = 0; x < k; x++) {
+    if (p)
+// COMPARE: compare gained subscript {{.*}}safe-c-core-join.c:[[@LINE+1]]:15 'p[1]'
+      use_int(p[1]);
+    p = a;
+  }
+}
+
+struct item { struct item *_Nullable next; struct item *_Nullable child; };
+
+void each_of_no_array(void) {
+  struct item *_Nullable array = 0;
+  struct item *_Nullable element = 0;
+// COMPARE: compare gained member {{.*}}safe-c-core-join.c:[[@LINE+1]]:33 'array->child'
+  for (element = (array != 0) ? array->child : 0; element != 0;
+       element = element->next)
+    ;
+}

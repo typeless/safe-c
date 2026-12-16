@@ -3471,7 +3471,7 @@ private:
     case Cmp::Eq:
       return le(St, X, Y, Zero0) && le(St, Y, X, Zero0);
     case Cmp::Ne:
-      return true;
+      return !(provesLE(St, X, Y, Zero0) && provesLE(St, Y, X, Zero0));
     }
     llvm_unreachable("every comparison is handled");
   }
@@ -3689,6 +3689,12 @@ private:
   }
   void inst(const Narrow &I) {
     Value P = value(I.Pointer), N = value(I.Size);
+    if (const auto *Null = std::get_if<Interval>(&P);
+        Null && Null->Lo && Null->Hi && Null->Lo->isZero() &&
+        Null->Hi->isZero()) {
+      define(I.Result, exactly(llvm::APInt(ProofBits, 0)));
+      return;
+    }
     const auto *M = std::get_if<MaybeNull>(&P);
     const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
     const auto *Count = std::get_if<Interval>(&N);
@@ -3907,6 +3913,9 @@ private:
           std::optional<State> E = S;
           if (E && Facts && !compare(*E, Kind, *X, *Y))
             E.reset();
+          if (E && X && Y && C.Type->isPointerType() && Kind == Cmp::Ne &&
+              !compare(*E, Kind, *X, *Y))
+            E.reset();
           if (E && Tested && Kind == Cmp::Ne)
             E->NonNull.insert(*Tested);
           for (const Shift &Sh : Pending)
@@ -4101,9 +4110,10 @@ private:
   }
 
   /// J3-J4: the hull of the values the arms hold for name N, each read in
-  /// its own state: a pointer, constant 0 (null), or a value that may be
-  /// null and is guarded by the held term itself; any other arm gives no
-  /// value. The hull may be null, guarded by N, when any arm may be.
+  /// its own state: a pointer, null (constant 0, or a register whose value
+  /// is exactly 0), or a value that may be null and is guarded by the held
+  /// term itself; any other arm gives no value. The hull may be null,
+  /// guarded by N, when any arm may be.
   std::optional<Value>
   nameHull(unsigned N,
            llvm::ArrayRef<std::pair<const State *, Term>> Arms) const {
@@ -4118,6 +4128,12 @@ private:
       }
       Value V = valueOf(*St, T);
       PointerValue P;
+      if (const auto *Null = std::get_if<Interval>(&V);
+          Null && Null->Lo && Null->Hi && Null->Lo->isZero() &&
+          Null->Hi->isZero()) {
+        MayBeNull = true;
+        continue;
+      }
       if (const auto *PV = std::get_if<PointerValue>(&V)) {
         P = *PV;
       } else if (const auto *M = std::get_if<MaybeNull>(&V);
