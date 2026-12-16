@@ -138,3 +138,71 @@ proof; the join of the set is intersection; per shape, a print-core or
 census case; reassignment or escape between test and use rejected; a
 load from a local whose address escaped has no held term, so F6's
 30,922 includes keys A does not reach.
+
+## c10, a pointer held in a cell across a join (draft 2026-12-17)
+
+Problem: at a join, a cell whose arms hold different terms gets a
+name (SemaSafeCCore.cpp `join`, `nameFor`), and the join gives a name
+integer facts (difference bounds against its arms' terms and
+constants) but no pointer value. A check on a pointer read from such a
+cell has no bounds. A temporary probe at `inst(Check)` (run once over
+the census at 62c5d72 and removed) attributed the 14,054 lost keys:
+5,852 check a pointer whose term is a join name (2,699 deref, 2,530
+member, 599 to-single, the rest subscript); 1,252 have no value at all,
+most a conversion's `narrow` of such a name (`c ? p : q` converted to
+`__bidi_indexable`); 5,588 are not a pointer's bounds (3,754 call-site
+conditions, P4; term-from-indexable, inv-write, term-step, ctype,
+pre); 899 have bounds that do not reach (`within`); 463 are a
+may-be-null value with no test.
+
+Samples: `int *p = y ? &y : u; *p` (attack4 a-25); `for (q = &a; q;
+q = q->up) use(q->v)` (a-39); cJSON's `while (tail && tail->next) tail
+= tail->next;` (cJSON.c:379); `T *_Nullable n = 0; ... n = calloc(...);
+if (!n) ...` (F6's 6,268 null-then-assigned keys).
+
+Requirement: core-language.md:469-471, zero lost keys with ownership
+on; soundness against the semantics (:190-191).
+
+Facts:
+- G1. Lean needs no rule: an assertion is any predicate on the state,
+  and `OkT .br` asks the target's assertion of each arm, so a join's
+  assertion may be any predicate every arm implies; a hull of the arms'
+  pointer values is one. The obligation is the C++ instance (D1).
+- G2. A name is not a register, so a value for it lives in the State,
+  per block and per fixpoint sweep, as the difference bounds do.
+- G3. The arms' pointer values are relative to their own terms (offset
+  from the pointer, size from the pointer); arms may point into
+  different objects, so only the relative shape joins: offset interval
+  hull, size the least of the arms' sizes when each is a constant.
+- G4. An arm holding constant 0 is null; an arm whose value is
+  null-or-bounds is non-null only where its term is in that arm's
+  non-null set (c9).
+- G5. A loop head joins the entry arm with back edges whose names are
+  the head's own (`isNameOf`), so a value for a name must reach a
+  fixpoint (widening, as `widenAt` does for the bounds).
+
+Candidates:
+- J-A, a State map from a name to a pointer value. At a join, each
+  arm's held term gives its value in that arm (its PointerValue, a
+  null-or-bounds value with the arm's non-null set deciding, constant
+  0 as null); the name gets the hull: a PointerValue when no arm may be
+  null, else a null-or-bounds value guarded by the name itself, and the
+  name enters the joined non-null set only when every arm shows its
+  term non-null. Equality, join and widening carry the map; a loop
+  head's name drops its value and its non-null mark when a sweep
+  changes an arm.
+- J-B, the type's own fact for a `__single` cell only: a name whose
+  cell type is `T *__single` gets null-or-`sizeof T` (link 6), with no
+  arm values read. Reaches no `__bidi_indexable` local, which is the
+  default for a local pointer under -fbounds-safety.
+- J-C, a phi in the core: the lowering gives a join block an explicit
+  `r := phi(a, b)` per cell the arms write differently, and the prover
+  rules for it read the arms' register values. A new core form (C2:
+  added only where a construct cannot lower without it) and a Lean
+  step.
+
+Open: the RED pair (a test before a loop, an advance inside with no
+new test, then a use: rejected; a walk tested in the loop condition:
+proven); whether the 1,252 no-value keys follow from J-A through the
+conversion's narrow; whether the parson count range (c9's open item)
+rides on the same guard.
