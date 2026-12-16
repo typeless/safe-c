@@ -941,8 +941,10 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   link 1, tested by lit, as the other `check bounds` kinds are. A cell
   that holds a pointer is covered for stores and loads: those
   BoundsCoreCells rules hold for any property of the cell's value
-  (`CellHolds`). The C++ join gives a cell whose arms differ a name,
-  which has no pointer value, so no pointer hull is needed.
+  (`CellHolds`). The C++ join gives a cell whose arms differ a name;
+  since C10 a name has a pointer value, the hull of its arms' values,
+  which needs no Lean rule: an assertion is any predicate on the state,
+  and `OkT .br` asks the target's assertion of each arm.
 
 Increment 3, built so far. P2's base rule (2026-12-17): an `assume
 bounds(p, n)` with a constant n gives p n bytes from offset zero, in
@@ -1117,6 +1119,43 @@ counted declaration and at a promotion alike (`exceedsLargestObject`),
 a two-argument `alloc_size` product included (review round 75), and
 both keys are gone. A use before the test, and an arm
 that reaches a join untested, stay lost.
+
+C10, built (increment-4-encodings.md, c10 after attorney rounds 8-11
+and the ch3 verdict): a join name gets a pointer value in one table
+beside `Values`, written at the name's join (and at `widenAt`'s
+rename) as the hull of the values its arms' held terms have in their
+own states: offset interval hull, least constant size, and null or
+those bounds, guarded by the name itself, when an arm holds constant 0
+or a may-be-null value guarded by its own held term; any other arm (no
+value, a nonzero constant, `p + k` of a may-be-null p) gives no value.
+An entry is unset, held or dropped; a held entry whose hull changes is
+dropped for the run, and a change sets a flag `fixpoint` reads. A null
+test admits a name, so `if (q)` on a joined cell marks it, and a
+block's own names leave the non-null intersection at its join. Census
+against the run before (tmp.uwkaNTJFJb): 5,028 lost keys gone (2,541
+member, 1,845 deref, 609 to-single, 23 to-indexable, 10 subscript), no
+new lost key, 13,764 new gained keys (11,903 member, 1,832 to-single,
+18 to-indexable, 6 subscript, 5 deref); 9,026 lost and 14,124 gained
+keys remain (counted per translation unit; 13,662 distinct sites).
+13,631 sites are in the generated attack4 fz-* programs, whose loops
+test a nullable local (`if(a)use(a->v)`, `if(h3&&h3->head)`,
+`for(...;b;...)`, `if(a)free(_Take(a->next))`) or convert it under the
+conversion's own null test (`v.p=a`); 12,396 sites have the test on the
+access's line, and the rest were sampled and sorted into those shapes.
+The 31 others, each read: cJSON's `set_tail(parent, last)` after `if
+(last != NULL)` and `cJSON_Delete(item)` after `goto fail` and `if
+(item != NULL)` (5 to-single sites, 10 counting the tests' spelling
+`tests/../cJSON.c`); cJSON's tests' common.h:102
+to-indexable of `content` after its null test (C9's `content[read_chars]`
+function); holes blind2 alloca_vs2.c `q ? q[0] : 9`, q null or a
+16-byte `alloca` block; spatial g0044, g0064, g1006, g1167 `(i?a:a)[i]`
+with a `_Bool` index into at least 3 elements; and 15 attack4 and
+spatial programs that test a joined local before `*q`, `q->v`,
+`e[0]` (e null or a 1-element array), `_Take(k->next)` or a
+`__single` conversion, or convert a conditional of null and an address
+or of two string literals (size the shorter). Several of those programs
+are temporal holes (a use after `free`), outside bounds. The old prover
+loses a pointer at a join; these are its gap, not the core's trust.
 
 A null-checking promotion's count (review round 71): the lowering
 still emitted the count's range assume (`n >= 0`, `n * k` within the

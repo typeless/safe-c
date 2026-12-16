@@ -3004,6 +3004,11 @@ class Prover {
   std::map<std::pair<unsigned, Cell>, unsigned> NameIds;
   std::vector<unsigned> NameBlock;
   std::vector<bool> HasNames;
+  /// c10: a join name's value, the hull of the values its join's arms
+  /// hold: absent while unset, a pointer value while held, and
+  /// std::monostate once dropped for the run.
+  llvm::DenseMap<unsigned, Value> NameValues;
+  bool NameValuesChanged = false;
   llvm::DenseMap<uint64_t, llvm::SmallVector<int64_t, 4>> Thresholds;
   std::vector<std::optional<State>> In;
   std::vector<unsigned> Changes;
@@ -3283,6 +3288,7 @@ private:
         }
         Changed |= runBlock(B);
       }
+      Changed |= std::exchange(NameValuesChanged, false);
       if (!Changed)
         break;
     }
@@ -3350,11 +3356,16 @@ private:
     if (const auto *K = std::get_if<llvm::APInt>(&T))
       return exactly(*K);
     unsigned V = std::get<unsigned>(T);
+    const Value *Known = nullptr;
     if (!isName(V))
-      if (const auto *P = std::get_if<PointerValue>(&Values[V - 1]))
+      Known = &Values[V - 1];
+    else if (auto It = NameValues.find(V); It != NameValues.end())
+      Known = &It->second;
+    if (Known)
+      if (const auto *P = std::get_if<PointerValue>(Known))
         return *P;
-    if (!isName(V))
-      if (const auto *M = std::get_if<MaybeNull>(&Values[V - 1])) {
+    if (Known)
+      if (const auto *M = std::get_if<MaybeNull>(Known)) {
         for (unsigned G : M->Guards)
           if (St.NonNull.count(G))
             return M->Bounds;
@@ -3894,7 +3905,7 @@ private:
     for (auto [Var, K] : {std::pair(&X, &Y), std::pair(&Y, &X)}) {
       const auto *V = std::get_if<unsigned>(Var);
       const auto *C = std::get_if<llvm::APInt>(K);
-      if (V && C && C->isZero() && *V != Zero && !isName(*V))
+      if (V && C && C->isZero() && *V != Zero)
         return *V;
     }
     return std::nullopt;
@@ -3987,6 +3998,10 @@ private:
       }
       unsigned N = nameFor(B, C);
       J.Cells[C] = N;
+      llvm::SmallVector<std::pair<const State *, Term>, 4> Held2;
+      for (unsigned I = 0; I < Arms.size(); ++I)
+        Held2.push_back({Arms[I], Held[I]});
+      setNameValue(N, nameHull(N, Held2));
       Phis.push_back({N, std::move(Held)});
     }
     std::optional<Facts> Hull;
@@ -4060,9 +4075,94 @@ private:
     if (!closeFacts(J.Bounds))
       return std::nullopt;
     for (unsigned V : Arms[0]->NonNull)
-      if (llvm::all_of(Arms, [&](const State *A) { return A->NonNull.count(V); }))
+      if (!isNameOf(B, V) &&
+          llvm::all_of(Arms, [&](const State *A) { return A->NonNull.count(V); }))
         J.NonNull.insert(V);
     return J;
+  }
+
+  /// J3-J4: the hull of the values the arms hold for name N, each read in
+  /// its own state: a pointer, constant 0 (null), or a value that may be
+  /// null and is guarded by the held term itself; any other arm gives no
+  /// value. The hull may be null, guarded by N, when any arm may be.
+  std::optional<Value>
+  nameHull(unsigned N,
+           llvm::ArrayRef<std::pair<const State *, Term>> Arms) const {
+    std::optional<PointerValue> H;
+    bool MayBeNull = false;
+    for (const auto &[St, T] : Arms) {
+      if (const auto *K = std::get_if<llvm::APInt>(&T)) {
+        if (!K->isZero())
+          return std::nullopt;
+        MayBeNull = true;
+        continue;
+      }
+      Value V = valueOf(*St, T);
+      PointerValue P;
+      if (const auto *PV = std::get_if<PointerValue>(&V)) {
+        P = *PV;
+      } else if (const auto *M = std::get_if<MaybeNull>(&V);
+                 M && llvm::is_contained(M->Guards, std::get<unsigned>(T))) {
+        P = M->Bounds;
+        MayBeNull = true;
+      } else {
+        return std::nullopt;
+      }
+      if (!H) {
+        H = PointerValue{P.Offset, P.Size, std::nullopt, std::nullopt};
+        continue;
+      }
+      auto Low = [](const std::optional<llvm::APInt> &A,
+                    const std::optional<llvm::APInt> &B) {
+        return A && B ? std::optional(A->slt(*B) ? *A : *B) : std::nullopt;
+      };
+      auto High = [](const std::optional<llvm::APInt> &A,
+                     const std::optional<llvm::APInt> &B) {
+        return A && B ? std::optional(A->sgt(*B) ? *A : *B) : std::nullopt;
+      };
+      H->Offset = Interval{Low(H->Offset.Lo, P.Offset.Lo),
+                           High(H->Offset.Hi, P.Offset.Hi)};
+      if (P.Size.slt(H->Size))
+        H->Size = P.Size;
+    }
+    if (!H)
+      return std::nullopt;
+    if (MayBeNull)
+      return Value(MaybeNull{std::move(*H), {N}});
+    return Value(std::move(*H));
+  }
+
+  /// J8: an unset entry takes its first hull; a held entry whose hull
+  /// differs, or gives no value, is dropped for the run.
+  void setNameValue(unsigned N, std::optional<Value> Hull) {
+    auto It = NameValues.find(N);
+    if (It != NameValues.end() &&
+        std::holds_alternative<std::monostate>(It->second))
+      return;
+    if (It == NameValues.end()) {
+      if (Hull) {
+        NameValues[N] = std::move(*Hull);
+        NameValuesChanged = true;
+      }
+      return;
+    }
+    auto SamePointer = [](const PointerValue &A, const PointerValue &B) {
+      return A.Offset.Lo == B.Offset.Lo && A.Offset.Hi == B.Offset.Hi &&
+             A.Size == B.Size;
+    };
+    bool Same = false;
+    if (Hull) {
+      const auto *AP = std::get_if<PointerValue>(&It->second);
+      const auto *BP = std::get_if<PointerValue>(&*Hull);
+      const auto *AM = std::get_if<MaybeNull>(&It->second);
+      const auto *BM = std::get_if<MaybeNull>(&*Hull);
+      Same = (AP && BP && SamePointer(*AP, *BP)) ||
+             (AM && BM && SamePointer(AM->Bounds, BM->Bounds));
+    }
+    if (Same)
+      return;
+    It->second = std::monostate{};
+    NameValuesChanged = true;
   }
 
   /// New widened against Old at loop head B: a cell keeps its operand only
@@ -4078,6 +4178,7 @@ private:
       }
       if (!(O->second == It->second)) {
         unsigned N = nameFor(B, It->first);
+        setNameValue(N, nameHull(N, {{&Old, O->second}, {&New, It->second}}));
         alias(New, N, It->second);
         alias(Before, N, O->second);
         It->second = N;
