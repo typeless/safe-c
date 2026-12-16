@@ -757,6 +757,11 @@ counter-design taken), on top of increment 1:
   visit cap. The redefinition drop is defensive: with it off, lit and
   every probe give the same verdicts, since the entry arm never
   carries a register the loop defines.
+- Its soundness rests on review round 54's reading and a 2,000-program
+  differential fuzz (no gained key at an executed out-of-bounds site),
+  not on Lean: the cell, join and widening rules have no BoundsCore
+  rule yet; only the escape set is Lean's (Esc.Closed). The Lean item
+  above is what closes that gap.
 - Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
   lost with ownership on): W1 :32-37 early_return, W2 :22-29 for_loop,
   W3 :95-102 local_pointer, W4 :598-605 fill_to_guarded_count, and a
