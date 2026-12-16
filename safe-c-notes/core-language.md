@@ -1,11 +1,11 @@
 # A core language for the bounds prover (design)
 
-Status, 2026-12-16: design, revision 4, not built. It replaces the
+Status, 2026-12-16: design, revision 5, not built. It replaces the
 language of bounds-memory-model.md (kept as the record of the
 attorney's rounds 1-3 on it); that note's flat address space and
 allocator carry over. Revision 2 answered the design attorney's round 1
 and recorded the surface comparison's verdicts; revisions 3 and 4 answer
-rounds 2 and 3 (Decisions, below).
+rounds 2 to 4 (Decisions, below).
 
 The user's decisions that open it, 2026-12-16, verbatim:
 
@@ -120,12 +120,13 @@ Two layers: the core language, and a logic over it.
     runs that body. A call to a function with no body checks its
     `_Pre`, may write any memory a pointer may reach, returns a `havoc`
     value, and assumes its `_Post` (static-bounds.md:498-499).
-  - `r := call_indirect σ(fp, args)`: σ is the pointer's function type
-    with its contract, empty when it has none; the call acts as a call
-    to a function with no body and σ's contract.
+  - An indirect call lowers to a `call` of a function with no body that
+    the lowering declares with the pointer type's contract
+    (static-bounds.md:227-230), with the pointer among its arguments.
   - The lowering's default for anything it does not classify
-    (static-bounds.md:565-568) is a call to a function with no body and
-    no contract, with each lvalue operand passed by its address.
+    (static-bounds.md:565-568) is a `call` of one function `unknown`
+    with no body and no contract, with each lvalue the construct may
+    write passed by its address.
   - `assume φ ⟨source⟩`: φ holds here; source is one of type range,
     count annotation, `_Pre` at entry, `_Post` after a call, struct
     invariant, loop invariant, library fact, `__unsafe`.
@@ -145,10 +146,10 @@ syntax):
 | volatile, atomic | `havoc` on read; an atomic read-modify-write as an unclassified operation until classified |
 | C++ constructor, destructor, temporary | calls on the object's slot (the CFG's implicit and temporary destructors) |
 | C++ `throw`, `try`, `catch` | the throw stores a flag in a global and returns; each call site in a try or with destructors pending loads the flag and branches to its landing block |
-| C++ virtual call, function pointer | `call_indirect` through the loaded pointer |
+| C++ virtual call, function pointer | a `call` of a function with no body and the pointer type's contract, the loaded pointer among its arguments |
 | C++ `new`, `delete` | calls to `operator new`/`delete`, code in the core over the arena |
 | C++ references, lambdas, templates | pointers; a closure record and a call; instantiated code only |
-| Objective-C message send, block call | `call_indirect` with the method's or block's signature |
+| Objective-C message send, block call | the same, with the method's or block's signature |
 | ARC retain, release, autorelease pool | calls (no bounds effect on integer bytes; ownership is another model) |
 | `@try`, `@catch` | the flag form, as C++ |
 | non-fragile ivar | a load of the ivar's offset global, then pointer arithmetic |
@@ -163,16 +164,18 @@ and soundness against the semantics: an accepted program reaches no
 `check` that fails. The escape set is computed over the core's
 instructions: an address derived from a slot is the result of `slot s`
 or of an `op` or `narrow` on a derived address; the slot escapes when
-a derived address is stored as a value, passed to a call, returned, or
-compared. The escape set bounds the may-write set of a call and of a
-store through a pointer.
+a derived address is stored as a value, passed to a call or returned.
+The escape set bounds the may-write set of a call and of a store
+through a pointer. Every call is reasoned by its callee's contract, as
+Bounds.lean's call rule: its may-write set is the memory a pointer may
+reach, and a body is proven against its contract.
 
 ## Build order (C1)
 
 1. Lean: the core, its semantics, the escape set, layer 2 for slice 1,
    the switches and holes, an accepted program.
 2. C++ in Sema: the core's data types and the lowering of C from the
-   CFG, `call_indirect` with contracts included (function pointers in
+   CFG, indirect calls with contracts included (function pointers in
    safe-c-static-bounds-objects.c:105, :162; contracts on
    function-pointer types in safe-c-contract-type-identity.c:9-11); a
    `-cc1` flag that prints the core; a lit test for each C lowering row
@@ -195,14 +198,16 @@ approved option A; D1 keeps the logic able to host the checker.
 
 Slice 1, the fragment: bytes, slots, registers, `op`, `narrow`, `load`,
 `store`, `slot`, `havoc`, `call`, `assume`, `check`, `br`, `cond_br`,
-`ret`; the allocator; the escape set.
+`ret`; a call's contract, checked before it and assumed after it; the
+allocator; the escape set.
 
 Later slices, the rest of option A (bounds-memory-model.md, Scope):
-`call_indirect` with σ's contract; the annotation rules (a contract
-checked at a call and assumed after it, a loop invariant, a count
-annotation); struct invariant rules 1-5; the C library lists
-(static-bounds.md:494-498); a fresh allocation and `_Take`/`_Set`
-(:512-519); `free`; with build step 4, the flag form.
+the other annotation rules (a loop invariant, a count annotation);
+struct invariant rules 1-5; the C library lists
+(static-bounds.md:494-498); a store that writes only pointers keeps
+integer facts (static-bounds.md:500-502), under trusted link 4; a fresh
+allocation and `_Take`/`_Set` (:512-519); `free`; with build step 4,
+the flag form.
 
 ## Faults
 
@@ -215,14 +220,16 @@ other, so the two string faults fall under the same rules:
 |---|---|
 | a pointer write drops the paths through that pointer | fact_on_star_q_outlives_q_increment |
 | a store to a slot drops the facts read through any pointer that may reach it | deref_after_redeclaration, local_redeclared, deref_after_literal, deref_after_struct_assignment |
-| a call to a function with no body, or a store through a pointer, drops every fact on memory a pointer may reach (escaped slots, globals, the arena) | field_of_array_after_call, field_of_array_after_store, read_after_atomic_store, step_after_atomic_store |
+| a call drops every fact on memory a pointer may reach (escaped slots, globals, the arena) | field_of_array_after_call, read_after_atomic_store, step_after_atomic_store |
+| a store through a pointer drops every fact on memory that pointer may reach, escaped slots included | field_of_array_after_store |
 
 Lowering faults, 10: deref_after_union_redeclaration, the eight VLA
 faults (three `sizeof` operands the escape walk skipped, five
 expressions the CFG leaves out), volatile_pointee. Each was a syntax
 form a walk or an arm missed; the core has no syntax form to miss,
 since the escape set is computed over instructions. What the lowering
-must get right is that it emits every evaluated operation at the type
+must get right is that it emits every evaluated operation, and every
+lvalue an unclassified construct may write, at the type
 it accesses. Each gets a lit test of the lowering (step 2), not a hole.
 This diverges from the soundness map's "Each fault in section 5 becomes
 a rule that the proof needs, with a hole theorem": those 10 have no rule
@@ -238,7 +245,8 @@ in the core's proof to switch off.
    are meant to keep it.
 4. Sema's punning ban: no integer load reads the bytes of a stored
    pointer, and no pointer store overlaps bytes an integer fact reads.
-   It is a premise of the main theorem.
+   It is a premise of the theorem for the rule of static-bounds.md:500-502
+   in its later slice.
 5. The prover's facts satisfy layer 2.
 6. Each `assume` with no `check` that proves it: library facts,
    `__unsafe`, `_Post` of an external function. The list of such
@@ -246,8 +254,8 @@ in the core's proof to switch off.
 
 ## Decisions
 
-Surface comparison, 2026-12-16 (dispatch on core-language.md at
-40cb91f):
+Surface comparison, 2026-12-16 (D1 and D2 from the dispatch on
+core-language.md at 40cb91f; D3 from the second, on e409781):
 
 - D1, layers: predicates proven sound; the prover's atoms are meant to
   be an instance of them, which is not built. Over atoms only: "the soundness theorem covers
@@ -292,4 +300,8 @@ switch per fault (now one per rule). Round 2 (71cb436), cut in revision
 3: layer 3, the checker and its build step, the back-edge test,
 promotion. Round 3 (e409781), cut in revision 4: `effect` (a call to a
 function with no body covers it) and its rule, merged with the call
-rule.
+rule. Round 4 (8909ff5), cut in revision 5: `call_indirect` and σ (an
+indirect call is a `call` of a function with no body and the type's
+contract), "compared" in the escape set; the punning premise moves to
+the slice of the rule it serves; the call rule is split again by cause
+into a call rule and a store rule.
