@@ -896,8 +896,11 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   (Sema only stops the missing-nullability warning, SemaType.cpp
   :4667-4673); NullabilitySafety decides it from the declaration
   (`unannotatedMeansNonnull`, NullabilitySafety.cpp:2425-2435, for a
-  field or a return; `unannotatedParamsAreNonnull` for parameters), so
-  the lowering asks the same predicate, shared, not a copy. A local has
+  field or a return; for a parameter, the per-parameter judgment at
+  NullabilitySafety.cpp:2369-2370: the default applies, the parameter
+  has no null default argument, and the callee's definition does not
+  test it against null), so the lowering asks the same predicate,
+  shared, not a copy. A local has
   no declared nullability and gets no assume. A parameter also gets
   the assume at entry: a later load of its slot reads the held cell,
   so it resolves to the parameter's register, defined at entry (P2's
@@ -924,7 +927,10 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   5 member keys); a relation with an unknown count beyond x - y <= c;
   a `bound` instruction and comparisons as values (c5).
 - Lean: P2 and P3 use the existing `assume` rule; P3's trust is one
-  line in the trusted links (a non-null `T *__single` points at a T),
+  line in the trusted links (a non-null `T *__single` points at a T,
+  and a pointer field the declaration makes non-null holds a pointer
+  when read, which assumes no zeroed or uninitialised struct reaches a
+  read of it),
   and P2's count range is the count source's second premise (an
   object's size fits `ptrdiff_t`). P1 needs the monotonicity law over
   `wrap` as a lemma. P4's leaf translation against CodeGen is trusted
