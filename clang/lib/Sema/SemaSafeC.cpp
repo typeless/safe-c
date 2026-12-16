@@ -718,6 +718,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"invariant-union", SafeCError,
      "%0 holds %1, which has an invariant, so it cannot be in a union: a write "
      "to another member would change its fields without the check"},
+    {"invariant-volatile", SafeCError,
+     "this copies %0, which holds an invariant, out of volatile memory, where "
+     "its fields can change without the check; read the fields one by one "
+     "into a struct whose invariant is then checked, or drop volatile"},
     {"invariant-note-bytes", SafeCNote,
      "%0 has an invariant (_Invariant), so its bytes change only through "
      "checked writes to its fields"},
@@ -3104,6 +3108,10 @@ public:
   }
 
   bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
+    if (ICE->getCastKind() == CK_LValueToRValue &&
+        ICE->getSubExpr()->getType().isVolatileQualified() &&
+        safeCInvariantIn(S.Context, ICE->getType()))
+      S.SafeCDiag(ICE->getExprLoc(), "invariant-volatile") << ICE->getType();
     if (ICE->getCastKind() == CK_LValueToRValue &&
         safec::holdsSync(S.Context, ICE->getType()))
       S.SafeCDiag(ICE->getExprLoc(), "sync-copy") << ICE->getType();
