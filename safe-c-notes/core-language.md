@@ -1027,6 +1027,21 @@ the run traps. A forge now lowers as the assume followed by `narrow a,
 narrows to one pointee, and a forge with neither (`__terminated_by`)
 is an unknown call. Census: no key changed; corpus unchanged.
 
+P3, parameter entry (built): NullabilitySafety's per-parameter
+judgment is now the free function `paramNonnullByDefault`, beside
+`isNonnullType` and `unannotatedMeansNonnull` (c8's C4), and the
+lowering asks it at entry: under `-fnullability-safety` a `__single`
+parameter with no bounds attribute, a pointee of fixed size, and a
+declaration that makes it non-null gets `assume bounds(p, sizeof(T))
+single`. A count fact on a register that already has bounds now
+replaces them, since a flexible array member's count reaches past the
+struct it is reached from: without that, `f->s` through such a
+parameter lost its to-indexable key (corpus c037.c). Census against
+the run before P3: 2,911 lost keys gone (1,479 to-single, 1,297
+member, 125 subscript, 8 deref, 2 to-indexable), no new lost key, one
+gained key (zlib trees.c:661 `s->depth[node]`: node <= 2 and depth has
+573 elements). Call results and loaded fields are not built.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -1199,7 +1214,10 @@ condition is false):
    `__unsafe`, `_Post` of a function with no body (the semantics keeps
    only the runs that meet it; an indirect call's target is such a
    function in the model, and the contract-identity rule is the reason
-   in C), `_Pre` at entry of a function a caller outside the core calls.
+   in C), `_Pre` at entry of a function a caller outside the core calls,
+   and `single`: a `T *__single` parameter its declaration makes
+   non-null points at a whole T (NullabilitySafety's judgment, which a
+   caller's argument check enforces).
    The list of such
    `assume`s in a function is its trust inventory.
 

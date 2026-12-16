@@ -163,6 +163,25 @@ bool hasExplicitNullabilityAnnotations(const Decl *D);
 bool isNullabilitySafetyOptedIn(const Decl *D,
                                 const NullabilitySafetyOptions &Options);
 
+/// Whether \p Ty is explicitly _Nonnull.
+bool isNonnullType(QualType Ty);
+
+/// Whether the nonnull default holds the callers of \p Callee to pass a
+/// non-null pointer for its unannotated parameter \p Index: the default is
+/// nonnull, \p Callee is not a lambda's call operator and neither it nor its
+/// canonical declaration is in a system header, the parameter has no null
+/// default argument, and the definition, if this TU has it, does not test the
+/// parameter against null. \p Summaries may be null.
+bool paramNonnullByDefault(const FunctionDecl *Callee, unsigned Index,
+                           const NullabilitySafetyOptions &Options,
+                           const NullabilitySafetySummaries *Summaries);
+
+/// Whether the unannotated pointer type \p Ty of the return or field \p D
+/// means _Nonnull: the default is nonnull, \p D is outside system headers and
+/// is not a lambda's call operator. Locals carry no declared nullability.
+bool unannotatedMeansNonnull(QualType Ty, const Decl *D,
+                             const NullabilitySafetyOptions &Options);
+
 const Decl *getNullabilitySafetyDefinition(const Decl *D);
 
 /// Analyze every opted-in function definition in \p TU that \p Filter

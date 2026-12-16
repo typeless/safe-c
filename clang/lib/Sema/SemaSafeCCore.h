@@ -101,6 +101,7 @@ enum class AssumeSource {
   LoopInvariant,
   LibraryFact,
   Unsafe,
+  Single,
 };
 
 /// What a register, a slot or a global lowers.

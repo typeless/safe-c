@@ -704,10 +704,64 @@ static bool isExplicitlyNullableType(QualType Ty) {
   return Nullability && *Nullability == NullabilityKind::Nullable;
 }
 
-/// Whether a declared type is explicitly _Nonnull.
-static bool isNonnullType(QualType Ty) {
+bool clang::isNonnullType(QualType Ty) {
   NullabilityKindOrNone Nullability = Ty->getNullability();
   return Nullability && *Nullability == NullabilityKind::NonNull;
+}
+
+/// Under -fnullability-default=nonnull an unannotated pointer parameter
+/// means _Nonnull, the same reading the callee's own body gets (it may
+/// dereference the parameter unchecked), so the call site is held to it.
+/// System headers are left unspecified, as Sema leaves them when it applies
+/// the default. A lambda's body is right here, and its unannotated parameters
+/// already read as non-null inside it; its call sites are left as they were.
+/// An unannotated parameter whose default argument is null plainly accepts
+/// null (void reset(T * = nullptr)). A parameter the callee's definition in
+/// this TU tests against null accepts null by the callee's own code.
+bool clang::paramNonnullByDefault(const FunctionDecl *Callee, unsigned Index,
+                                  const NullabilitySafetyOptions &Options,
+                                  const NullabilitySafetySummaries *Summaries) {
+  if (Options.DefaultNullability != NullabilityKind::NonNull ||
+      Index >= Callee->getNumParams())
+    return false;
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(Callee))
+    if (MD->getParent()->isLambda())
+      return false;
+  ASTContext &Ctx = Callee->getASTContext();
+  const SourceManager &SM = Ctx.getSourceManager();
+  if (SM.isInSystemHeader(Callee->getLocation()) ||
+      SM.isInSystemHeader(Callee->getCanonicalDecl()->getLocation()))
+    return false;
+  const ParmVarDecl *Param = Callee->getParamDecl(Index);
+  if (Param->getType()->getNullability())
+    return false;
+  if (Param->hasDefaultArg() && !Param->hasUninstantiatedDefaultArg() &&
+      !Param->hasUnparsedDefaultArg())
+    if (const Expr *Def = Param->getDefaultArg())
+      if (Def->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull))
+        return false;
+  const FunctionDecl *Def = Callee->getDefinition();
+  if (!Def)
+    return true;
+  return !(Summaries ? Summaries->definitionNullTestsParam(Def, Index)
+                     : functionNullTestsParam(Def, Index));
+}
+
+/// Under -fnullability-default=nonnull, an unannotated pointer return type
+/// or struct field outside system headers means _Nonnull, like parameters
+/// above. Locals are not covered: they carry no declared nullability and are
+/// tracked by the flow state instead.
+bool clang::unannotatedMeansNonnull(QualType Ty, const Decl *D,
+                                    const NullabilitySafetyOptions &Options) {
+  if (Options.DefaultNullability != NullabilityKind::NonNull || !D)
+    return false;
+  if (auto K = Ty->getNullability(); K && *K != NullabilityKind::Unspecified)
+    return false;
+  if (const auto *MD = dyn_cast<CXXMethodDecl>(D))
+    if (MD->getParent()->isLambda())
+      return false;
+  return !D->getASTContext().getSourceManager().isInSystemHeader(
+      D->getLocation());
 }
 
 struct ExplicitCastInfo {
@@ -2015,7 +2069,6 @@ public:
     if (!Ctor)
       return;
     const auto *NNAttr = Ctor->getAttr<NonNullAttr>();
-    bool UnannotatedIsNonnull = unannotatedParamsAreNonnull(Ctor);
     for (unsigned I = 0, N = std::min(CE->getNumArgs(), Ctor->getNumParams());
          I < N; ++I) {
       const ParmVarDecl *Param = Ctor->getParamDecl(I);
@@ -2023,8 +2076,7 @@ public:
         continue;
       if (isNonnullType(Param->getType()) || (NNAttr && NNAttr->isNonNull(I)))
         checkNonnullParamArg(CE->getArg(I), Param);
-      else if (UnannotatedIsNonnull && isNonnullByDefault(Param) &&
-               !calleeNullTestsParam(Ctor, I))
+      else if (paramNonnullByDefault(Ctor, I, Options, Summaries))
         // Not narrowed, as in checkCallArguments.
         checkNonnullParamArg(CE->getArg(I), Param, /*Narrow=*/false);
     }
@@ -2091,7 +2143,7 @@ public:
     }
 
     if ((isNonnullType(RetType) ||
-         unannotatedMeansNonnull(RetType, EnclosingFunc)) &&
+         unannotatedMeansNonnull(RetType, EnclosingFunc, Options)) &&
         !RetIsNonnull) {
       ++NumReturnWarnings;
       Handler.handleNullableReturn(RetVal);
@@ -2347,7 +2399,6 @@ private:
                         !Callee->getDeclName().isEmpty() && !IsLambdaCall;
     unsigned LibcNonnull =
         Options.LibcNonnullParams ? getLibcNonnullParamMask(CE) : 0;
-    bool UnannotatedIsNonnull = unannotatedParamsAreNonnull(Callee);
     for (unsigned I = 0, N = std::min(EffArgs, Callee->getNumParams()); I < N;
          ++I) {
       const ParmVarDecl *Param = Callee->getParamDecl(I);
@@ -2366,8 +2417,7 @@ private:
         ParamIsNonnull = true;
       if (ParamIsNonnull) {
         checkNonnullParamArg(CE->getArg(I + ArgOffset), Param);
-      } else if (UnannotatedIsNonnull && isNonnullByDefault(Param) &&
-                 !calleeNullTestsParam(Callee, I)) {
+      } else if (paramNonnullByDefault(Callee, I, Options, Summaries)) {
         // No narrowing: the parameter is unannotated, and evidence about the
         // argument (here and at later calls) is what infers its annotation.
         // A narrowed argument would read as proven non-null.
@@ -2411,63 +2461,6 @@ private:
                                           NullabilityEvidence::Nullable);
       }
     }
-  }
-
-  /// Under -fnullability-default=nonnull an unannotated pointer parameter
-  /// means _Nonnull, the same reading the callee's own body gets (it may
-  /// dereference the parameter unchecked), so the call site is held to it.
-  /// System headers are left unspecified, as Sema leaves them when it applies
-  /// the default.
-  /// Under -fnullability-default=nonnull, an unannotated pointer return type
-  /// or struct field outside system headers means _Nonnull, like parameters
-  /// above. Locals are not covered: they carry no declared nullability and are
-  /// tracked by the flow state instead.
-  bool unannotatedMeansNonnull(QualType Ty, const Decl *D) const {
-    if (Options.DefaultNullability != NullabilityKind::NonNull || !D)
-      return false;
-    if (auto K = Ty->getNullability(); K && *K != NullabilityKind::Unspecified)
-      return false;
-    if (const auto *MD = dyn_cast<CXXMethodDecl>(D))
-      if (MD->getParent()->isLambda())
-        return false;
-    return !Ctx.getSourceManager().isInSystemHeader(D->getLocation());
-  }
-
-  bool unannotatedParamsAreNonnull(const FunctionDecl *Callee) const {
-    if (Options.DefaultNullability != NullabilityKind::NonNull)
-      return false;
-    // A lambda's body is right here, and its unannotated parameters already
-    // read as non-null inside it; its call sites are left as they were.
-    if (const auto *MD = dyn_cast<CXXMethodDecl>(Callee))
-      if (MD->getParent()->isLambda())
-        return false;
-    const SourceManager &SM = Ctx.getSourceManager();
-    return !SM.isInSystemHeader(Callee->getLocation()) &&
-           !SM.isInSystemHeader(Callee->getCanonicalDecl()->getLocation());
-  }
-
-  /// Whether the callee's definition in this TU tests parameter I against
-  /// null. Such a parameter accepts null by the callee's own code, so the
-  /// nonnull default does not hold its callers to non-null.
-  bool calleeNullTestsParam(const FunctionDecl *Callee, unsigned I) const {
-    const FunctionDecl *Def = Callee->getDefinition();
-    if (!Def)
-      return false;
-    return Summaries ? Summaries->definitionNullTestsParam(Def, I)
-                     : functionNullTestsParam(Def, I);
-  }
-
-  /// An unannotated parameter whose default argument is null plainly accepts
-  /// null (void reset(T * = nullptr)), so the nonnull default does not apply.
-  bool isNonnullByDefault(const ParmVarDecl *Param) const {
-    if (Param->getType()->getNullability())
-      return false;
-    if (Param->hasDefaultArg() && !Param->hasUninstantiatedDefaultArg() &&
-        !Param->hasUnparsedDefaultArg())
-      if (const Expr *Def = Param->getDefaultArg())
-        if (Def->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull))
-          return false;
-    return true;
   }
 
   const VarDecl *pointerWritableByCallee(const Expr *Arg,
@@ -2891,9 +2884,10 @@ private:
     bool DeclaredNonnull =
         isNonnullType(Target.getType()) ||
         (!Target.VD && Target.Path &&
-         unannotatedMeansNonnull(Target.getType(), Target.Path->leafField())) ||
+         unannotatedMeansNonnull(Target.getType(), Target.Path->leafField(),
+                                 Options)) ||
         (Target.VD && !Target.Path && Target.VD->hasGlobalStorage() &&
-         unannotatedMeansNonnull(Target.getType(), Target.VD));
+         unannotatedMeansNonnull(Target.getType(), Target.VD, Options));
     switch (classifyStoredValue(RHS)) {
     case StoredValue::Nullable:
       // A provably nullable value overrides the declared _Nonnull.

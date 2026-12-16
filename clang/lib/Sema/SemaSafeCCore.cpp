@@ -22,6 +22,7 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/AST/Stmt.h"
+#include "clang/Analysis/Analyses/NullabilitySafety.h"
 #include "clang/Analysis/Analyses/PostOrderCFGView.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
@@ -538,6 +539,14 @@ private:
         assumeTrue(*C, AssumeSource::PreAtEntry);
     for (unsigned I = 0; I < Params.size(); ++I)
       assumeCount(Params[I]->getType(), Reg{I}, Args);
+    if (FD && Ctx.getLangOpts().NullabilitySafety) {
+      NullabilitySafetyOptions Options =
+          NullabilitySafetyOptions::fromLangOptions(Ctx.getLangOpts());
+      for (unsigned I = 0; I < Params.size(); ++I)
+        if (isNonnullType(Params[I]->getType()) ||
+            paramNonnullByDefault(FD, I, Options, nullptr))
+          assumeSingle(Reg{I}, Params[I]->getType());
+    }
   }
 
   /// A pointer of type T counted by its annotation: [P, P + count) lies in
@@ -563,6 +572,16 @@ private:
       Bytes = op(Arith::Mul, Ctx.getSizeType(), Bytes, ElementBytes,
                  src(CAT->getCountExpr()));
     emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
+  }
+
+  /// Increment 3's P3: a __single pointer the nullability analysis holds
+  /// non-null by its declaration points at a whole object of its pointee.
+  void assumeSingle(Operand V, QualType T) {
+    if (!T->isSinglePointerType() || T->isBoundsAttributedType())
+      return;
+    if (uint64_t Bytes = sizeOfFixed(Ctx, T->getPointeeType()))
+      emit(Assume{InBounds{std::move(V), sizeConstant(Bytes)},
+                  AssumeSource::Single});
   }
 
   /// A count N of elements of ElementBytes bytes each is at least 0 and
@@ -2554,7 +2573,8 @@ private:
   static const char *kind(AssumeSource K) {
     static const char *Names[] = {
         "type-range",       "count",          "pre-at-entry", "post-after-call",
-        "struct-invariant", "loop-invariant", "library-fact", "unsafe"};
+        "struct-invariant", "loop-invariant", "library-fact", "unsafe",
+        "single"};
     return Names[static_cast<unsigned>(K)];
   }
   void cond(const Cond &C) {
@@ -3561,11 +3581,12 @@ private:
   }
   /// Increment 3's source rule: an assume that a pointer register has a
   /// constant number of bytes gives it that many from offset zero, within the
-  /// block that defines it.
+  /// block that defines it, in place of any bounds it had: a flexible array
+  /// member's count reaches past the bounds of the struct it is reached from.
   void assumeBounds(const InBounds &B) {
     const auto *R = std::get_if<Reg>(&B.Pointer);
     if (!R || DefinedIn[R->Id] != Cur || Reads[R->Id] ||
-        !std::holds_alternative<std::monostate>(Values[R->Id]))
+        std::holds_alternative<Interval>(Values[R->Id]))
       return;
     Value N = value(B.Size);
     const auto *Count = std::get_if<Interval>(&N);
