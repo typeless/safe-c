@@ -202,3 +202,46 @@ int taken_local(struct tlist *l) {
   release(_Take(n));
   return v;
 }
+
+int tested_first_pass_only(int n) {
+  struct point *_Nullable q = find_point();
+  int s = 0, i = 0;
+  do {
+// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'q->y'
+    s += q->y;
+    if (!q)
+      return s;
+  } while (++i < n);
+  return s;
+}
+
+int replaced_in_loop(int n) {
+  struct point *_Nullable q = find_point();
+  if (!q)
+    return 0;
+  int s = 0, i = 0;
+  do {
+// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'q->y'
+    s += q->y;
+    q = other_point();
+  } while (++i < n);
+  return s;
+}
+
+// CHECK-LABEL: core element_load
+// CHECK: [[ELEMENT:%[0-9]+]] = load struct point *__single _Nullable %
+// CHECK-NEXT: assume bounds_or_null([[ELEMENT]], 8) single
+int element_load(struct point *_Nullable a[2]) {
+  struct point *_Nullable b = a[1];
+  if (b)
+    return b->y;
+  return 0;
+}
+
+// CHECK-LABEL: core pointee_load
+// CHECK: [[POINTEE:%[0-9]+]] = load struct point *__single _Nonnull %
+// CHECK-NEXT: assume bounds([[POINTEE]], 8) single
+int pointee_load(struct point *_Nonnull *_Nonnull pp) {
+  struct point *b = *pp;
+  return b->y;
+}

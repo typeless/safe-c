@@ -1145,7 +1145,13 @@ of the local in the function lost its held cell; it now lowers as
 CodeGen emits it, a load of the pointer with its bounds and a null
 store (CGBuiltin.cpp, `BI__builtin_safec_take`); census, 5 lost keys
 gone and 2 gained (holes a32.c `u[0]` for `u = _Take(t)` of a tested
-`calloc(1, sizeof *t)`: one 8-byte element, within its bounds).
+`calloc(1, sizeof *t)`: one 8-byte element, within its bounds). A
+`__single` loaded from an array element or through `*pp` gets
+`assume bounds(v, sizeof T) single` when the element type is
+`_Nonnull` and `bounds_or_null` otherwise: the conversion rules keep
+every `__single` null or a whole pointee (link 6), and only the
+non-null half needs the declaration; census, 27 lost keys gone, none
+new.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user

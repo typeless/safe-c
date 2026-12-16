@@ -1458,8 +1458,16 @@ private:
                   : ST.isVolatileQualified() || ST->isAtomicType()
                       ? uncomputed(T, src(CE))
                       : load(T, A, src(CE));
-      if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens()))
+      const Expr *Place = Sub->IgnoreParens();
+      if (const auto *ME = dyn_cast<MemberExpr>(Place))
         assumeFieldPointer(V, T, ME);
+      else if (const auto *UO = dyn_cast<UnaryOperator>(Place);
+               Nullability && std::holds_alternative<Reg>(V) &&
+               (isa<ArraySubscriptExpr>(Place) ||
+                (UO && UO->getOpcode() == UO_Deref)))
+        assumeSingle(V, T,
+                     isNonnullType(ST) ? Nullness::Nonnull
+                                       : Nullness::MayBeNull);
       if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
       return V;
