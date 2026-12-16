@@ -283,7 +283,12 @@ Step 2 as built (decisions taken while building; each can be reversed):
   A struct rvalue is the address of its bytes; a struct call result or
   parameter is a `havoc` per leaf; a by-value struct argument or return
   is copied per leaf into a fresh slot, whose address is passed, so
-  the source does not escape; a union parameter is `unknown`.
+  the source does not escape (only for a struct whose leaves are all
+  scalars: one with a bit-field or a union leaf is copied by an
+  `unknown` call that takes the source's address, so it escapes there:
+  sound, but a proof on it is lost); a union parameter is `unknown`.
+  A struct `ret` returns the address of its copy slot; step 3 reads it
+  as the value.
 - A `check` whose condition the core cannot express (from an indexable
   to a terminated pointer, `_Terminated` contracts, an invariant on an
   array init) is `check ne(r, 0)` with r a `havoc`: step 3 cannot prove
