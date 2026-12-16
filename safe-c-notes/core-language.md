@@ -1070,10 +1070,53 @@ to-single, 189 deref, 9 subscript), no new lost key, 20 new gained
 keys, all zlib member accesses at fixed offsets through the results
 of `deflate_state_of` (which traps on null) and `inflate_state_of`
 (an `__unsafe_forge_single` the port vouches for). A `_Nullable`
-value stays lost after its null test. A C library function the
+value stayed lost after its null test, and a C library function the
 analysis holds to return null on failure (`libcReturnsNullable`:
-malloc, getenv, strchr, ...) gives no assume whatever its declaration
-says, as the analysis reads it.
+malloc, getenv, strchr, ...) gave no assume whatever its declaration
+says; C9 below replaces both.
+
+C9, built (candidate A of increment-4-encodings.md): a `_Nullable`
+`__single` with no bounds attribute and a pointee of fixed size, at
+entry, from a call result (a libc result the analysis holds nullable
+included) or from a field load, gets `assume bounds_or_null(p,
+sizeof(T)) single`, Lean's `Cond.boundsOrNull`; a null-checking
+promotion (`__counted_by_or_null`, an allocator result) lowers as
+`assume bounds_or_null(p, n*k) count` and a `narrow`, in place of
+the unknown call. The prover holds such a register as null-or-bounds
+under a guard term: a pointer `op` keeps the source's guards, and a
+narrow gives the same kind with its own term added. The state holds
+the terms shown non-null, added on the `ne` edge of a `cond_br` of a
+pointer against 0, intersected at joins, killed when the term is
+redefined; a null-or-bounds value has its bounds only where the set
+holds one of its guards (`Cond.boundsOrNull_ne`). `!e` in branch
+position lowers as `cond_br eq e, 0`, so `if (!p)` gives the same
+edge as `if (p == 0)`. Census against the run before (tmp.T4ghSkXwqU):
+23,905 lost keys gone (11,141 member, 9,903 to-single, 2,379 deref,
+452 subscript, 30 to-indexable; 19,955 corpus, 3,638 ports, 290
+holes, 22 lit), no new lost key, 238 new gained keys (137 member, 66
+to-single, 30 subscript, 5 deref); 17,433 lost and 384 gained keys
+remain. Each gained key was printed at its source column and sorted
+by where the bounds come from and which edge shows the pointer
+non-null. 207 (137 member, 65 to-single, 5 deref) access a fixed-size
+part of an allocation of known size after `if (!p)` or `if (p && q)`:
+the header of a struct with a flexible array member, converted to
+`__single` or written; the access past the count, the bug in those
+corpus and hole programs, stays rejected by both provers. 28
+subscripts index an allocation of known count after its null test:
+cJSON's tests' `content[read_chars]` (18; `length >= 0` is tested
+before `malloc(length + 1)`), parson's `copy[length]` after
+`new_bytes(length + 1)` (6), `h[1]` of `calloc(2, ...)` (3), and
+`(i?a:a)[i]` with a `_Bool` index (1). One (spatial r103.c) is the
+`__single` conversion of a `_Nullable` field load under the
+conversion's own null test; that program is rejected for reading a
+pointer from a union. Two (holes round6/h049.c `p[12]`, `p[0]`) rest
+on an `alloc_size` result of constant size 2^63 + 4:
+`assumeCountRange` caps a computed count at `LargestObjectBytes` but
+not a constant one, so a constant over the largest object is assumed
+as stated; the same holds without a null check (`__counted_by` result,
+built before C9), and the program is rejected at `mk`, whose body
+returns less than its `alloc_size`. A use before the test, and an arm
+that reaches a join untested, stay lost.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1191,6 +1234,8 @@ covers it, or with the gap stated beside the verdict it gives.
 | `call` unknown | `call` to an `ext` callee with `pre` true | `call` with `Described` | the lvalue operands it escapes are the call's arguments |
 | `assume` / `check` lt, le, eq, ne; gt and ge with operands swapped | `.lt`, `.le`, `.eq`, `.ne` | `assume`, `check` | none |
 | `assume` / `check` `bounds(p, n)` | `.bounds p n` | `assume`, `check` | none (BoundsCoreCheck.lean: an accepted `check bounds` after a `narrow`, and its one-past form rejected) |
+| `assume bounds_or_null(p, n)` | `.boundsOrNull p n` | `assume`; `Cond.boundsOrNull_ne` gives `.bounds p n` where `p` is not `.int 0` | `check bounds_or_null` is never proven; the non-null fact is the `ne` edge of a `cond_br` of the guard term against 0 |
+| `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 
