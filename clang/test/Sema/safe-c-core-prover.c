@@ -160,3 +160,18 @@ int bound_store_reaches_local(void) {
   *l = 9;
   return a4[x];
 }
+
+int store_through_alias(void) {
+  int k = 1;
+  int *p = &k;
+  *p = 7;
+  return a4[k];
+}
+
+int step_three_not_equal(void) {
+  int b10[10] = {0};
+  int s = 0;
+  for (int i = 0; i != 10; i += 3)
+    s += b10[i];
+  return s;
+}
