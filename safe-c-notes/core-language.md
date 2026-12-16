@@ -320,6 +320,19 @@ Step 2 as built (decisions taken while building; each can be reversed):
   -fbounds-safety's CodeGen gives the sub-object's bounds. A read
   unsequenced with a store to the same place (`a[i] + (i = 9)`) was a
   `load` keeping its facts, against C6; it is now a `havoc`.
+- Open (review round 47): the `havoc` covers the old prover's set (a
+  local, a path, `*p`), not a global read against a global store
+  (`gi + (gi = 9)`), an array element (`a[0] + (a[0] = 1)`) or an alias
+  (`int *p = &i; i + (*p = 9)`); those reads stay a `load` before the
+  store. The old prover keeps no fact there; a step 3 that keeps cell
+  facts would. Decision: a scalar read unsequenced with a store that
+  may write the same place (the same local, or a store through memory
+  and a read of a global, an element, a dereference or an address-taken
+  local) is a `havoc`; to build before step 3 reads the core.
+- `narrow` matched CodeGen's upper bound on 25 probed forms (review
+  round 47); it is smaller than CodeGen's for `&a` of a VLA (the element)
+  and a flexible array member (0 bytes): stricter, so proofs are lost
+  there, not gained.
 - Premises the step 3 prover inherits from Sema, not from the lowering:
   the struct-invariant assume on a local whose address is taken holds
   because Sema rejects the calls that could break it (memset to a
