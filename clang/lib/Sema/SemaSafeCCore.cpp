@@ -289,9 +289,6 @@ private:
     }
     return DerefLevel == 1 && Sub->IgnoreImpCasts()->isLValue();
   }
-  /// A value of type T that the core does not track. A pointer the function
-  /// computes is never one: it goes to an unknown call with its operands, so
-  /// the slots it may point into escape.
   /// The value an unsequenced store of type T writes: unknown, since another
   /// write may land in either order. A pointer keeps V as its operand.
   Operand unsequencedValue(const Expr *Write, QualType T, Operand V) {
@@ -301,6 +298,9 @@ private:
     emit(Call{R, Unknown{src(Write)}, {std::move(V)}});
     return R;
   }
+  /// A value of type T that the core does not track. A pointer the function
+  /// computes is never one: it goes to an unknown call with its operands, so
+  /// the slots it may point into escape.
   Operand havoc(QualType T, Source Src) {
     assert(!isPointerLike(T) && "a computed pointer must keep its operands");
     return uncomputed(T, Src);
