@@ -506,7 +506,16 @@ without it; static-bounds.md is the old prover's record):
   invariants as `assume`s, and their `check`s (:139-320, :386-419).
 - F9 cost: every port's -fsyntax-only stays within the old prover's
   time order (guarded facts' caps, :355-363).
-The order to build them in comes from the lost keys by kind and port.
+Lost keys by kind with ownership on (2026-12-16 at deea9ea, the
+prover proving nothing; ports 18,328, lit 871): to-single 8,142, member
+3,379, bounds-check 2,088, subscript 2,009, to-indexable 976,
+term-from-indexable 649, inv-write 325, deref 254, ctype 166, pre 91,
+term-step 87, inv-init 81, indexable-arith 54, post 26, loop-inv 1. The
+first four, 85% of the ports' keys, are `check bounds(p, n)`. The
+order is a hypothesis read from kind names: the smallest increment
+first (`slot`, `global`, `narrow`, constant `add`, type range), and
+the harness reports what each increment closes. Lean slice 2 gives
+those checks their rule (`bounds`, the other comparisons, `mul`).
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -602,8 +611,9 @@ in the core's proof to switch off.
 ## The C++ core against Lean's rules (2026-12-16)
 
 Each C++ core form (SemaSafeCCore.h) beside the Lean form and `OkI`
-rule (safe-c-lean/SafeC/BoundsCore.lean:34-62, :273-300) that covers
-it. A gap is a form the step 3 prover may use only once a Lean slice
+rule (safe-c-lean/SafeC/BoundsCore.lean) that covers it; updated
+for Lean slice 2 (bounds, the other comparisons, mul). A gap is a form
+the step 3 prover may use only once a Lean slice
 covers it, or with the gap stated beside the verdict it gives.
 
 | C++ core | Lean | Rule | Gap |
@@ -611,8 +621,8 @@ covers it, or with the gap stated beside the verdict it gives.
 | `slot` of a fixed-size slot | `slot r s` | `slot` (needs `s < nslots`) | none |
 | `slot` of a computed-size slot (VLA) | none | none | slots have one size, fixed per function |
 | `global` | `global r g` | `global` | none |
-| `op` add, sub | `op r .add/.sub` | `op`, `opExact` | one width: Lean's `wrap` has no type, signedness or size |
-| `op` mul, div, rem, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
+| `op` add, sub, mul | `op r .add/.sub/.mul` | `op`, `opExact` (add) | one width: Lean's `wrap` has no type, signedness or size |
+| `op` div, rem, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
 | `op` with a comparison (a 0 or 1 result) | none | none | Lean's `Cond` is not a value |
 | `narrow` | `narrow r p n` | `narrow` | none; Lean's narrow is UB outside the bounds, as the C++ comment states it as an obligation |
 | `load`, `store` of a scalar | `load r a`, `store a v` | `load`, `store`, `storeKeeps` | a cell holds one value: no byte size, no type |
@@ -621,10 +631,9 @@ covers it, or with the gap stated beside the verdict it gives.
 | `call` direct | `call r f args` | `call` | none |
 | `call` indirect | none | none | Lean's callee is a constant `f` |
 | `call` unknown | `call` to an `ext` callee with `pre` true | `call` with `Described` | the lvalue operands it escapes are the call's arguments |
-| `assume` / `check` lt | `assume (.lt a b)` / `check (.lt a b)` | `assume`, `check` | none |
-| `assume` / `check` le, gt, ge, eq, ne | none | none | `Cond` is `lt` only |
-| `assume` / `check` `bounds(p, n)` | none | none | `Cond` has no bounds form; `narrow`'s premise states it |
-| `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | `cond_br` on a comparison other than lt |
+| `assume` / `check` lt, le, eq, ne; gt and ge with operands swapped | `.lt`, `.le`, `.eq`, `.ne` | `assume`, `check` | none |
+| `assume` / `check` `bounds(p, n)` | `.bounds p n` | `assume`, `check` | none (BoundsCoreCheck.lean: an accepted `check bounds` after a `narrow`, and its one-past form rejected) |
+| `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 
 An `assume` is sound only through its source's premise, outside the

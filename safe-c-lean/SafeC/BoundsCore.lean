@@ -38,10 +38,16 @@ inductive Opd where
 inductive Op where
   | add
   | sub
+  | mul
 
-/-- `a < b` on the values' integers. -/
+/-- A comparison of the values' integers, `a > b` and `a >= b` written as `lt b a` and `le b a`; or `bounds p n`:
+`p` is a pointer, `n` an integer, and `[p, p + n)` lies inside `p`'s bounds. -/
 inductive Cond where
   | lt (a b : Opd)
+  | le (a b : Opd)
+  | eq (a b : Opd)
+  | ne (a b : Opd)
+  | bounds (p n : Opd)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
@@ -112,10 +118,18 @@ def Opd.eval (st : St) : Opd → Val
 
 def Cond.eval (st : St) : Cond → Bool
   | .lt a b => decide ((a.eval st).toInt < (b.eval st).toInt)
+  | .le a b => decide ((a.eval st).toInt ≤ (b.eval st).toInt)
+  | .eq a b => decide ((a.eval st).toInt = (b.eval st).toInt)
+  | .ne a b => decide ((a.eval st).toInt ≠ (b.eval st).toInt)
+  | .bounds p n =>
+    match p.eval st, n.eval st with
+    | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
+    | _, _ => false
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
   | .sub, .int x, .int y => some (.int (wrap (x - y)))
+  | .mul, .int x, .int y => some (.int (wrap (x * y)))
   | .add, .ptr a lo hi, .int y => some (.ptr (a + y) lo hi)
   | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
   | _, _, _ => none
