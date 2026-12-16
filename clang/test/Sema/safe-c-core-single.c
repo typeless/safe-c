@@ -1,11 +1,13 @@
 // A __single pointer the nullability analysis holds non-null by its
-// declaration points at a whole object of its pointee type (increment 3, P3).
+// declaration points at a whole object of its pointee type (increment 3, P3):
+// a parameter, a call result, and a loaded field. A '_Nullable' value stays
+// unproven after a null test.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE --allow-empty \
+// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
 // RUN:   --implicit-check-not=lost --implicit-check-not=gained
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
@@ -76,4 +78,42 @@ void take_string(const char *__null_terminated s);
 
 void flexible_member(struct flexible *f) {
   __unsafe { take_string(__unsafe_terminated_by_from_indexable(0, f->s)); }
+}
+
+struct point *make_point(void);
+struct point *_Nullable find_point(void);
+
+struct links {
+  struct point *first;
+  struct point *_Nullable last;
+};
+
+// CHECK-LABEL: core call_result
+// CHECK: assume bounds(%{{[0-9]+}}, 8) single
+int call_result(void) {
+  return make_point()->y;
+}
+
+// CHECK-LABEL: core call_nullable
+// CHECK-NOT: ) single
+// CHECK-LABEL: core field_load
+int call_nullable(void) {
+  struct point *_Nullable p = find_point();
+// COMPARE: compare lost member {{.*}}safe-c-core-single.c:[[@LINE+1]]:14 'p->y'
+  return p ? p->y : 0;
+}
+
+// CHECK: assume bounds(%{{[0-9]+}}, 16) single
+// CHECK: assume bounds(%{{[0-9]+}}, 8) single
+int field_load(struct links *l) {
+  return l->first->y;
+}
+
+// CHECK-LABEL: core field_nullable
+// CHECK: assume bounds(%{{[0-9]+}}, 16) single
+// CHECK-NOT: ) single
+int field_nullable(struct links *l) {
+  struct point *_Nullable p = l->last;
+// COMPARE: compare lost member {{.*}}safe-c-core-single.c:[[@LINE+1]]:14 'p->y'
+  return p ? p->y : 0;
 }

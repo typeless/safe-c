@@ -100,12 +100,15 @@ class Lowering {
   SafeCUnsequenced Unsequenced;
   llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
+  std::optional<NullabilitySafetyOptions> Nullability;
 
 public:
   Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM)
       : Ctx(S.getASTContext()), G(G), PM(PM) {
     F.D = D;
     F.NumParams = 0;
+    if (Ctx.getLangOpts().NullabilitySafety)
+      Nullability = NullabilitySafetyOptions::fromLangOptions(Ctx.getLangOpts());
   }
 
   Function run(AnalysisDeclContext &AC) {
@@ -539,14 +542,11 @@ private:
         assumeTrue(*C, AssumeSource::PreAtEntry);
     for (unsigned I = 0; I < Params.size(); ++I)
       assumeCount(Params[I]->getType(), Reg{I}, Args);
-    if (FD && Ctx.getLangOpts().NullabilitySafety) {
-      NullabilitySafetyOptions Options =
-          NullabilitySafetyOptions::fromLangOptions(Ctx.getLangOpts());
+    if (FD && Nullability)
       for (unsigned I = 0; I < Params.size(); ++I)
         if (isNonnullType(Params[I]->getType()) ||
-            paramNonnullByDefault(FD, I, Options, nullptr))
+            paramNonnullByDefault(FD, I, *Nullability, nullptr))
           assumeSingle(Reg{I}, Params[I]->getType());
-    }
   }
 
   /// A pointer of type T counted by its annotation: [P, P + count) lies in
@@ -1407,6 +1407,12 @@ private:
                   : ST.isVolatileQualified() || ST->isAtomicType()
                       ? uncomputed(T, src(CE))
                       : load(T, A, src(CE));
+      if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens());
+          ME && Nullability && std::holds_alternative<Reg>(V))
+        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+            FD && (isNonnullType(FD->getType()) ||
+                   unannotatedMeansNonnull(FD->getType(), FD, *Nullability)))
+          assumeSingle(V, T);
       if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
       return V;
@@ -2338,6 +2344,10 @@ private:
                 std::move(WithPointer)});
     }
     assumeTypeRange(R, CE->getType());
+    if (QualType RT = CE->getCallReturnType(Ctx);
+        Nullability &&
+        (isNonnullType(RT) || (FD && unannotatedMeansNonnull(RT, FD, *Nullability))))
+      assumeSingle(R, CE->getType());
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty())
       if (std::optional<Operand> C = conjunction(
               FPT->getExtraAttributeInfo().SafeCPost,

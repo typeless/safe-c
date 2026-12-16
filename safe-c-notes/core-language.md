@@ -1040,7 +1040,18 @@ parameter lost its to-indexable key (corpus c037.c). Census against
 the run before P3: 2,911 lost keys gone (1,479 to-single, 1,297
 member, 125 subscript, 8 deref, 2 to-indexable), no new lost key, one
 gained key (zlib trees.c:661 `s->depth[node]`: node <= 2 and depth has
-573 elements). Call results and loaded fields are not built.
+573 elements).
+
+P3, call results and loaded fields (built): a call whose declared
+return type is `_Nonnull`, or unannotated with a direct callee
+`unannotatedMeansNonnull` holds non-null, and a load of a field the
+same predicate holds non-null, get the same assume. Census against
+the entry run: 1,950 more lost keys gone (1,464 member, 288
+to-single, 189 deref, 9 subscript), no new lost key, 20 new gained
+keys, all zlib member accesses at fixed offsets through the results
+of `deflate_state_of` (which traps on null) and `inflate_state_of`
+(an `__unsafe_forge_single` the port vouches for). A `_Nullable`
+value stays lost after its null test.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1215,9 +1226,13 @@ condition is false):
    only the runs that meet it; an indirect call's target is such a
    function in the model, and the contract-identity rule is the reason
    in C), `_Pre` at entry of a function a caller outside the core calls,
-   and `single`: a `T *__single` parameter its declaration makes
-   non-null points at a whole T (NullabilitySafety's judgment, which a
-   caller's argument check enforces).
+   and `single`: a `T *__single` parameter, call result or loaded field
+   its declaration makes non-null points at a whole T. Safe C's
+   nullability errors keep a null argument, return or store out, and
+   its conversion rules keep a `__single` pointer at a whole T; a
+   caller, callee or store outside the core or in `__unsafe`, and a
+   zeroed or uninitialised struct whose non-null field is read, are
+   trusted.
    The list of such
    `assume`s in a function is its trust inventory.
 
