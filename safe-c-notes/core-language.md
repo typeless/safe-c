@@ -958,9 +958,13 @@ write was a computed value (review round 62): -fbounds-safety binds a
 counted call's arguments to opaque values, whose children are empty,
 so the shared unsequenced analysis saw neither access, and `f(a, k,
 k=1)` gave a callee count n = 4 on one argument order. The analysis
-now enters an opaque value's source once, and walks a call's bound
-argument as that argument; an opaque value referenced elsewhere is a
-use of its bound value, not an access (walking every reference
+now enters an opaque value's source once, walks a call's bound
+argument as that argument, and walks each bound source where it is
+bound (a BoundsCheckExpr or a binding MaterializeSequenceExpr), so a
+counted call nested in an operand, as in `use(f(a, k)[3], k = 1)`,
+shows its read of k to the sibling write (review round 63: the old
+prover accepted that program); an opaque value referenced elsewhere is
+a use of its bound value, not an access (walking every reference
 rejected the correct `p++; n--;` of corpus spatial b40.c). Census
 against P2's: the `q[4]` gain above is gone, and the old prover no
 longer proves the call-site checks of attack4 a2_ret_n3.c and

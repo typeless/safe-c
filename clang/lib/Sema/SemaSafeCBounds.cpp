@@ -9185,12 +9185,24 @@ static void findUnsequenced(
   llvm::SmallVector<std::vector<std::pair<const Expr *, std::string>>, 4>
       Stores;
   llvm::SmallVector<std::vector<std::pair<const Expr *, std::string>>, 4> Reads;
+  llvm::DenseSet<const OpaqueValueExpr *> Walked;
   for (const Stmt *C : E->children()) {
     auto &W = Stores.emplace_back();
     auto &R = Reads.emplace_back();
     std::function<void(const Stmt *)> Walk = [&](const Stmt *X) {
       if (!X)
         return;
+      auto WalkBound = [&](auto OpaqueValues) {
+        for (const OpaqueValueExpr *OVE : OpaqueValues)
+          if (Walked.insert(OVE).second)
+            Walk(OVE->getSourceExpr());
+      };
+      if (const auto *BC = dyn_cast<BoundsCheckExpr>(X))
+        WalkBound(BC->opaquevalues());
+      if (const auto *MS = dyn_cast<MaterializeSequenceExpr>(X);
+          MS && MS->isBinding())
+        WalkBound(llvm::make_range(MS->opaquevalues_begin(),
+                                   MS->opaquevalues_end()));
       if (const auto *XE = dyn_cast<Expr>(X)) {
         if (auto K = Place(writtenLValue(XE)))
           W.push_back({XE, *K});

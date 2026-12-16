@@ -429,3 +429,36 @@ int call_argument_read(void) {
   int *q = pick(a, k, k = 1); // expected-error {{Safe C cannot prove the buffer passed to 'pick'}} expected-note {{}}
   return q[0]; // expected-error {{Safe C cannot prove 'q[0]' is in bounds}} expected-note {{}}
 }
+
+static int second(int *p, int k) { return k; }
+
+// CHECK-LABEL: core nested_call_argument_read
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK: [[K:%[0-9]+]] = havoc int
+// CHECK: call second({{%[0-9]+}}, [[K]])
+int nested_call_argument_read(void) {
+  int a[8] = {0};
+  int k = 4;
+  return second(pick(a, k, k = 1), k); // expected-error {{Safe C cannot prove the buffer passed to 'pick'}} expected-note {{}} expected-error {{points to a whole element}} expected-note {{}}
+}
+
+// CHECK-LABEL: core operand_read_beside_call
+// CHECK: call pick(
+// CHECK: [[K:%[0-9]+]] = havoc int
+// CHECK: add int {{%[0-9]+}}, [[K]]
+int operand_read_beside_call(void) {
+  int a[8] = {0};
+  int k = 4;
+  return pick(a, k, k = 1)[0] + k; // expected-error {{Safe C cannot prove the buffer passed to 'pick'}} expected-note {{}} expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+static int use(int x, int y) { return x; }
+
+// CHECK-LABEL: core count_read_beside_write
+// CHECK: [[K:%[0-9]+]] = havoc int
+// CHECK: call pick({{%[0-9]+}}, [[K]], 0)
+int count_read_beside_write(void) {
+  int a[8] = {0};
+  int k = 4;
+  return use(pick(a, k, 0)[3], k = 1); // expected-error {{Safe C cannot prove the buffer passed to 'pick'}} expected-note {{}} expected-error {{Safe C cannot prove}} expected-note {{}}
+}
