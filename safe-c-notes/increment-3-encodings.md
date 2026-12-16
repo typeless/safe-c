@@ -75,3 +75,40 @@ compare harness does so at AnalysisBasedWarnings.cpp:4381-4391).
 
 The three constant-true samples become `check eq size_t 0, 0`, which
 `proves` decides today, so no comparison value and no fold is needed.
+
+## c6, the count range that lets `shift` convert an index (2026-12-17)
+
+`shift` (SemaSafeCCore.cpp :3411-3420) adds the offset equality for a
+`size_t` index below a count only when the index's upper bound fits
+`ptrdiff_t`, and facts drop constants past FactBound = 2^61, so P2's
+`assume le(n, PTRDIFF_MAX / k)` is dropped for k < 4.
+
+Candidates:
+- A: one relational hop in `hi`, from a fact `i - y <= c` to y's
+  narrowed interval. It cannot reach a count read through a held cell
+  (#5, #15, #27): `Values` is one value per register, so the narrowing
+  is limited to the defining block.
+- A-state: A with a per-state table of unary APInt bounds kept in step
+  with the facts at six sites.
+- A-def: A with the range assume emitted where every count value is
+  defined (at least three new sites, by convention).
+- B: FactBound at 2^63 - 1, with an overflow-safe sum in the closure.
+- C: no `ptrdiff_t` conversion for an unsigned index; a pointer add
+  with an operand in [2^63, 2^64) is then exact in the core and modular
+  in CodeGen, and k in {2, 3} stays open.
+- D: the count source emits `assume le(n, 2^61 / k) count`: the old
+  prover's premise that no object holds more than 2^61 bytes
+  (SemaSafeCBounds.cpp :6567-6569, `assertLE(N, Big / Es)` for each
+  `__counted_by` parameter; static-bounds.md :711-714).
+
+Verdict: D. It adds no prover mechanism and reaches every key the
+others reach (#1, #4, #5, #15, #27 of r2_subscript.txt, by trace over
+P1 and P2, not run); its obligations are the emitted constant staying
+within FactBound and the k = 1 case where a guard `x - n <= c` with
+c >= 1 closes past FactBound. B is the fallback if the premise is
+rejected. #2, #24 (a `_Pre` with `!=`) and #16 (a cast guard the join
+does not relate) are reached by no candidate.
+
+The premise extends from parameters (the old prover's entry facts) to
+every site the count source emits, promotions included; the trusted
+link reads "no object holds more than 2^61 bytes".

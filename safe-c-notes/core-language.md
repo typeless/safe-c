@@ -878,15 +878,15 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
 - P2, `assume bounds(p, n)` as a source: after it, p has at least n
   bytes from its offset (Lean's fact is `lo <= x` and `x + n <= hi`;
   the size is a lower bound, not the object's end). Beside it the
-  lowering emits `assume le(n, PTRDIFF_MAX / k) count` for the count n
-  of k-byte elements, since the object's size fits `ptrdiff_t`; the
-  `mul` may wrap, so the prover cannot infer it. Without it `shift`
-  cannot show that a `size_t` index below n does not wrap in the add's
-  type, and 8 of the 11 register-count samples stay lost. Open: for
-  k < 4 that constant exceeds FactBound (2^61), so the fact is dropped
-  (SemaSafeCCore.cpp:2737, :3175) and all 8 sampled keys (k = 1) still
-  fail; P2 needs one more prover element, and the encoding is not
-  chosen.
+  lowering emits `assume le(n, 2^61 / k) count` for the count n of
+  k-byte elements: no object holds more than 2^61 bytes, the old
+  prover's premise for a `__counted_by` parameter (SemaSafeCBounds.cpp
+  :6567-6569), here at every site the count source emits (c6 in
+  `increment-3-encodings.md`). The `mul` may wrap, so the prover cannot
+  infer it, and 2^61 is FactBound, so the fact is kept. Without it
+  `shift` cannot show that a `size_t` index below n does not wrap in
+  the add's type; with it, subscript samples #1, #4, #5, #15 and #27
+  can be reached (#2, #24 and #16 need other facts).
 - P3, a `__single` value's object: the lowering emits `assume
   bounds(v, sizeof(T)) single` after a load or a call whose type is `T
   *__single` (or a call returning `T *` with -fbounds-safety's
@@ -931,8 +931,8 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   and a pointer field the declaration makes non-null holds a pointer
   when read, which assumes no zeroed or uninitialised struct reaches a
   read of it),
-  and P2's count range is the count source's second premise (an
-  object's size fits `ptrdiff_t`). P1 needs the monotonicity law over
+  and P2's count range is the count source's second premise (no
+  object holds more than 2^61 bytes). P1 needs the monotonicity law over
   `wrap` as a lemma. P4's leaf translation against CodeGen is trusted
   link 1, tested by lit, as the other `check bounds` kinds are. A cell
   that holds a pointer is covered for stores and loads: those
@@ -1095,7 +1095,7 @@ condition is false):
 - type-range: Sema's ban on punning writes (above);
 - count annotation: every store to a count or a counted pointer keeps
   the pair consistent (-fbounds-safety's assignment checks), and an
-  object's size fits `ptrdiff_t` (increment 3's count range);
+  object holds more than 2^61 bytes (increment 3's count range);
 - precondition at entry: `FnOk`'s entry premise;
 - postcondition after a call: the `call` rule's `post`;
 - struct invariant: Sema's invariant rules (above);
