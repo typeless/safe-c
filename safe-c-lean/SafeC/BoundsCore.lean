@@ -48,7 +48,7 @@ inductive Cond where
   | eq (a b : Opd)
   | ne (a b : Opd)
   | bounds (p n : Opd)
-  /-- `p` is null (`.int 0`) with `n ≥ 0`, or `bounds p n` holds. -/
+  /-- `p` is null (`.int 0`), whatever `n` is, or `bounds p n` holds. -/
   | boundsOrNull (p n : Opd)
 
 inductive Inst where
@@ -130,7 +130,7 @@ def Cond.eval (st : St) : Cond → Bool
   | .boundsOrNull p n =>
     match p.eval st, n.eval st with
     | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
-    | .int z, .int k => decide (z = 0 ∧ 0 ≤ k)
+    | .int z, .int _ => decide (z = 0)
     | _, _ => false
 
 def Op.apply : Op → Val → Val → Option Val
@@ -176,7 +176,7 @@ def step (P : Prog) (ω : Nat → Int) (fn : Fn) (run : Fn → St → Out) (st :
   | .narrow r p n =>
     match st.reg p, n.eval st with
     | .ptr x lo hi, .int k => if 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi then .ok (st.set r (.ptr x x (x + k))) else .ub
-    | .int z, .int k => if z = 0 ∧ 0 ≤ k then .ok (st.set r (.int 0)) else .ub
+    | .int z, .int _ => if z = 0 then .ok (st.set r (.int 0)) else .ub
     | _, _ => .ub
   | .load r a =>
     match st.access a with
@@ -301,7 +301,7 @@ inductive OkI (R : Rules) (P : Prog) (fn : Fn) (e : Esc) : Assn → Inst → Ass
       OkI R P fn e A (.op r .add a b) B
   | narrow : (∀ st, A st → Fence fn e R.escapeAsked st → (∃ x lo hi k, st.reg p = .ptr x lo hi ∧
         n.eval st = .int k ∧ 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi ∧ B (st.set r (.ptr x x (x + k)))) ∨
-        (∃ k, st.reg p = .int 0 ∧ n.eval st = .int k ∧ 0 ≤ k ∧ B (st.set r (.int 0)))) →
+        (∃ k, st.reg p = .int 0 ∧ n.eval st = .int k ∧ B (st.set r (.int 0)))) →
       OkI R P fn e A (.narrow r p n) B
   | load : (∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ B (st.set r (st.mem x))) →
       OkI R P fn e A (.load r a) B

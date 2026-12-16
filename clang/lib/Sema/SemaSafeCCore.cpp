@@ -2544,7 +2544,8 @@ private:
     const Expr *N = Upper->getRHS();
     Operand Lowered = lower(N);
     Operand ElementBytes = pointeeSize(Upper->getLHS()->getType(), src(PPE));
-    assumeCountRange(Lowered, N->getType(), ElementBytes);
+    if (!PPE->getNullCheck())
+      assumeCountRange(Lowered, N->getType(), ElementBytes);
     Operand Count =
         convert(std::move(Lowered), N->getType(), Ctx.getSizeType(), src(PPE));
     Operand Bytes =

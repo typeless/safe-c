@@ -159,3 +159,17 @@ int tested_last_pass(int n) {
   } while (++i < n);
   return s;
 }
+
+int table[100];
+
+// CHECK-LABEL: core count_or_null_unranged
+// CHECK-NOT: , 0 count
+// CHECK: assume bounds_or_null(
+int count_or_null_unranged(int *_Nullable __counted_by_or_null(n) p, int n) {
+  int *__bidi_indexable q = p;
+  (void)q;
+  if (n < 100)
+// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:12 'table[n]'
+    return table[n];
+  return 0;
+}

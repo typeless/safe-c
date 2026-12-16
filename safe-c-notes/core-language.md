@@ -1118,6 +1118,24 @@ built before C9), and the program is rejected at `mk`, whose body
 returns less than its `alloc_size`. A use before the test, and an arm
 that reaches a join untested, stay lost.
 
+A null-checking promotion's count (review round 71): the lowering
+still emitted the count's range assume (`n >= 0`, `n * k` within the
+largest object) before `bounds_or_null`, on null runs too, where
+`__counted_by_or_null(n)` leaves n unconstrained: `h(0, -1)` with
+`int *__bidi_indexable q = p; if (n < 100) return arr[n];` traps at
+run time and both provers accepted it. A null-checking promotion now
+emits no count range, and Lean's `boundsOrNull` and null `narrow` no
+longer ask `0 <= k` of a null pointer (CodeGen gives `{0, 0, 0}` for
+any count). The old prover still accepts `arr[n]` there, so that key
+is lost with the old prover unsound as its cause. Census against C9's
+run (tmp.tIQVmOwVyH): 22 gained subscripts gone (cJSON's tests'
+`content[read_chars]`, parson's `copy[length]` and
+`temp_string_copy[...]`) and 2 lost (parson.c:578 `cells[i]` after
+the null test of a `new_sizes(n)` result): each needs the count range,
+which holds where the pointer is not null, and the core has no fact
+that holds only there. Open: a count range under the same guard as the
+null-or-bounds value.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

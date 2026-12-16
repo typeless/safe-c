@@ -155,13 +155,13 @@ theorem sound_step (hW : Described P) (hL : Layout P) (hN : NoRec P rank) (ω : 
   | opExact h => exact absurd h (by decide)
   | narrow hB =>
     intro hi st hA hm hr
-    rcases hB st hA (fence hf hm hr) with ⟨x, lo, hi', k, hp, hn, h0, h1, h2, hBv⟩ | ⟨k, hp, hn, h0, hBv⟩
+    rcases hB st hA (fence hf hm hr) with ⟨x, lo, hi', k, hp, hn, h0, h1, h2, hBv⟩ | ⟨k, hp, hn, hBv⟩
     · simp only [step, hp, hn, h0, h1, h2, and_self, ↓reduceIte]
       refine ⟨hBv, hm, hr.set fun h s y hk hmv => ?_, Frame.refl⟩
       obtain ⟨hy0, hy1⟩ := hmv
       obtain ⟨rfl, hd⟩ := hr _ h s y hk (by rw [hp]; exact ⟨by omega, by omega⟩)
       exact ⟨rfl, (hcl blk hb).1 _ hi s hd⟩
-    · simp only [step, hp, hn, h0, and_self, ↓reduceIte]
+    · simp only [step, hp, hn, ↓reduceIte]
       exact ⟨hBv, hm, hr.setClean fun _ _ _ _ hmv => hmv, Frame.refl⟩
   | load hB =>
     intro hi st hA hm hr
