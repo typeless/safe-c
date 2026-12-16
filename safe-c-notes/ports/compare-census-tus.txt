@@ -1,0 +1,83 @@
+cjson|safe-c-notes/ports/cjson/cJSON.c|-Isafe-c-notes/ports/cjson
+cjson-tests|safe-c-notes/ports/cjson/tests/cjson_add.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/compare_tests.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/minify_tests.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/misc_tests.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_array.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_examples.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_hex4.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_number.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_object.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_string.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_value.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/parse_with_opts.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/print_array.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/print_number.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/print_object.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/print_string.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/print_value.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+cjson-tests|safe-c-notes/ports/cjson/tests/readme_examples.c|-Isafe-c-notes/ports/cjson -Isafe-c-notes/ports/cjson/tests -Isafe-c-notes/ports/cjson/tests/unity/src
+heatshrink|safe-c-notes/ports/heatshrink/heatshrink_decoder.c|-Isafe-c-notes/ports/heatshrink
+heatshrink|safe-c-notes/ports/heatshrink/heatshrink_encoder.c|-Isafe-c-notes/ports/heatshrink
+inih|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_MAX_LINE=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_MAX_LINE=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_ALLOW_MULTILINE=0 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_ALLOW_MULTILINE=0 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_ALLOW_INLINE_COMMENTS=0 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_ALLOW_INLINE_COMMENTS=0 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_STOP_ON_FIRST_ERROR=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_STOP_ON_FIRST_ERROR=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_HANDLER_LINENO=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_HANDLER_LINENO=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_MAX_LINE=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest_string.c|-Isafe-c-notes/ports/inih -DINI_MAX_LINE=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_MAX_LINE=20 -DINI_INITIAL_ALLOC=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_MAX_LINE=20 -DINI_INITIAL_ALLOC=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_ALLOW_REALLOC=1 -DINI_INITIAL_ALLOC=5 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_ALLOW_REALLOC=1 -DINI_INITIAL_ALLOC=5 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_MAX_LINE=20 -DINI_ALLOW_REALLOC=1 -DINI_INITIAL_ALLOC=5 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_MAX_LINE=20 -DINI_ALLOW_REALLOC=1 -DINI_INITIAL_ALLOC=5 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_MAX_LINE=20 -DINI_INITIAL_ALLOC=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest_string.c|-Isafe-c-notes/ports/inih -DINI_USE_STACK=0 -DINI_MAX_LINE=20 -DINI_INITIAL_ALLOC=20 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_CALL_HANDLER_ON_NEW_SECTION=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_CALL_HANDLER_ON_NEW_SECTION=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_ALLOW_NO_VALUE=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest.c|-Isafe-c-notes/ports/inih -DINI_ALLOW_NO_VALUE=1 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -DINI_CUSTOM_ALLOCATOR=1 -DINI_USE_STACK=0 -DINI_ALLOW_REALLOC=1 -DINI_INITIAL_ALLOC=12 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest_alloc.c|-Isafe-c-notes/ports/inih -DINI_CUSTOM_ALLOCATOR=1 -DINI_USE_STACK=0 -DINI_ALLOW_REALLOC=1 -DINI_INITIAL_ALLOC=12 -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/ini.c|-Isafe-c-notes/ports/inih -include safe-c-notes/ports/inih/safe-c/ini.c.h
+inih-tests|safe-c-notes/ports/inih/tests/unittest_file_error.c|-Isafe-c-notes/ports/inih -include safe-c-notes/ports/inih/safe-c/ini.c.h
+jsmn|safe-c-notes/ports/jsmn/test/tests.c|-Isafe-c-notes/ports/jsmn -Isafe-c-notes/ports/jsmn/test
+lwrb|safe-c-notes/ports/lwrb/lwrb.c|-Isafe-c-notes/ports/lwrb
+lz4|safe-c-notes/ports/lz4/lz4.c|-Isafe-c-notes/ports/lz4
+lz4-test|safe-c-notes/ports/lz4/test.c|-Isafe-c-notes/ports/lz4
+minmea|safe-c-notes/ports/minmea/minmea.c|-Isafe-c-notes/ports/minmea
+parson|safe-c-notes/ports/parson/parson.c|-Isafe-c-notes/ports/parson -include safe-c-notes/ports/parson/safe-c/parson.c.h
+parson-tests|safe-c-notes/ports/parson/parson.c|-Isafe-c-notes/ports/parson -DTESTS_MAIN -include safe-c-notes/ports/parson/safe-c/parson.c.h
+parson-tests|safe-c-notes/ports/parson/tests.c|-Isafe-c-notes/ports/parson -DTESTS_MAIN -include safe-c-notes/ports/parson/safe-c/parson.c.h
+parson-tests|safe-c-notes/ports/parson/parson.c|-Isafe-c-notes/ports/parson -DTESTS_MAIN -DPARSON_FORCE_HASH_COLLISIONS -include safe-c-notes/ports/parson/safe-c/parson.c.h
+parson-tests|safe-c-notes/ports/parson/tests.c|-Isafe-c-notes/ports/parson -DTESTS_MAIN -DPARSON_FORCE_HASH_COLLISIONS -include safe-c-notes/ports/parson/safe-c/parson.c.h
+puff|safe-c-notes/ports/puff/puff.c|-Isafe-c-notes/ports/puff -include safe-c-notes/ports/puff/safe-c/puff.c.h
+stb_image|safe-c-notes/ports/stb_image/stb_image.c|-Isafe-c-notes/ports/stb_image -DSTBI_MAX_DIMENSIONS=4096 -include safe-c-notes/ports/stb_image/safe-c/stb_image.c.h
+zlib|safe-c-notes/ports/zlib/inflate.c|-Isafe-c-notes/ports/zlib -DZLIB_CONST -Dz_errmsg=safe_z_errmsg
+zlib|safe-c-notes/ports/zlib/inftrees.c|-Isafe-c-notes/ports/zlib -DZLIB_CONST -Dz_errmsg=safe_z_errmsg
+zlib|safe-c-notes/ports/zlib/inffast.c|-Isafe-c-notes/ports/zlib -DZLIB_CONST -Dz_errmsg=safe_z_errmsg
+zlib|safe-c-notes/ports/zlib/deflate.c|-Isafe-c-notes/ports/zlib -DZLIB_CONST -Dz_errmsg=safe_z_errmsg
+zlib|safe-c-notes/ports/zlib/trees.c|-Isafe-c-notes/ports/zlib -DZLIB_CONST -Dz_errmsg=safe_z_errmsg
+safe-c-std|safe-c-std/tests/file_args.c|
+safe-c-std|safe-c-std/tests/pool.c|
+safe-c-std|safe-c-std/tests/text.c|
+safe-c-std|safe-c-std/tests/vec_map.c|
+safe-c-std|safe-c-std/tests/vec_owned.c|
+safe-c-std|safe-c-std/programs/comm.c|
+safe-c-std|safe-c-std/programs/edit.c|
+safe-c-std|safe-c-std/programs/json.c|
+safe-c-std|safe-c-std/programs/sort.c|
+safe-c-std|safe-c-std/programs/tsort.c|
+safe-c-std|safe-c-std/programs/uniq.c|
+safe-c-std|safe-c-std/programs/wc.c|

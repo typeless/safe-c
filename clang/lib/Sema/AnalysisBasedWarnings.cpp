@@ -4372,6 +4372,7 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
       struct Side {
         bool Present = false;
         bool Proven = true;
+        llvm::SmallVector<safec::core::CheckKind, 2> Kinds;
       };
       struct Row {
         safec::core::CheckKind Kind;
@@ -4391,28 +4392,50 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
           Side &Joined = Rows[It->second].*Which;
           Joined.Present = true;
           Joined.Proven = Joined.Proven && V.Proven;
+          Joined.Kinds.push_back(V.Kind);
         }
       };
       Join(OldVerdicts, &Row::Old);
       Join(NewVerdicts, &Row::New);
       const SourceManager &SM = S.getSourceManager();
-      for (const Row &R : Rows) {
+      for (Row &R : Rows) {
+        PresumedLoc At =
+            SM.getPresumedLoc(SM.getExpansionLoc(R.E->getBeginLoc()));
+        std::string Place = "'" +
+                            safec::core::sourceText(R.E, S.getASTContext()) +
+                            "'";
+        if (At.isValid())
+          Place = (Twine(At.getFilename()) + ":" + Twine(At.getLine()) + ":" +
+                   Twine(At.getColumn()) + " " + Place)
+                      .str();
         StringRef Difference = !R.New.Present   ? "one-sided-old"
                                : !R.Old.Present ? "one-sided-new"
                                : R.Old.Proven && !R.New.Proven ? "lost"
                                : R.New.Proven && !R.Old.Proven ? "gained"
                                                                : "";
-        if (Difference.empty())
+        if (!Difference.empty())
+          llvm::errs() << "compare " << Difference << " "
+                       << safec::core::name(R.Kind) << " " << Place << "\n";
+        if (safec::core::isContract(R.Kind))
           continue;
-        PresumedLoc At =
-            SM.getPresumedLoc(SM.getExpansionLoc(R.E->getBeginLoc()));
-        llvm::errs() << "compare " << Difference << " "
-                     << safec::core::name(R.Kind) << " ";
-        if (At.isValid())
-          llvm::errs() << At.getFilename() << ":" << At.getLine() << ":"
-                       << At.getColumn() << " ";
-        llvm::errs() << "'" << safec::core::sourceText(R.E, S.getASTContext())
-                     << "'\n";
+        llvm::sort(R.Old.Kinds);
+        llvm::sort(R.New.Kinds);
+        if (R.Old.Kinds == R.New.Kinds)
+          continue;
+        llvm::errs() << "compare kinds " << Place;
+        for (auto [Label, Kinds] : {std::pair{" old=", &R.Old.Kinds},
+                                    std::pair{" new=", &R.New.Kinds}}) {
+          llvm::errs() << Label;
+          if (Kinds->empty())
+            llvm::errs() << "-";
+          llvm::interleave(
+              *Kinds, llvm::errs(),
+              [](safec::core::CheckKind K) {
+                llvm::errs() << safec::core::name(K);
+              },
+              ",");
+        }
+        llvm::errs() << "\n";
       }
     }
   }

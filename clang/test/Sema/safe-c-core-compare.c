@@ -7,7 +7,8 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -verify \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s
 
-// CHECK: compare lost subscript {{.*}}safe-c-core-compare.c:[[@LINE+5]]:10 'a[i]'
+// CHECK: compare lost subscript {{.*}}safe-c-core-compare.c:[[@LINE+6]]:10 'a[i]'
+// CHECK-NOT: compare kinds
 int proven_subscript(int i) {
   int a[4] = {0, 0, 0, 0};
   if (i < 0 || i >= 4)
@@ -78,6 +79,14 @@ int use_optional(struct optional *o);
 int optional_zero(void) {
   struct optional o = {0};
   return use_optional(&o);
+}
+
+// CHECK: compare one-sided-new deref {{.*}}safe-c-core-compare.c:[[@LINE+5]]:17 '*(i = 9, vl)'
+// CHECK-NEXT: compare kinds {{.*}}safe-c-core-compare.c:[[@LINE+4]]:17 '*(i = 9, vl)' old=- new=deref
+unsigned long kinds_one_sided(int n) {
+  int i = 0;
+  int vl[n][n];
+  return sizeof(*(i = 9, vl)) + (unsigned long)i; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}}
 }
 
 // CHECK-NOT: one-sided
