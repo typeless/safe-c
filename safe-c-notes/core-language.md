@@ -949,9 +949,16 @@ increment 1's narrowing does for an integer. Census: lost keys 632 to
 key and job; 0 crashes. Three keys are newly gained, all in programs
 still rejected: `q[4]` in attack4 a2_ret_n3.c, proven from the
 callee's return count (the callee's `return p` is the error that
-discharges that premise), and the to-single and member keys of
+discharges that premise; the count's value also rests on reading the
+argument `k` before its sibling `k=1`, an order C leaves unspecified), and the to-single and member keys of
 `(struct F*)p` in spatial d009.c, where p has exactly the 4 bytes
 `struct F` takes (the flexible array's count stays an error).
+Before P4: a call argument's read that is unsequenced with a sibling
+argument's write lowers as a computed value today, so `f(a, k, k=1)`
+gives a callee count n = 4 on one argument order only (review round
+62, `q[3]` gained). It is masked while the call-site check is lost;
+P4 would make it live. That read must lower as `uncomputed`, as a read
+unsequenced within a binary operator does.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
