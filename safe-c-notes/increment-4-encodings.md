@@ -106,3 +106,35 @@ case); a Lean rule for the branch fact (none is missing).
 Open: whether the 669 field-path keys and the 7,850 call or cast keys
 include null tests A cannot see; the share of the 6,218 keys whose base
 is not declared `_Nullable`.
+
+Verdict (surface-compare, 2026-12-17): A. Rule 1 does not separate A
+and B; rule 2 does: B fetches the fact at each of 8 producer sites and
+repeats the analysis's base walk, A reads it at `within` alone; rule 3
+agrees: B's "accepted flow implies non-null in the run" is refuted by
+the analysis's own call rule (NullabilitySafety.cpp:36-38, a variable
+stays narrowed across a call that may store null), and B needs the
+analysis's per-use result before the lowering runs (c8's C2). Totals 6
+against 8. Within A, the State set over a non-null-by-edge-dominance
+pass (5): the set keeps the per-block, per-edge shape of every other
+fact (D1) and its three sites (`operator==`, `join`, the `define` kill)
+each get a case; the dominance form rests on a lemma not yet proven and
+loses a pointer tested separately on each arm of a join.
+
+Settled with the verdict:
+- A6 is its own alternative of the pointer value and of the assume's
+  Cond, not a flag, so a reader not updated fails closed.
+- A6's value names the term whose non-nullness discharges it: a sum
+  `p + k` keeps the condition on p's term (`ne (p + k), 0` says nothing
+  about p).
+- The branch gate opens for a pointer `eq`/`ne` against 0 only;
+  pointer comparisons stay out of the difference bounds.
+- L1 names `!e`; other shapes (C++ `if (p)`, `!!p`,
+  `__builtin_expect`) stay comparisons held as values and lose their
+  keys.
+
+Residual: in Lean, `bounds_or_null(p, n)` and `ne(p, 0)` give
+`bounds(p, n)`, and A1's null case in `OkI.narrow` and the soundness
+proof; the join of the set is intersection; per shape, a print-core or
+census case; reassignment or escape between test and use rejected; a
+load from a local whose address escaped has no held term, so F6's
+30,922 includes keys A does not reach.
