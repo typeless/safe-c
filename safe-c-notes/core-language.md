@@ -254,6 +254,14 @@ Two findings from the proof:
   makes the `op` UB). The proven allocator counts down to `room` by
   comparisons. A typed-memory premise or a global invariant, in the
   slice of trusted link 4, would allow the direct form.
+- The escape switch's two holes work differently: the call half
+  (`need_escapeAsked`) keeps a fact through `Agree`; the store half
+  (`need_escapeAsked_store`) works because the relaxed `Fence` is false
+  once a pointer to the slot is stored, so every later premise holds
+  vacuously. It shows the switch is needed, but the relaxed rules then
+  accept more than the prover's fault did. `keepX`
+  (BoundsCoreKeep.lean) shows the full rules keep a fact on a slot that
+  does not escape across a call.
 
 Later slices, the rest of option A (bounds-memory-model.md, Scope):
 the other annotation rules (a loop invariant, a count annotation);
