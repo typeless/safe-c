@@ -210,6 +210,10 @@ void fill(int *__counted_by(n) b, int n);
 
 // CHECK-LABEL: core call_counted
 // CHECK-NOT: unknown
+// CHECK: = call unknown<GetBoundExpr>(
+// CHECK-NOT: unknown
+// CHECK: = call unknown<GetBoundExpr>(
+// CHECK-NOT: unknown
 // CHECK: [[C:%[0-9]+]] = and int {{%[0-9]+}}, {{%[0-9]+}}
 // CHECK: check ne int {{%[0-9]+}}, 0 bounds-check 'fill(a, 4)'
 // CHECK-NEXT: = call fill(

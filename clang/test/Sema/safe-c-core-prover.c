@@ -152,3 +152,11 @@ int unsequenced_pointer_store(void) {
   *p = 7;
   return a[x] + same;
 }
+
+// CHECK-NOT: gained {{.*}} 'a4[x]'
+int bound_store_reaches_local(void) {
+  int x = 1;
+  int *l = __ptr_lower_bound(&x);
+  *l = 9;
+  return a4[x];
+}

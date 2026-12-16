@@ -1225,11 +1225,10 @@ private:
     }
     if (const auto *AE = dyn_cast<AssumptionExpr>(E))
       return lower(AE->getWrappedExpr());
-    if (isa<GetBoundExpr>(E)) {
-      for (const Stmt *C : E->children())
-        if (const auto *CE = dyn_cast_or_null<Expr>(C))
-          lower(CE);
-      return havoc(E->getType(), src(E));
+    if (const auto *GB = dyn_cast<GetBoundExpr>(E)) {
+      Reg R = newReg(src(E));
+      emit(Call{R, Unknown{E}, {lower(GB->getSubExpr())}});
+      return R;
     }
     if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
       return lowerPromotion(PPE);

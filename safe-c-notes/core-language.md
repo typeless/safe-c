@@ -763,6 +763,10 @@ counter-design taken), on top of increment 1:
   visit cap. The redefinition drop is defensive: with it off, lit and
   every probe give the same verdicts, since the entry arm never
   carries a register the loop defines.
+- `__ptr_lower_bound` and `__ptr_upper_bound` give the result of an
+  unknown call on their pointer, for the same reason: as a havoc,
+  `*__ptr_lower_bound(&x) = 9` kept x's cell and the core proved
+  `a4[x]`.
 - An unsequenced store keeps its havoc value, and its computed value
   goes to an unknown call, so a slot whose address it holds escapes:
   with a bare havoc the core proved `a[x]` after `int *p = a;
