@@ -31,8 +31,11 @@
 #include "clang/Sema/Sema.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
+#include <functional>
 
 using namespace clang;
 using namespace clang::safec::core;
@@ -85,7 +88,7 @@ class Lowering {
   llvm::DenseMap<const Decl *, unsigned> DeclSlots;
   llvm::DenseMap<const Stmt *, unsigned> ExprSlots;
   llvm::DenseMap<const Stmt *, unsigned> CopySlots;
-  llvm::DenseSet<const Expr *> Unsequenced;
+  SafeCUnsequenced Unsequenced;
   llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
 
@@ -105,9 +108,63 @@ public:
     F.NumParams = Params.size();
     for (const ParmVarDecl *P : Params)
       F.Regs.push_back(static_cast<const Decl *>(P));
-    safeCUnsequencedReads(
-        F.D->getBody(), [&](const VarDecl *VD) { return isLocalVar(VD); },
-        Unsequenced);
+    llvm::DenseSet<const VarDecl *> AddressTaken;
+    std::function<void(const Stmt *)> FindAddressTaken = [&](const Stmt *S) {
+      if (!S)
+        return;
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(S)) {
+        const Expr *Base = ASE->getBase()->IgnoreParens();
+        if (const auto *ICE = dyn_cast<ImplicitCastExpr>(Base);
+            ICE && ICE->getCastKind() == CK_ArrayToPointerDecay)
+          Base = ICE->getSubExpr();
+        FindAddressTaken(Base);
+        FindAddressTaken(ASE->getIdx());
+        return;
+      }
+      const auto *UO = dyn_cast<UnaryOperator>(S);
+      const auto *ICE = dyn_cast<ImplicitCastExpr>(S);
+      const Expr *Escaping =
+          UO && UO->getOpcode() == UO_AddrOf ? UO->getSubExpr()
+          : ICE && ICE->getCastKind() == CK_ArrayToPointerDecay
+              ? ICE->getSubExpr()
+              : nullptr;
+      if (const VarDecl *VD = Escaping ? placeRoot(Escaping) : nullptr)
+        AddressTaken.insert(VD);
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+        FindAddressTaken(OVE->getSourceExpr());
+      for (const Stmt *C : S->children())
+        FindAddressTaken(C);
+    };
+    FindAddressTaken(F.D->getBody());
+    llvm::StringMap<const FieldDecl *> FieldOfPlace;
+    Unsequenced = safeCUnsequenced(
+        F.D->getBody(),
+        [&](const Expr *L) -> std::optional<std::string> {
+          if (!L)
+            return std::nullopt;
+          const VarDecl *VD = placeRoot(L);
+          if (isLocalVar(VD) && !AddressTaken.count(VD))
+            return llvm::utohexstr(uintptr_t(VD));
+          const FieldDecl *FD = placeField(L);
+          if (!FD)
+            return std::string("memory");
+          std::string Key = "memory." + llvm::utohexstr(uintptr_t(FD));
+          FieldOfPlace[Key] = FD;
+          return Key;
+        },
+        [&](const std::string &A, const std::string &B) {
+          if (A == B)
+            return true;
+          auto FA = FieldOfPlace.find(A), FB = FieldOfPlace.find(B);
+          bool MemoryA = A == "memory" || FA != FieldOfPlace.end();
+          bool MemoryB = B == "memory" || FB != FieldOfPlace.end();
+          if (!MemoryA || !MemoryB)
+            return false;
+          if (FA == FieldOfPlace.end() || FB == FieldOfPlace.end())
+            return true;
+          return holds(FA->second->getType(), FB->second->getParent()) ||
+                 holds(FB->second->getType(), FA->second->getParent());
+        });
     unsigned Entry = newBlock();
     Cur = Entry;
     lowerEntry(Params);
@@ -1021,8 +1078,10 @@ private:
     if (auto It = Values.find(E); It != Values.end())
       return It->second;
     Operand V = classify(E);
-    if (Unsequenced.count(E) && isScalar(E->getType()))
+    if (Unsequenced.Reads.count(E) && isScalar(E->getType()))
       V = havoc(E->getType().getUnqualifiedType(), src(E));
+    else if (Unsequenced.Reads.count(E) && isRecord(E->getType()))
+      V = unknownRecord(E);
     Values.insert_or_assign(E, V);
     storeArm(E->IgnoreParens() == E ? E : E->IgnoreParens(), V);
     return V;
@@ -1386,8 +1445,6 @@ private:
     Operand Old = T.isVolatileQualified()
                       ? havoc(T.getUnqualifiedType(), src(UO))
                       : load(T.getUnqualifiedType(), A, src(UO));
-    if (Unsequenced.count(UO))
-      Old = havoc(T.getUnqualifiedType(), src(UO));
     bool Down = UO->isDecrementOp();
     if (T->isPointerType() && T->isValueTerminatedType() && UO->isIncrementOp())
       checkTerminatedStep(Old, T, UO);
@@ -1403,7 +1460,10 @@ private:
       check(Compare{Down ? Cmp::Le : Cmp::Ge, Ctx.IntTy, constant(Ctx.IntTy, 1),
                     constant(Ctx.IntTy, 0)},
             CheckKind::IndexableArith, UO);
-    emit(Store{T.getUnqualifiedType(), A, New});
+    emit(Store{T.getUnqualifiedType(), A,
+               Unsequenced.Stores.count(UO)
+                   ? havoc(T.getUnqualifiedType(), src(UO))
+                   : New});
     emitWriteChecks(UO, Sub);
     return UO->isPrefix() ? New : Old;
   }
@@ -1824,14 +1884,14 @@ private:
     Operand V = lower(R);
     emitTerminatedAssign(BO, L);
     assumeInvariantBeforeWrite(L);
-    if (isRecord(T)) {
+    if (Unsequenced.Stores.count(BO))
+      storeHavoc(A, T, src(BO));
+    else if (isRecord(T))
       copyLeaves(A, V, T, BO);
-      emitWriteChecks(BO, L);
-      return A;
-    }
-    emit(Store{T.getUnqualifiedType(), A, V});
+    else
+      emit(Store{T.getUnqualifiedType(), A, V});
     emitWriteChecks(BO, L);
-    return V;
+    return isRecord(T) ? A : V;
   }
 
   void emitTerminatedAssign(const BinaryOperator *BO, const Expr *L) {
@@ -1876,8 +1936,6 @@ private:
     QualType UT = T.getUnqualifiedType();
     Operand Old =
         T.isVolatileQualified() ? havoc(UT, src(CAO)) : load(UT, A, src(CAO));
-    if (Unsequenced.count(CAO))
-      Old = havoc(UT, src(CAO));
     Operand RV = lower(R);
     Operand New;
     if (Ptr) {
@@ -1891,7 +1949,8 @@ private:
       New = convert(op(*OK, RT, LC, RV, src(CAO)), RT, T, src(CAO));
     }
     emitTerminatedAssign(CAO, L);
-    emit(Store{UT, A, New});
+    emit(Store{UT, A,
+               Unsequenced.Stores.count(CAO) ? havoc(UT, src(CAO)) : New});
     emitWriteChecks(CAO, L);
     return New;
   }
@@ -1928,6 +1987,60 @@ private:
     return fieldAddress(P, FD, src(ME));
   }
 
+  /// The variable whose storage L is in, through '.' fields and subscripts
+  /// of arrays.
+  static const VarDecl *placeRoot(const Expr *L) {
+    while (true) {
+      L = L->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L);
+          OVE && OVE->getSourceExpr())
+        L = OVE->getSourceExpr();
+      else if (const auto *ME = dyn_cast<MemberExpr>(L); ME && !ME->isArrow())
+        L = ME->getBase();
+      else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(L);
+               ASE &&
+               ASE->getBase()->IgnoreParenImpCasts()->getType()->isArrayType())
+        L = ASE->getBase();
+      else
+        break;
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(L);
+    return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  }
+  /// The field whose storage L is, a member of a union counting as the
+  /// union's place: none when L is not a field access or the union is
+  /// reached through a pointer.
+  static const FieldDecl *placeField(const Expr *L) {
+    while (true) {
+      L = L->IgnoreParens();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L);
+          OVE && OVE->getSourceExpr()) {
+        L = OVE->getSourceExpr();
+        continue;
+      }
+      const auto *ME = dyn_cast<MemberExpr>(L);
+      const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+      if (!FD)
+        return nullptr;
+      if (!FD->getParent()->isUnion())
+        return FD;
+      if (ME->isArrow())
+        return nullptr;
+      L = ME->getBase();
+    }
+  }
+  /// An object of type T holds an object of record R: T is R, an array of
+  /// it, or a record with a field that holds one.
+  bool holds(QualType T, const RecordDecl *R) const {
+    const RecordDecl *RD = Ctx.getBaseElementType(T)->getAsRecordDecl();
+    if (!RD)
+      return false;
+    if (RD->getCanonicalDecl() == R->getCanonicalDecl())
+      return true;
+    return llvm::any_of(RD->fields(), [&](const FieldDecl *FD) {
+      return holds(FD->getType(), R);
+    });
+  }
   /// VD is a non-volatile local of this function, its address taken or not.
   bool isLocalVar(const VarDecl *VD) const {
     return VD && VD->hasLocalStorage() &&
@@ -2162,24 +2275,64 @@ private:
     return unknown(UE, {});
   }
 
-  /// A pointer with a count annotation made wide: its bounds reach the
-  /// count, when the upper bound is the pointer plus the count.
+  /// A pointer with a count annotation made wide: its bounds are the count,
+  /// when the upper bound is the pointer plus the count, as
+  /// AggExprEmitter::VisitBoundsSafetyPointerPromotionExpr builds them.
+  /// A and B compute one address from one lowered value: the same node, or
+  /// the same fields from it, through decays and opaque values.
+  static bool sameAddress(const Expr *A, const Expr *B) {
+    auto Peel = [](const Expr *E) {
+      while (true) {
+        E = E->IgnoreParens();
+        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
+            OVE && OVE->getSourceExpr())
+          E = OVE->getSourceExpr();
+        else if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
+                 ICE && (ICE->getCastKind() == CK_ArrayToPointerDecay ||
+                         ICE->getCastKind() == CK_NoOp))
+          E = ICE->getSubExpr();
+        else
+          return E;
+      }
+    };
+    A = Peel(A);
+    B = Peel(B);
+    if (A == B)
+      return true;
+    const auto *MA = dyn_cast<MemberExpr>(A);
+    const auto *MB = dyn_cast<MemberExpr>(B);
+    return MA && MB && MA->getMemberDecl() == MB->getMemberDecl() &&
+           MA->isArrow() == MB->isArrow() &&
+           sameAddress(MA->getBase(), MB->getBase());
+  }
   Operand lowerPromotion(const BoundsSafetyPointerPromotionExpr *PPE) {
     Operand P = lower(PPE->getPointer());
     for (const Stmt *C : PPE->children())
       if (const auto *CE = dyn_cast_or_null<Expr>(C);
           CE && CE != PPE->getPointer())
         lower(CE);
-    const auto *Upper = dyn_cast_or_null<BinaryOperator>(
-        PPE->getUpperBound() ? PPE->getUpperBound()->IgnoreParenImpCasts()
-                             : nullptr);
+    const Expr *UpperE = PPE->getUpperBound()
+                             ? PPE->getUpperBound()->IgnoreParenImpCasts()
+                             : nullptr;
+    if (const auto *GB = dyn_cast_or_null<GetBoundExpr>(UpperE);
+        GB && GB->getBoundKind() == GetBoundExpr::BK_Upper) {
+      const Expr *Wide = GB->getSubExpr()->IgnoreParens();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(Wide);
+          OVE && OVE->getSourceExpr())
+        Wide = OVE->getSourceExpr()->IgnoreParens();
+      if (const auto *Inner = dyn_cast<BoundsSafetyPointerPromotionExpr>(Wide);
+          Inner && !Inner->getNullCheck() && Inner->getUpperBound())
+        UpperE = Inner->getUpperBound()->IgnoreParenImpCasts();
+    }
+    const auto *Upper = dyn_cast_or_null<BinaryOperator>(UpperE);
     const auto *PR = std::get_if<Reg>(&P);
     if (PPE->getNullCheck() || !Upper || Upper->getOpcode() != BO_Add || !PR ||
         !Upper->getLHS()->getType()->isPointerType())
       return P;
     Operand Base = lower(Upper->getLHS());
     const auto *LR = std::get_if<Reg>(&Base);
-    if (!LR || LR->Id != PR->Id)
+    if (!LR ||
+        (LR->Id != PR->Id && !sameAddress(Upper->getLHS(), PPE->getPointer())))
       return P;
     const Expr *N = Upper->getRHS();
     Operand Count =
@@ -2188,7 +2341,10 @@ private:
         op(Arith::Mul, Ctx.getSizeType(), Count,
            pointeeSize(Upper->getLHS()->getType(), src(PPE)), src(PPE));
     emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
-    return P;
+    if (const Expr *L = PPE->getLowerBound();
+        L && !sameAddress(L, PPE->getPointer()))
+      return P;
+    return narrow(P, Bytes, src(PPE));
   }
 };
 

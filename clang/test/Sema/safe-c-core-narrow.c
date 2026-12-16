@@ -3,7 +3,9 @@
 // (CodeGenFunction::EmitArrayToWidePointerDecay), and '&' of a member or other
 // lvalue is [p, p + its size) (AggExprEmitter::VisitUnaryAddrOf). The core
 // lowers each as 'narrow', so a check on the pointer reads the sub-object's
-// size, not its slot's.
+// size, not its slot's. A count annotation made wide is [p, p + count)
+// (AggExprEmitter::VisitBoundsSafetyPointerPromotionExpr): 'narrow' after
+// the count's 'assume', for a flexible array member and a counted field.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -85,4 +87,31 @@ int element_address(void) {
 // CHECK: ret
 int *__bidi_indexable address_of_deref(int *__bidi_indexable p) {
   return &*p; // expected-error {{Safe C cannot prove '*p' is in bounds}} expected-note {{}}
+}
+
+struct F { int n; int a[] __counted_by(n); };
+
+// CHECK-LABEL: core flexible_member
+// CHECK: [[A:%[0-9]+]] = add int (*)[] __counted_by(n) [[F:%[0-9]+]], 4
+// CHECK: assume bounds([[A]], [[B:%[0-9]+]]) count
+// CHECK-NEXT: [[N:%[0-9]+]] = narrow [[A]], [[B]]
+// CHECK: [[E:%[0-9]+]] = add int *__bidi_indexable [[N]],
+// CHECK-NEXT: check bounds([[E]], 4) subscript 'f->a[i]'
+int flexible_member(struct F *f, int i) {
+  if (i < 0 || i >= f->n)
+    return 0;
+  return f->a[i];
+}
+
+struct C { int n; int *__counted_by(n) p; };
+
+// CHECK-LABEL: core counted_field
+// CHECK: assume bounds([[P:%[0-9]+]], [[B:%[0-9]+]]) count
+// CHECK-NEXT: [[N:%[0-9]+]] = narrow [[P]], [[B]]
+// CHECK: [[E:%[0-9]+]] = add int *__bidi_indexable [[N]],
+// CHECK-NEXT: check bounds([[E]], 4) subscript 'c->p[i]'
+int counted_field(struct C *c, int i) {
+  if (i < 0 || i >= c->n)
+    return 0;
+  return c->p[i];
 }

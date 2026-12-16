@@ -18,6 +18,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <optional>
+#include <string>
 #include <variant>
 
 namespace clang {
@@ -78,15 +79,24 @@ bool safeCIsCtypeCall(const CallExpr *CE);
 /// T is a pointer that carries its bounds (__bidi_indexable, __indexable).
 bool safeCIsWidePointer(QualType T);
 
-/// Adds to Unsequenced each read in S that C leaves unsequenced with a store
-/// to the same place (static-bounds.md:91-95): an operand of an operator other
-/// than ',' '&&' '||' '?:' reads a place another operand stores to. A place is
-/// a variable IsLocal accepts, a path of fields from one, or '*p' of one; a
-/// read is an lvalue-to-rvalue conversion, an assignment or an increment or
-/// decrement.
-void safeCUnsequencedReads(const Stmt *S,
-                           llvm::function_ref<bool(const VarDecl *)> IsLocal,
-                           llvm::DenseSet<const Expr *> &Unsequenced);
+/// The accesses in a statement that C leaves unsequenced with a store to the
+/// same place (static-bounds.md:91-95): an operand of an operator other than
+/// ',' '&&' '||' '?:' accesses a place another operand stores to.
+struct SafeCUnsequenced {
+  /// Reads: lvalue-to-rvalue conversions, assignments, increments and
+  /// decrements.
+  llvm::DenseSet<const Expr *> Reads;
+  /// Stores: assignments, increments and decrements.
+  llvm::DenseSet<const Expr *> Stores;
+};
+
+/// The unsequenced accesses in S. Place names the place an lvalue (or null)
+/// designates, and none when it tracks no place; Overlap holds when two named
+/// places may share storage.
+SafeCUnsequenced safeCUnsequenced(
+    const Stmt *S,
+    llvm::function_ref<std::optional<std::string>(const Expr *)> Place,
+    llvm::function_ref<bool(const std::string &, const std::string &)> Overlap);
 
 /// A byte read as unsigned char, or EOF: -1 <= return <= 255.
 struct SafeCLibraryByte {};

@@ -49,9 +49,9 @@ int path_read(struct box b) {
 // CHECK: bb4:
 // CHECK: [[A:%[0-9]+]] = slot 0
 // CHECK-NEXT: load int [[A]]
-// CHECK: [[OLD:%[0-9]+]] = havoc int
-// CHECK: [[NEW:%[0-9]+]] = add int [[OLD]], 1
-// CHECK-NEXT: store int [[A]], [[NEW]]
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H:%[0-9]+]] = havoc int
+// CHECK: store int [[A]], [[H]]
 // CHECK: ret
 int postfix_value(int i) {
   int a[4] = {0, 0, 0, 0};
@@ -62,12 +62,12 @@ int postfix_value(int i) {
 
 // CHECK-LABEL: core compound_old_value
 // CHECK: bb4:
-// CHECK: store int {{%[0-9]+}}, 1
+// CHECK: store int {{%[0-9]+}}, {{%[0-9]+}}
 // CHECK: [[A:%[0-9]+]] = slot 0
 // CHECK-NEXT: load int [[A]]
-// CHECK: [[OLD:%[0-9]+]] = havoc int
-// CHECK: [[NEW:%[0-9]+]] = add int [[OLD]], 1
-// CHECK-NEXT: store int [[A]], [[NEW]]
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H:%[0-9]+]] = havoc int
+// CHECK: store int [[A]], [[H]]
 // CHECK: check bounds({{%[0-9]+}}, 4) subscript 'a[i]'
 int compound_old_value(int i) {
   int a[4] = {0, 0, 0, 0};
@@ -81,9 +81,9 @@ int compound_old_value(int i) {
 // CHECK: bb4:
 // CHECK: [[A:%[0-9]+]] = slot 0
 // CHECK-NEXT: load int [[A]]
-// CHECK: [[OLD:%[0-9]+]] = havoc int
-// CHECK: [[NEW:%[0-9]+]] = add int [[OLD]], 1
-// CHECK-NEXT: store int [[A]], [[NEW]]
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H:%[0-9]+]] = havoc int
+// CHECK: store int [[A]], [[H]]
 // CHECK: check bounds({{%[0-9]+}}, 4) subscript 'a[i]'
 int compound_assign_old_value(int i) {
   int a[4] = {0, 0, 0, 0};
@@ -91,4 +91,280 @@ int compound_assign_old_value(int i) {
     return 0;
   int x = (i += 1) + (i = 0);
   return a[i] + x;
+}
+
+int gi;
+
+// CHECK-LABEL: core global_read
+// CHECK: [[G:%[0-9]+]] = global gi
+// CHECK-NEXT: load int [[G]]
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, 9
+// CHECK-NEXT: add int [[R]], 9
+int global_read(void) { return gi + (gi = 9); }
+
+// CHECK-LABEL: core element_read
+// CHECK: check bounds([[E:%[0-9]+]], 4) subscript 'a[0]'
+// CHECK-NEXT: load int [[E]]
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK-NEXT: add int [[R]], 1
+int element_read(void) {
+  int a[4] = {0, 0, 0, 0};
+  return a[0] + (a[0] = 1);
+}
+
+// CHECK-LABEL: core alias_read
+// CHECK: store int *__bidi_indexable
+// CHECK: [[I:%[0-9]+]] = slot 0
+// CHECK-NEXT: load int [[I]]
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, 9
+// CHECK-NEXT: add int [[R]], 9
+int alias_read(int i) {
+  int *p = &i;
+  return i + (*p = 9);
+}
+
+// CHECK-LABEL: core sequenced_comma
+// CHECK-NOT: havoc
+// CHECK: store int {{%[0-9]+}}, 9
+// CHECK-NEXT: [[G:%[0-9]+]] = global gi
+// CHECK-NEXT: [[R:%[0-9]+]] = load int [[G]]
+// CHECK-NOT: havoc
+// CHECK: store int {{%[0-9]+}}, [[R]]
+// CHECK-NOT: havoc
+// CHECK: ret
+int sequenced_comma(void) {
+  int x = (gi = 9, gi);
+  return x;
+}
+
+// CHECK-LABEL: core sequenced_and
+// CHECK-NOT: havoc
+// CHECK: [[R:%[0-9]+]] = load int
+// CHECK-NOT: havoc
+// CHECK: cond_br ne int [[R]], 0
+// CHECK-NOT: havoc
+// CHECK: ret
+int sequenced_and(void) { return gi && (gi = 9); }
+
+// CHECK-LABEL: core sequenced_conditional
+// CHECK-NOT: havoc
+// CHECK: [[R:%[0-9]+]] = load int
+// CHECK-NOT: havoc
+// CHECK: cond_br ne int [[R]], 0
+// CHECK-NOT: havoc
+// CHECK: ret
+int sequenced_conditional(void) { return gi ? (gi = 9) : 0; }
+
+// CHECK-LABEL: core sequenced_statement
+// CHECK-NOT: havoc
+// CHECK: [[R:%[0-9]+]] = load int
+// CHECK-NOT: havoc
+// CHECK: add int [[R]], 1
+// CHECK-NOT: havoc
+// CHECK: ret
+int sequenced_statement(void) {
+  gi = 9;
+  return gi + 1;
+}
+
+// CHECK-LABEL: core decayed_element_read
+// CHECK: store int *__bidi_indexable
+// CHECK: check bounds([[E:%[0-9]+]], 4) subscript 'a[0]'
+// CHECK-NEXT: load int [[E]]
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK-NEXT: add int [[R]], 1
+int decayed_element_read(void) {
+  int a[2] = {0, 0};
+  int *p = a;
+  return a[0] + (*p = 1);
+}
+
+// CHECK-LABEL: core unaliased_local_read
+// CHECK: store int *__bidi_indexable
+// CHECK-NOT: havoc
+// CHECK: [[R:%[0-9]+]] = load int
+// CHECK-NOT: havoc
+// CHECK: add int [[R]], 1
+// CHECK-NOT: havoc
+// CHECK: ret
+int unaliased_local_read(int i) {
+  int a[2] = {0, 0};
+  int *p = a;
+  return i + (*p = 1);
+}
+
+// CHECK-LABEL: core double_store
+// CHECK: bb4:
+// CHECK: [[I1:%[0-9]+]] = slot 0
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H1:%[0-9]+]] = havoc int
+// CHECK: store int [[I1]], [[H1]]
+// CHECK: [[I2:%[0-9]+]] = slot 0
+// CHECK-NEXT: [[H2:%[0-9]+]] = havoc int
+// CHECK: store int [[I2]], [[H2]]
+// CHECK: check bounds({{%[0-9]+}}, 4) subscript 'a[i]'
+int double_store(int i) {
+  int a[4] = {0, 0, 0, 0};
+  if (i < 0 || i >= 4)
+    return 0;
+  int x = i++ + (i = 1);
+  return a[i] + x;
+}
+
+// CHECK-LABEL: core sequenced_stores
+// CHECK-NOT: havoc
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK-NOT: havoc
+// CHECK: ret
+int sequenced_stores(int i) {
+  int x = (i++, i = 1);
+  return x + i;
+}
+
+struct pair { int x; int y; };
+int take(struct pair p, int v);
+
+// CHECK-LABEL: core record_read
+// CHECK: global take
+// CHECK-NEXT: slot 0
+// CHECK-NEXT: [[R:%[0-9]+]] = slot 1
+// CHECK-NEXT: [[X:%[0-9]+]] = havoc int
+// CHECK: store int [[R]], [[X]]
+// CHECK-NEXT: [[Y:%[0-9]+]] = havoc int
+// CHECK: [[RY:%[0-9]+]] = add int * [[R]], 4
+// CHECK-NEXT: store int [[RY]], [[Y]]
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK: load int [[R]]
+// CHECK: call take(
+int record_read(void) {
+  struct pair s = {0, 0};
+  return take(s, s.x = 1);
+}
+
+struct zstream { int a[8]; int n; short b; };
+
+// CHECK-LABEL: core distinct_fields_store
+// CHECK: bb4:
+// CHECK: [[B:%[0-9]+]] = load short
+// CHECK-NOT: havoc short
+// CHECK: [[N:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, [[N]]
+// CHECK: [[V:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, [[V]]
+// CHECK: ret
+void distinct_fields_store(struct zstream *s) {
+  if (s->n < 0 || s->n >= 8)
+    return;
+  s->a[s->n++] = s->b;
+}
+
+struct point { int x; int y; };
+
+// CHECK-LABEL: core same_field_read
+// CHECK: [[X:%[0-9]+]] = load int
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK-NEXT: add int [[R]], 1
+int same_field_read(struct point *p, struct point *q) {
+  return p->x + (q->x = 1);
+}
+
+// CHECK-LABEL: core other_field_read
+// CHECK: [[X:%[0-9]+]] = load int
+// CHECK-NOT: havoc
+// CHECK: store int {{%[0-9]+}}, 1
+// CHECK-NEXT: add int [[X]], 1
+int other_field_read(struct point *p, struct point *q) {
+  return p->x + (q->y = 1);
+}
+
+union number { int i; float f; };
+struct holder { union number u; };
+
+// CHECK-LABEL: core union_member_read
+// CHECK: load int
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: ret
+int union_member_read(struct holder *h) {
+  return h->u.i + (h->u.f = 1.0f, 0);
+}
+
+struct inner { int z; };
+struct outer { struct inner y; };
+
+// CHECK-LABEL: core enclosing_field_store
+// CHECK: load int
+// CHECK: [[R:%[0-9]+]] = havoc int
+// CHECK: ret
+int enclosing_field_store(struct outer *s, struct inner *q, struct inner t) {
+  return q->z + (s->y = t, 0);
+}
+
+// CHECK-LABEL: core own_store
+// CHECK: bb4:
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H1:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, [[H1]]
+// CHECK: [[I:%[0-9]+]] = slot 0
+// CHECK-NEXT: [[H2:%[0-9]+]] = havoc int
+// CHECK: store int [[I]], [[H2]]
+// CHECK: check bounds({{%[0-9]+}}, 4) subscript 'a[i]'
+int own_store(int i) {
+  int a[4] = {0, 0, 0, 0};
+  if (i < 0 || i >= 4)
+    return 0;
+  i = i++;
+  return a[i];
+}
+
+// CHECK-LABEL: core own_store_other_place
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NOT: havoc
+// CHECK: ret
+int own_store_other_place(int i) {
+  int j;
+  j = i++;
+  return j + i;
+}
+
+// CHECK-LABEL: core own_store_field
+// CHECK: [[N:%[0-9]+]] = add int {{%[0-9]+}}, 1
+// CHECK-NOT: havoc
+// CHECK: store int {{%[0-9]+}}, [[N]]
+// CHECK-NOT: havoc
+// CHECK: ret
+int own_store_field(struct point *p) {
+  p->x = p->y++;
+  return p->x;
+}
+
+// CHECK-LABEL: core own_compound_store
+// CHECK: bb1:
+// CHECK: [[I:%[0-9]+]] = slot 0
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H1:%[0-9]+]] = havoc int
+// CHECK: store int [[I]], [[H1]]
+// CHECK: [[J:%[0-9]+]] = slot 0
+// CHECK-NEXT: [[H2:%[0-9]+]] = havoc int
+// CHECK: store int [[J]], [[H2]]
+int own_compound_store(int i) {
+  i = i += 1;
+  return i;
+}
+
+// CHECK-LABEL: core own_member_store
+// CHECK: bb1:
+// CHECK: add int {{%[0-9]+}}, 1
+// CHECK-NEXT: [[H1:%[0-9]+]] = havoc int
+// CHECK: store int {{%[0-9]+}}, [[H1]]
+// CHECK: [[X:%[0-9]+]] = slot 0
+// CHECK-NEXT: [[H2:%[0-9]+]] = havoc int
+// CHECK: store int [[X]], [[H2]]
+int own_member_store(struct point s) {
+  s.x = s.x++;
+  return s.x;
 }

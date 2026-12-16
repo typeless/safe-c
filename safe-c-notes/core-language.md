@@ -328,7 +328,44 @@ Step 2 as built (decisions taken while building; each can be reversed):
   facts would. Decision: a scalar read unsequenced with a store that
   may write the same place (the same local, or a store through memory
   and a read of a global, an element, a dereference or an address-taken
-  local) is a `havoc`; to build before step 3 reads the core.
+  local) is a `havoc`; to build before step 3 reads the core. Built:
+  a local whose address is never taken (its fields and elements
+  included) is its own place; every other lvalue is memory, keyed by
+  its last field when that field is not in a union, so `s->b` read
+  against `s->n++` keeps its load (zlib's `put_byte`) while `p->x`
+  against `q->x` does not. That rests on a premise: two objects never
+  partly overlap (no pointer punning: Sema's ban, and with ownership on
+  the pointer cast rule). Two field keys also overlap when one field's
+  type holds the other's struct (a store to `s->y` writes `q->z` when
+  `q == &s->y`).
+- Two unsequenced stores that may write one place (`i++ + (i = 1)`,
+  `i = i++`) each store a `havoc`, not their value: the same final state
+  as one `havoc` after the full expression, without reusing an address
+  lowered in one arm of a `?:`. The walk also enters commas and calls,
+  so `i = (i++, 5)` stores a `havoc` too (sound, coarser than C).
+  Cost on the ports: an element store in `s->buf[s->n++] = v` has the
+  plain memory key, so it may overlap `s->n`, and the counter loses its
+  value (+317 havocs, 32 functions: zlib's put_byte and trees.c, inflate,
+  heatshrink, puff). Kept, because it is sound; step 3's comparison
+  counts the proofs it costs. If it costs any, the candidate rule is a
+  field whose address the translation unit never takes cannot be
+  written through an element pointer.
+- Ports, measured 2026-12-16 at 85efee7 (83 translation units: every
+  source test-ports.sh, census.sh and each port's run.sh compile, in
+  static mode): 0 crashes; the same core with ownership off and on; 0
+  aggregate moves; 4,600 functions; 1,361 unknowns, 1,215 of them the
+  conversions to and from terminated pointers. -fsyntax-only with
+  the print flag on, summed per port, goes from 0.04-5.9 s to 0.09-6.5 s;
+  the lowering's cost is not separated from printing 4 MB of text.
+- Built after the ports run: a counted pointer, a counted field and a
+  counted flexible array member get `assume bounds(p, count*size)` and
+  `narrow(p, count*size)` at the promotion, as CodeGen builds them
+  (CGExprAgg.cpp:516-568); before, the checked pointer kept its whole
+  object's bounds. Not covered: `__counted_by_or_null`, and a promotion
+  whose lower bound is not the pointer (assume, no narrow). An
+  unsequenced read of a struct is a `havoc` per leaf. The old prover
+  accepts two unsequenced stores to one place too (C makes it UB;
+  -Wunsequenced warns); it stays as is until the new prover replaces it.
 - `narrow` matched CodeGen's upper bound on 25 probed forms (review
   round 47); it is smaller than CodeGen's for `&a` of a VLA (the element)
   and a flexible array member (0 bytes): stricter, so proofs are lost
