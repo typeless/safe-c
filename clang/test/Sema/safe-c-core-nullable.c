@@ -264,3 +264,15 @@ int larger_than_any_object(void) {
 int entry_larger_than_any_object(char *__sized_by(((unsigned long)1 << 63) + 4) p) {
   return p[12];
 }
+
+__attribute__((alloc_size(1, 2))) void *_Nullable two_part(unsigned long n, unsigned long size);
+
+// CHECK-LABEL: core product_larger_than_any_object
+// CHECK-NOT: bounds_or_null(
+// CHECK: ret %
+int product_larger_than_any_object(void) {
+  int *_Nullable p = two_part((unsigned long)1 << 60, 4);
+  if (!p)
+    return 0;
+  return p[1000];
+}

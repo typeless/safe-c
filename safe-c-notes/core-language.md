@@ -1111,9 +1111,11 @@ before `malloc(length + 1)`), parson's `copy[length]` after
 conversion's own null test; that program is rejected for reading a
 pointer from a union. Two (holes round6/h049.c `p[12]`, `p[0]`) rested
 on an `alloc_size` result of constant size 2^63 + 4, assumed as
-stated; a constant count whose bytes exceed `LargestObjectBytes` now
-gives no assume, at a counted declaration and at a promotion alike
-(`exceedsLargestObject`), and both keys are gone. A use before the test, and an arm
+stated; a count that folds to a constant whose bytes exceed
+`LargestObjectBytes` (2^61, itself allowed) now gives no assume, at a
+counted declaration and at a promotion alike (`exceedsLargestObject`),
+a two-argument `alloc_size` product included (review round 75), and
+both keys are gone. A use before the test, and an arm
 that reaches a join untested, stay lost.
 
 A null-checking promotion's count (review round 71): the lowering
