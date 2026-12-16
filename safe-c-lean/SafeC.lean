@@ -34,6 +34,9 @@ import SafeC.LeakHoles
 import SafeC.CoreLink
 import SafeC.Count
 import SafeC.Bounds
+import SafeC.BoundsCoreSound
+import SafeC.BoundsCoreHoles
+import SafeC.BoundsCoreAlloc
 import SafeC.TermStep
 import SafeC.NextCall
 import SafeC.Lock

@@ -1,0 +1,370 @@
+-- Static bounds over the prover's core language (safe-c-notes/core-language.md, slice 1). One flat address space
+-- of cells, each an integer of one width or a pointer with its bounds; each function's frame is fixed cells, the
+-- globals are fixed cells, and the allocator is code. Blocks end in `br`, `cond_br` or `ret`. Facts are any
+-- predicate on the state; a store or a call keeps a fact only as its rule allows, and a call's rule reads the
+-- callee's contract and keeps the cells of the caller's slots that do not escape. The escape set is a certificate
+-- whose closure under each instruction is checked. A function with no body is trusted to meet its `_Post` and to
+-- write only what its arguments and the globals reach (`Described`). The call graph has no cycle (`NoRec`).
+-- An `assume` that is false ends the run in `trust`, which the theorem allows: the `assume`s are the trust.
+namespace SafeC.BoundsCore
+
+def upd {α : Type} (f : Nat → α) (x : Nat) (v : α) : Nat → α := fun y => if y = x then v else f y
+
+def updI {α : Type} (f : Int → α) (x : Int) (v : α) : Int → α := fun y => if y = x then v else f y
+
+def M : Int := 2 ^ 31
+
+def wrap (z : Int) : Int := (z + M) % (2 * M) - M
+
+/-- A cell's value: an integer, or a pointer at `a` that may reach the cells `[lo, hi)`. -/
+inductive Val where
+  | int (z : Int)
+  | ptr (a lo hi : Int)
+  deriving DecidableEq
+
+def Val.toInt : Val → Int
+  | .int z => z
+  | .ptr a _ _ => a
+
+/-- The pointer `v` may reach cell `y`. -/
+def Val.Meets : Val → Int → Prop
+  | .ptr _ lo hi, y => lo ≤ y ∧ y < hi
+  | .int _, _ => False
+
+inductive Opd where
+  | reg (r : Nat)
+  | lit (z : Int)
+
+inductive Op where
+  | add
+  | sub
+
+/-- `a < b` on the values' integers. -/
+inductive Cond where
+  | lt (a b : Opd)
+
+inductive Inst where
+  | op (r : Nat) (o : Op) (a b : Opd)
+  /-- `r := narrow(p, n)`: `[p, p + n)`, which must lie inside `p`'s bounds. -/
+  | narrow (r p : Nat) (n : Opd)
+  | load (r a : Nat)
+  | store (a : Nat) (v : Opd)
+  | slot (r s : Nat)
+  | global (r g : Nat)
+  | havoc (r : Nat)
+  | call (r f : Nat) (args : List Opd)
+  | assume (c : Cond)
+  | check (c : Cond)
+
+inductive Term where
+  | br (b : Nat)
+  | condBr (c : Cond) (t e : Nat)
+  | ret (v : Opd)
+
+structure Block where
+  insts : List Inst
+  term : Term
+
+/-- A function with a body. Slot `s < nslots` is the cells `[base + off s, base + off s + size s)`. Its contract
+is over its arguments and its result. -/
+structure Fn where
+  base : Int
+  off : Nat → Int
+  size : Nat → Int
+  nslots : Nat
+  blocks : List Block
+  pre : List Val → Prop
+  post : List Val → Val → Prop
+
+inductive Callee where
+  | code (fn : Fn)
+  /-- A function with no body: `impl` gives its result and the memory after it, `none` its UB. -/
+  | ext (impl : List Val → (Int → Val) → Option (Val × (Int → Val))) (pre : List Val → Prop)
+      (post : List Val → Val → Prop)
+
+def Callee.pre : Callee → List Val → Prop
+  | .code fn => fn.pre
+  | .ext _ pre _ => pre
+
+def Callee.post : Callee → List Val → Val → Prop
+  | .code fn => fn.post
+  | .ext _ _ post => post
+
+/-- Global `g` is the cells `[gAt g, gAt g + gSize g)`. -/
+structure Prog where
+  fns : Nat → Callee
+  gAt : Nat → Int
+  gSize : Nat → Int
+
+/-- The running function's registers, the memory, and how many `havoc`s have run. -/
+structure St where
+  reg : Nat → Val
+  mem : Int → Val
+  t : Nat
+
+def St.set (st : St) (r : Nat) (v : Val) : St := { st with reg := upd st.reg r v }
+
+def St.store (st : St) (x : Int) (v : Val) : St := { st with mem := updI st.mem x v }
+
+def Opd.eval (st : St) : Opd → Val
+  | .reg r => st.reg r
+  | .lit z => .int z
+
+def Cond.eval (st : St) : Cond → Bool
+  | .lt a b => decide ((a.eval st).toInt < (b.eval st).toInt)
+
+def Op.apply : Op → Val → Val → Option Val
+  | .add, .int x, .int y => some (.int (wrap (x + y)))
+  | .sub, .int x, .int y => some (.int (wrap (x - y)))
+  | .add, .ptr a lo hi, .int y => some (.ptr (a + y) lo hi)
+  | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
+  | _, _, _ => none
+
+/-- The cell a `load` or `store` through register `a` reaches, when it lies inside the pointer's bounds. -/
+def St.access (st : St) (a : Nat) : Option Int :=
+  match st.reg a with
+  | .ptr x lo hi => if lo ≤ x ∧ x < hi then some x else none
+  | .int _ => none
+
+def Fn.slotPtr (fn : Fn) (s : Nat) : Val :=
+  .ptr (fn.base + fn.off s) (fn.base + fn.off s) (fn.base + fn.off s + fn.size s)
+
+def Prog.globalPtr (P : Prog) (g : Nat) : Val := .ptr (P.gAt g) (P.gAt g) (P.gAt g + P.gSize g)
+
+def St.entry (st : St) (args : List Val) : St := { st with reg := fun k => args.getD k (.int 0) }
+
+inductive Out where
+  | ok (st : St)
+  | ret (st : St) (v : Val)
+  | ub
+  | fail
+  | trust
+  | outOfFuel
+
+def Out.then (o : Out) (f : St → Out) : Out :=
+  match o with
+  | .ok st => f st
+  | o => o
+
+/-- One instruction of `fn`; `run` is the call of a function with a body, from its entry block. -/
+def step (P : Prog) (ω : Nat → Int) (fn : Fn) (run : Fn → St → Out) (st : St) : Inst → Out
+  | .op r o a b =>
+    match o.apply (a.eval st) (b.eval st) with
+    | some v => .ok (st.set r v)
+    | none => .ub
+  | .narrow r p n =>
+    match st.reg p, n.eval st with
+    | .ptr x lo hi, .int k => if 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi then .ok (st.set r (.ptr x x (x + k))) else .ub
+    | _, _ => .ub
+  | .load r a =>
+    match st.access a with
+    | some x => .ok (st.set r (st.mem x))
+    | none => .ub
+  | .store a v =>
+    match st.access a with
+    | some x => .ok (st.store x (v.eval st))
+    | none => .ub
+  | .slot r s => .ok (st.set r (fn.slotPtr s))
+  | .global r g => .ok (st.set r (P.globalPtr g))
+  | .havoc r => .ok { st.set r (.int (ω st.t)) with t := st.t + 1 }
+  | .call r f args =>
+    match P.fns f with
+    | .code g =>
+      match run g (st.entry (args.map (·.eval st))) with
+      | .ret st' v => .ok ({ st with mem := st'.mem, t := st'.t }.set r v)
+      | .ok _ => .ub
+      | o => o
+    | .ext impl _ _ =>
+      match impl (args.map (·.eval st)) st.mem with
+      | some (v, m) => .ok ({ st with mem := m }.set r v)
+      | none => .ub
+  | .assume c => if c.eval st then .ok st else .trust
+  | .check c => if c.eval st then .ok st else .fail
+
+def steps (P : Prog) (ω : Nat → Int) (fn : Fn) (run : Fn → St → Out) : List Inst → St → Out
+  | [], st => .ok st
+  | i :: is, st => (step P ω fn run st i).then (steps P ω fn run is)
+
+/-- Run `fn` from block `b`; `ω` gives each `havoc`'s value. -/
+def run (P : Prog) (ω : Nat → Int) : Nat → Fn → Nat → St → Out
+  | 0, _, _, _ => .outOfFuel
+  | n + 1, fn, b, st =>
+    match fn.blocks[b]? with
+    | none => .ub
+    | some blk =>
+      (steps P ω fn (fun g st => run P ω n g 0 st) blk.insts st).then fun st' =>
+        match blk.term with
+        | .br b' => run P ω n fn b' st'
+        | .condBr c t e => run P ω n fn (if c.eval st' then t else e) st'
+        | .ret v => .ret st' (v.eval st')
+
+/-! ## The escape set -/
+
+/-- `D r s`: register `r` may hold an address derived from slot `s`; `E s`: slot `s` escapes. -/
+structure Esc where
+  D : Nat → Nat → Prop
+  E : Nat → Prop
+
+def Opd.Derived (e : Esc) (s : Nat) : Opd → Prop
+  | .reg r => e.D r s
+  | .lit _ => False
+
+/-- The certificate is closed under each instruction of `fn`: an address derived from a slot is the result of
+`slot`, `op` or `narrow` on a derived address, and the slot escapes when a derived address is stored as a value,
+passed to a call or returned. -/
+def Esc.Closed (e : Esc) (fn : Fn) : Prop :=
+  ∀ blk ∈ fn.blocks, (∀ i ∈ blk.insts, ∀ s, match i with
+      | .slot r s' => s' = s → e.D r s
+      | .op r _ a b => a.Derived e s ∨ b.Derived e s → e.D r s
+      | .narrow r p _ => e.D p s → e.D r s
+      | .store _ v => v.Derived e s → e.E s
+      | .call _ _ args => (∃ a ∈ args, a.Derived e s) → e.E s
+      | _ => True) ∧
+    ∀ s, match blk.term with
+      | .ret v => v.Derived e s → e.E s
+      | _ => True
+
+def Fn.Cell (fn : Fn) (s : Nat) (y : Int) : Prop :=
+  s < fn.nslots ∧ fn.base + fn.off s ≤ y ∧ y < fn.base + fn.off s + fn.size s
+
+/-- The cells of `fn`'s slots that the rules keep across a call: those of slots that do not escape, or, with the
+escape set not asked, of every slot. -/
+def Prot (fn : Fn) (e : Esc) (asked : Bool) (y : Int) : Prop :=
+  ∃ s, fn.Cell s y ∧ (asked = false ∨ ¬ e.E s)
+
+/-- What the rules may assume of every state of `fn`: no cell, and no register the certificate does not derive
+from it, holds a pointer that reaches a kept cell of a slot. -/
+def Fence (fn : Fn) (e : Esc) (asked : Bool) (st : St) : Prop :=
+  ∀ s y, fn.Cell s y → (asked = false ∨ ¬ e.E s) →
+    (∀ x, ¬ (st.mem x).Meets y) ∧ ∀ r, ¬ e.D r s → ¬ (st.reg r).Meets y
+
+/-! ## The checker -/
+
+/-- One switch per rule that keeps a program from being accepted (core-language.md, Faults). -/
+structure Rules where
+  /-- A store drops every fact whose footprint meets the cells it writes. -/
+  storeKills : Bool
+  /-- A call or a store through a pointer may write the escaped slots. -/
+  escapeAsked : Bool
+  /-- A call writes the memory a pointer may reach. -/
+  callWrites : Bool
+  /-- A `check` is proven from the facts. -/
+  checkProved : Bool
+  /-- An edge proves its target's predicate, the edge from a block to itself included. -/
+  edgeStable : Bool
+  /-- An `op` is exact in the facts only where they show it does not wrap. -/
+  noWrap : Bool
+  /-- A call proves the callee's `_Pre`. -/
+  callProvesPre : Bool
+  /-- A `ret` proves the function's `_Post`. -/
+  bodyProvesPost : Bool
+
+def Rules.full : Rules := ⟨true, true, true, true, true, true, true, true⟩
+
+abbrev Assn := St → Prop
+
+/-- The memory after a call agrees with the memory before it on the caller's kept cells; with `callWrites`
+off, everywhere. -/
+def Agree (R : Rules) (fn : Fn) (e : Esc) (m m' : Int → Val) : Prop :=
+  if R.callWrites then ∀ y, Prot fn e R.escapeAsked y → m' y = m y else m' = m
+
+/-- `OkI R P fn e A i B`: instruction `i` of `fn`, started in a state with facts `A`, is accepted and ends with
+`B`. Each premise may use `Fence`. -/
+inductive OkI (R : Rules) (P : Prog) (fn : Fn) (e : Esc) : Assn → Inst → Assn → Prop
+  | op : (∀ st, A st → Fence fn e R.escapeAsked st →
+        ∃ v, o.apply (a.eval st) (b.eval st) = some v ∧ B (st.set r v)) →
+      OkI R P fn e A (.op r o a b) B
+  | opExact : R.noWrap = false → (∀ st, A st → Fence fn e R.escapeAsked st →
+        ∃ x y, a.eval st = .int x ∧ b.eval st = .int y ∧ B (st.set r (.int (x + y)))) →
+      OkI R P fn e A (.op r .add a b) B
+  | narrow : (∀ st, A st → Fence fn e R.escapeAsked st → ∃ x lo hi k, st.reg p = .ptr x lo hi ∧
+        n.eval st = .int k ∧ 0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi ∧ B (st.set r (.ptr x x (x + k)))) →
+      OkI R P fn e A (.narrow r p n) B
+  | load : (∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ B (st.set r (st.mem x))) →
+      OkI R P fn e A (.load r a) B
+  | store : (∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ B (st.store x (v.eval st))) →
+      OkI R P fn e A (.store a v) B
+  | storeKeeps : R.storeKills = false → (∀ st, A st → Fence fn e R.escapeAsked st → (st.access a).isSome) →
+      OkI R P fn e A (.store a v) A
+  | slot : s < fn.nslots → OkI R P fn e (fun st => B (st.set r (fn.slotPtr s))) (.slot r s) B
+  | global : OkI R P fn e (fun st => B (st.set r (P.globalPtr g))) (.global r g) B
+  | havoc : OkI R P fn e (fun st => ∀ z, B { st.set r (.int z) with t := st.t + 1 }) (.havoc r) B
+  | call : (R.callProvesPre = true → ∀ st, A st → Fence fn e R.escapeAsked st →
+        (P.fns f).pre (args.map (·.eval st))) →
+      (∀ st m t v, A st → Fence fn e R.escapeAsked st → (P.fns f).post (args.map (·.eval st)) v →
+        Agree R fn e st.mem m → B ({ st with mem := m, t := t }.set r v)) →
+      OkI R P fn e A (.call r f args) B
+  | assume : OkI R P fn e A (.assume c) (fun st => A st ∧ c.eval st = true)
+  | check : (∀ st, A st → Fence fn e R.escapeAsked st → c.eval st = true) → OkI R P fn e A (.check c) A
+  | checkUnproved : R.checkProved = false → OkI R P fn e A (.check c) A
+  | conseq : (∀ st, A' st → A st) → OkI R P fn e A i B → (∀ st, B st → B' st) → OkI R P fn e A' i B'
+
+inductive OkL (R : Rules) (P : Prog) (fn : Fn) (e : Esc) : Assn → List Inst → Assn → Prop
+  | nil : OkL R P fn e A [] A
+  | cons : OkI R P fn e A i B → OkL R P fn e B is C → OkL R P fn e A (i :: is) C
+
+/-- The edge from block `b` to block `b'`, in a state with facts `A`, proves `b'`'s predicate. -/
+def Edge (R : Rules) (fn : Fn) (e : Esc) (pred : Nat → Assn) (b b' : Nat) (A : Assn) : Prop :=
+  (R.edgeStable = false ∧ b' = b) ∨
+    b' < fn.blocks.length ∧ ∀ st, A st → Fence fn e R.escapeAsked st → pred b' st
+
+def OkT (R : Rules) (fn : Fn) (e : Esc) (args : List Val) (pred : Nat → Assn) (b : Nat) (A : Assn) : Term → Prop
+  | .br b' => Edge R fn e pred b b' A
+  | .condBr c t f =>
+    Edge R fn e pred b t (fun st => A st ∧ c.eval st = true) ∧
+    Edge R fn e pred b f (fun st => A st ∧ c.eval st = false)
+  | .ret v => R.bodyProvesPost = false ∨
+    ∀ st, A st → Fence fn e R.escapeAsked st → fn.post args (v.eval st)
+
+/-- `fn` is accepted with predicates `pred args b` at each block `b`: the entry block's predicate holds of the
+arguments under `_Pre`, and each block's instructions and terminator are accepted from its predicate. -/
+def FnOk (R : Rules) (P : Prog) (fn : Fn) (e : Esc) (pred : List Val → Nat → Assn) : Prop :=
+  e.Closed fn ∧ 0 < fn.blocks.length ∧
+  (∀ args (st : St), fn.pre args → pred args 0 (st.entry args)) ∧
+  ∀ args b blk, fn.blocks[b]? = some blk →
+    ∃ A, OkL R P fn e (pred args b) blk.insts A ∧ OkT R fn e args (pred args) b A blk.term
+
+/-- Every function with a body is accepted. -/
+def Checked (R : Rules) (P : Prog) (esc : Nat → Esc) (pred : Nat → List Val → Nat → Assn) : Prop :=
+  ∀ f fn, P.fns f = .code fn → FnOk R P fn (esc f) (pred f)
+
+/-! ## The premises -/
+
+def Prog.GCell (P : Prog) (g : Nat) (y : Int) : Prop := P.gAt g ≤ y ∧ y < P.gAt g + P.gSize g
+
+/-- The cells a function with no body may reach from its arguments `args` in memory `m`: those its arguments
+and the globals reach, and those a pointer in a reached cell reaches. -/
+inductive Reach (P : Prog) (args : List Val) (m : Int → Val) : Int → Prop
+  | arg : v ∈ args → v.Meets y → Reach P args m y
+  | glob : P.GCell g y → Reach P args m y
+  | mem : Reach P args m x → (m x).Meets y → Reach P args m y
+
+/-- Each function with no body, from `_Pre`, returns without UB a result with `_Post`, writes only cells its
+arguments reach, and every pointer it writes or returns reaches only such cells. -/
+def Described (P : Prog) : Prop :=
+  ∀ f impl pre post, P.fns f = .ext impl pre post → ∀ args m, pre args →
+    ∃ v m', impl args m = some (v, m') ∧ post args v ∧
+      (∀ y, ¬ Reach P args m y → m' y = m y) ∧
+      (∀ y z, m' y ≠ m y → (m' y).Meets z → Reach P args m z) ∧
+      ∀ z, v.Meets z → Reach P args m z
+
+/-- The frames of functions with bodies and the globals are disjoint, and so are the slots of one frame. -/
+def Layout (P : Prog) : Prop :=
+  (∀ f g fn gn s s' y, P.fns f = .code fn → P.fns g = .code gn → fn.Cell s y → gn.Cell s' y → f = g ∧ s = s') ∧
+  ∀ f fn s g y, P.fns f = .code fn → fn.Cell s y → ¬ P.GCell g y
+
+/-- No cycle in the call graph: a callee's rank is below its caller's. -/
+def NoRec (P : Prog) (rank : Nat → Nat) : Prop :=
+  ∀ f fn blk r g args, P.fns f = .code fn → blk ∈ fn.blocks → Inst.call r g args ∈ blk.insts → rank g < rank f
+
+/-- At the start of a run, memory and the arguments hold pointers only into the globals. -/
+def InitClean (P : Prog) (m : Int → Val) (args : List Val) : Prop :=
+  (∀ x y, (m x).Meets y → ∃ g, P.GCell g y) ∧ ∀ v ∈ args, ∀ y, v.Meets y → ∃ g, P.GCell g y
+
+def Out.Safe (post : Val → Prop) : Out → Prop
+  | .ret _ v => post v
+  | .ub => False
+  | .fail => False
+  | _ => True
+
+end SafeC.BoundsCore

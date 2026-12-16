@@ -236,6 +236,22 @@ theorem allows, so the theorem's trust is the list of `assume`
 statements; `_Pre` and `_Post` are not `assume`s in the Lean model,
 since the call rule reads them.
 
+Built 2026-12-16: safe-c-lean/SafeC/BoundsCore.lean (the core, its
+semantics, the escape certificate, the judgment with 8 switches, the
+premises), BoundsCoreSound.lean (`bounds_sound`, `rejected`),
+BoundsCoreHoles.lean (one `need_*` per switch), BoundsCoreAlloc.lean
+(the allocator and a client, accepted, with `bounds_sound` applied).
+Two findings from the proof:
+- `slot r s` with `s` past the frame's slots gave a pointer into a real
+  slot that the certificate did not derive from it; Lean derived
+  `False` from the theorem on such a program. The `slot` rule now needs
+  `s < nslots`; the lowering only emits slots it declares.
+- Slice 1 has no types: no fact can say that a global holds an integer,
+  so the allocator cannot subtract the `room` it loads (a loaded pointer
+  makes the `op` UB). The proven allocator counts down to `room` by
+  comparisons. A typed-memory premise or a global invariant, in the
+  slice of trusted link 4, would allow the direct form.
+
 Later slices, the rest of option A (bounds-memory-model.md, Scope):
 the other annotation rules (a loop invariant, a count annotation);
 struct invariant rules 1-5; the C library lists
