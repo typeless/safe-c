@@ -352,11 +352,10 @@ def pokeXProg : Prog := withLib pokeX pokeImpl (fun _ => 0) (fun _ => 1)
 
 def escX : Esc := ⟨fun r s => (r = 1 ∨ r = 2) ∧ s = 0, fun s => s = 0⟩
 
-theorem pokeX_premises : Described pokeXProg ∧ Layout pokeXProg ∧ NoRec pokeXProg rank01 := by
-  refine withLib_premises (fun args m => ?_)
-    (fun s s' y h h' => by have := h.1; have := h'.1; simp [pokeX] at *; omega)
-    (fun s g y h hg => by simp [Fn.Cell, pokeX, Prog.GCell, withLib] at h hg; omega)
-    (fun blk hb r g args hi => by simp [pokeX, index] at hb hi; subst hb; simp at hi; omega)
+/-- `poke` writes only the cell its argument reaches, and writes no pointer. -/
+theorem pokeImpl_described (P : Prog) (args : List Val) (m : Int → Val) :
+    ∃ v m', pokeImpl args m = some (v, m') ∧ (∀ y, ¬ Reach P args m y → m' y = m y) ∧
+      (∀ y z, m' y ≠ m y → (m' y).Meets z → Reach P args m z) ∧ ∀ z, v.Meets z → Reach P args m z := by
   match args with
   | [.ptr a lo hi] =>
     by_cases hin : lo ≤ a ∧ a < hi
@@ -368,9 +367,16 @@ theorem pokeX_premises : Described pokeXProg ∧ Layout pokeXProg ∧ NoRec poke
       · by_cases hy : y = a
         · subst hy; simp [updI, Val.Meets] at hz
         · simp [updI, hy] at hne
-    · exact ⟨.int 0, m, by simp [pokeImpl, hin], fun _ _ => rfl, fun _ _ h => absurd rfl h, fun _ h => (h : False).elim⟩
+    · exact ⟨.int 0, m, by simp [pokeImpl, hin], fun _ _ => rfl, fun _ _ h => absurd rfl h,
+        fun _ h => (h : False).elim⟩
   | [] | [.int _] | .int _ :: _ :: _ | .ptr _ _ _ :: _ :: _ =>
     exact ⟨.int 0, m, rfl, fun _ _ => rfl, fun _ _ h => absurd rfl h, fun _ h => (h : False).elim⟩
+
+theorem pokeX_premises : Described pokeXProg ∧ Layout pokeXProg ∧ NoRec pokeXProg rank01 :=
+  withLib_premises (fun args m => pokeImpl_described _ args m)
+    (fun s s' y h h' => by have := h.1; have := h'.1; simp [pokeX] at *; omega)
+    (fun s g y h hg => by simp [Fn.Cell, pokeX, Prog.GCell, withLib] at h hg; omega)
+    (fun blk hb r g args hi => by simp [pokeX, index] at hb hi; subst hb; simp at hi; omega)
 
 theorem need_escapeAsked :
     Checked { Rules.full with escapeAsked := false } pokeXProg (fun _ => escX) noPred ∧
@@ -400,6 +406,63 @@ theorem need_escapeAsked :
     refine .cons (B := fun st => ∃ p, st.reg 0 = .int p ∧ 0 ≤ p ∧ p < 1)
       (.load fun st h _ => ⟨100, by simp [St.access, h.1], 0, by simp [h.2], by decide, by decide⟩) ?_
     exact index_ok (by simp [Prog.globalPtr, pokeXProg, withLib])
+
+/-- `int a[1]; int x = 0; int *p = &x; *p = 7; a[x];` with `p` global 1, and `x == 0` kept across the store
+through the copy of `p` loaded back, though `x` escapes. -/
+def storeX : Fn :=
+  ⟨100, fun _ => 0, fun _ => 1, 1,
+    [⟨.slot 4 0 :: .store 4 (.lit 0) :: .global 5 1 :: .store 5 (.reg 4) :: .load 6 5 :: .store 6 (.lit 7) ::
+      .load 0 4 :: index, .ret (.lit 0)⟩], fun _ => True, fun _ _ => True⟩
+
+def storeXProg : Prog :=
+  withLib storeX (fun _ m => some (.int 0, m)) (fun g => if g = 0 then 0 else 1) (fun _ => 1)
+
+def escS : Esc := ⟨fun r s => r = 4 ∧ s = 0, fun s => s = 0⟩
+
+theorem storeX_premises : Described storeXProg ∧ Layout storeXProg ∧ NoRec storeXProg rank01 :=
+  withLib_premises (fun args m => by
+      obtain ⟨v, m', h1, _, h2⟩ := noop_described storeXProg args m; exact ⟨v, m', h1, h2⟩)
+    (fun s s' y h h' => by have := h.1; have := h'.1; simp [storeX] at *; omega)
+    (fun s g y h hg => by simp [Fn.Cell, storeX, Prog.GCell, withLib] at h hg; split at hg <;> omega)
+    (fun blk hb r g args hi => by simp [storeX, index] at hb hi; subst hb; simp at hi)
+
+theorem need_escapeAsked_store :
+    Checked { Rules.full with escapeAsked := false } storeXProg (fun _ => escS) noPred ∧
+    (run storeXProg ω0 2 storeX 0 (st0.entry [])).isErr = true ∧
+    ∀ esc pred, ¬ Checked Rules.full storeXProg esc pred := by
+  have hp := storeX_premises
+  refine ⟨fun f _ hf => ?_, by decide +kernel, rejected hp.1 hp.2.1 hp.2.2 (ω := ω0) (n := 2) (f := 0) rfl
+    (args := []) (st := st0) trivial (st0_clean _ (by simp)) (by decide +kernel)⟩
+  by_cases hf0 : f = 0 <;> simp [storeXProg, withLib, hf0] at hf
+  subst hf
+  refine ⟨fun blk hb => ?_, by decide, fun _ _ _ => trivial, fun args b blk hb => ?_⟩
+  · simp [storeX] at hb; subst hb
+    refine ⟨fun i hi s => ?_, fun s => by simp [Opd.Derived]⟩
+    simp [index] at hi
+    rcases hi with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [escS, Opd.Derived] <;> omega
+  · rcases b with _ | b <;> simp [storeX] at hb; subst hb
+    let S1 : Assn := fun st => st.reg 4 = .ptr 100 100 101
+    let S2 : Assn := fun st => st.reg 4 = .ptr 100 100 101 ∧ st.mem 100 = .int 0
+    let S3 : Assn := fun st => S2 st ∧ st.reg 5 = .ptr 1 1 2
+    let S4 : Assn := fun st => S3 st ∧ st.mem 1 = .ptr 100 100 101
+    refine ⟨fun _ => True, ?_, Or.inr fun _ _ _ => trivial⟩
+    refine .cons (B := S1) (.conseq (fun st _ => show S1 _ by simp [S1, Fn.slotPtr, storeX]) (.slot (by decide))
+      fun _ h => h) ?_
+    refine .cons (B := S2) (.store fun st h _ => ⟨100, by simp [St.access, S1] at h ⊢; simp [h], ?_⟩) ?_
+    · simp [S2, St.store, updI, Opd.eval]; exact h
+    refine .cons (B := S3) (.conseq (fun st h => show S3 _ by
+      simp [S3, S2, Prog.globalPtr, storeXProg, withLib]; exact h) .global fun _ h => h) ?_
+    refine .cons (B := S4) (.store fun st h _ => ⟨1, by simp [St.access, h.2], ?_⟩) ?_
+    · obtain ⟨⟨h4, h100⟩, h5⟩ := h
+      simp [S4, S3, S2, St.store, updI, Opd.eval, h4, h5, h100]
+    refine .cons (B := S4) (.load fun st h _ => ⟨1, by simp [St.access, h.1.2], by
+      simpa [S4, S3, S2] using h⟩) ?_
+    refine .cons (B := S2) (.store fun st h hF => ?_) ?_
+    · have hmeet : (st.mem 1).Meets 100 := by rw [h.2]; exact ⟨by decide, by decide⟩
+      exact ((hF 0 100 ⟨by decide, by decide, by decide⟩ (Or.inl rfl)).1 1 hmeet).elim
+    refine .cons (B := fun st => ∃ p, st.reg 0 = .int p ∧ 0 ≤ p ∧ p < 1)
+      (.load fun st h _ => ⟨100, by simp [St.access, h.1], 0, by simp [h.2], by decide, by decide⟩) ?_
+    exact index_ok (by simp [Prog.globalPtr, storeXProg, withLib])
 
 /-! ## A call writes the memory a pointer may reach -/
 

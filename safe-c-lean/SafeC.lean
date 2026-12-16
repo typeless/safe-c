@@ -37,6 +37,7 @@ import SafeC.Bounds
 import SafeC.BoundsCoreSound
 import SafeC.BoundsCoreHoles
 import SafeC.BoundsCoreAlloc
+import SafeC.BoundsCoreKeep
 import SafeC.TermStep
 import SafeC.NextCall
 import SafeC.Lock
