@@ -709,8 +709,8 @@ counter-design taken), on top of increment 1:
   checked once per function before the prover; a function that fails
   gets no proven verdict. It guards increment 1's one value per
   register too.
-- Lean: accepted programs for a cell kept across a store and at a join
-  (the verdict's carried item).
+- Lean: a cell kept across a store and at a join (the verdict's
+  carried item), as rules derived in BoundsCoreCells.lean.
 - Not in it: guarded facts (F6), terminators (F7), contracts as facts
   (F8), cells of escaped memory and field places (F5's memory part);
   a counted pointer as a pointer value (`assume bounds` with a size in
@@ -818,9 +818,20 @@ counter-design taken), on top of increment 1:
   must list every operand
   (`unknown(E, {})` for an `OpaqueValueExpr` with no source is
   unchecked). A pointer havoc has no Lean rule: BoundsCore gives every
-  havoc an integer. The cell, join and widening rules have no
-  BoundsCore rule yet; only the escape set is Lean's (Esc.Closed). The Lean item
-  above is what closes that gap.
+  havoc an integer. The cell rules are now derived from BoundsCore's
+  `OkI` and `Edge` under `Fence` (safe-c-lean/SafeC/BoundsCoreCells.lean):
+  a store through an address the escape set does not derive from a
+  kept slot leaves its cell's interval (`OkI.storeKeepsCell`, from
+  `store_misses_kept`); a store through the cell's own address sets it
+  (`OkI.storeSetsCell`); a load reads it (`OkI.loadReadsCell`); an arm's
+  interval implies the hull at a join (`Edge.hull`); and an edge may
+  drop a fact (`Edge.drop`), which covers the back-edge drop and
+  widening, since a widened interval is a weaker fact and the prover's
+  final states are a fixpoint, so each edge holds. Not covered: a cell
+  holding a register as its value (the prover's "load of a held cell
+  is the held operand" with a register operand, and its redefinition
+  drop), the relational facts x - y <= c, and the 64-sweep cap's
+  fallback.
 - Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
   lost with ownership on): W1 :32-37 early_return, W2 :22-29 for_loop,
   W3 :95-102 local_pointer, W4 :598-605 fill_to_guarded_count, and a
