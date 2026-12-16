@@ -40,6 +40,7 @@ import SafeC.BoundsCoreAlloc
 import SafeC.BoundsCoreKeep
 import SafeC.BoundsCoreCheck
 import SafeC.BoundsCoreCells
+import SafeC.BoundsCoreMul
 import SafeC.TermStep
 import SafeC.NextCall
 import SafeC.Lock
