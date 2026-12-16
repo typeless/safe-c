@@ -723,6 +723,18 @@ counter-design taken), on top of increment 1:
   not on Pentagons' paper, which is read from a search summary: an
   interval plus a strict order between two values cannot hold
   `j - b <= 0` or `%13 = %12 + 1`.
+- Settled at build time (2026-12-16): each block's fact set is closed
+  on every added fact, as the old prover's addBound
+  (SemaSafeCBounds.cpp:142-169), and a contradiction marks the edge
+  dead; an add or sub with a constant whose no-wrap the facts do not
+  show at its definition is retried on each out-edge of its block
+  (static-bounds.md:87-90); defining a register drops every fact on it
+  and every cell holding it; the lowering folds a C integer constant
+  expression to its constant (a `div` in the prover would have no Lean
+  Op); a back-edge arm drops facts on the head's name only when its
+  cell holds another operand; a block visited 64 times leaves its
+  function with no proven verdict; a pointer comparison gives a
+  `cond_br` but no fact.
 - Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
   lost with ownership on): W1 :32-37 early_return, W2 :22-29 for_loop,
   W3 :95-102 local_pointer, W4 :598-605 fill_to_guarded_count, and a
