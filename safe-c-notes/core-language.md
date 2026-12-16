@@ -867,8 +867,8 @@ re-derivation; the first table recorded only the first blocker):
 | member | a direct call 16; a promotion 5; a loaded `__single` field 6; `__single` 2; other 1 |
 
 Every call-site condition is `lower <= p && p <= upper && n <=
-(upper - p) / k`, 9 of the 27 with `p == 0 ||` in front and 5 with
-`0 <= n` as one more conjunct.
+(upper - p) / k`, 9 of the 27 with `p == 0 ||` before the count leaf
+and 5 with `0 <= n` as one more conjunct.
 
 Elements (c1 and c5 settled in `increment-3-encodings.md`):
 - P1, sizes as operands: a pointer value's offset and size are each a
@@ -879,9 +879,9 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   bytes from its offset (Lean's fact is `lo <= x` and `x + n <= hi`;
   the size is a lower bound, not the object's end). Under the count
   source, the count n of k-byte elements also gets n <= PTRDIFF_MAX /
-  k, since the object's size fits `ptrdiff_t`; without it `shift` gets
-  no numeric bound for a `size_t` index below n, and 8 of the 11
-  register-count samples stay lost.
+  k, since the object's size fits `ptrdiff_t`; without it `shift`
+  cannot show that a `size_t` index below n does not wrap in the add's
+  type, and 8 of the 11 register-count samples stay lost.
 - P3, a `__single` value's object: the lowering emits `assume
   bounds(v, sizeof(T)) single` after a load or a call whose type is `T
   *__single` (or a call returning `T *` with -fbounds-safety's
@@ -914,8 +914,9 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   n * k <= hi, as a lemma, and the leaf translation against CodeGen is
   trusted as the other `check bounds` kinds are. A cell that holds a
   pointer (every sampled member and to-single key through a local) is
-  covered: the BoundsCoreCells rules hold for any property of the
-  cell's value (`CellHolds`), the interval being one (`CellIn`).
+  covered for stores and loads: those BoundsCoreCells rules hold for
+  any property of the cell's value (`CellHolds`). The join lemmas hold
+  for intervals only; a pointer-value hull lemma is part of P1.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user

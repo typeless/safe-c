@@ -28,8 +28,8 @@ differential property on the C++ rule; the no-wrap bound per product
 type; k*c beyond FactBound.
 
 Found by the run, true for both candidates: `shift` (SemaSafeCCore.cpp
-:3411-3420) adds the offset equality only when the index has a numeric
-bound that fits `ptrdiff_t`. With a `size_t` count, `i < n` gives none,
+:3411-3420) adds the offset equality only when the index's numeric
+bounds show that the add does not wrap in its type. With a `size_t` count, `i < n` gives none,
 so 8 of the 11 register-count subscript samples (1, 2, 4, 5, 15, 16,
 24, 27) stay lost unless the count's source bounds n.
 
