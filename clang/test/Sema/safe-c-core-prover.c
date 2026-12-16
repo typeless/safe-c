@@ -226,3 +226,23 @@ int record_call_local(void) {
   *make_holder(&x).p = 9;
   return a4[x];
 }
+
+struct pair { int x, y; };
+
+int single_cast_widened(struct pair *p) {
+  char *__single c = (char *)p;
+  char *__bidi_indexable b = c;
+  return b[1];
+}
+
+int single_element_widened(void) {
+  int *__single c = &a256[0];
+  int *__bidi_indexable b = c;
+  return b[1];
+}
+
+int single_decay_widened(void) {
+  int *__single c = a256;
+  int *__bidi_indexable b = c;
+  return b[1];
+}

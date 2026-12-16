@@ -84,3 +84,10 @@ int count_register_wide_index(char *__counted_by(n) p, size_t n, long i) {
     return 0;
   return p[i];
 }
+
+int forge_wider_than_array(void) {
+  int a[2] = {0};
+  int *p;
+  __unsafe { p = __unsafe_forge_bidi_indexable(int *, a, 100); }
+  return p[20];
+}

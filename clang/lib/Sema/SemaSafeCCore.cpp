@@ -1325,8 +1325,9 @@ private:
         emit(Call{R, Unknown{E}, {std::move(P)}});
         return R;
       }
-      emit(Assume{InBounds{P, N}, AssumeSource::Unsafe});
-      return narrow(std::move(P), std::move(N), src(E));
+      Operand R = narrow(std::move(P), N, src(E));
+      emit(Assume{InBounds{R, std::move(N)}, AssumeSource::Unsafe});
+      return R;
     }
     if (isa<TerminatedByFromIndexableExpr>(E)) {
       Operand V = unknownChildren(E);
@@ -1442,8 +1443,18 @@ private:
         else if (T->isIndexablePointerType() &&
                  Src->isBidiIndexablePointerType())
           check(InBounds{P, sizeConstant(0)}, CheckKind::ToIndexable, CE);
+        return P;
       }
-      return P;
+      if (!Src->isSinglePointerType() || !T->isPointerTypeWithBounds())
+        return P;
+      QualType Pointee = Src->getPointeeType();
+      if (Pointee->isIncompleteOrSizelessType())
+        return narrow(std::move(P), sizeConstant(0), src(CE));
+      if (uint64_t Bytes = sizeOfFixed(Ctx, Pointee))
+        return narrow(std::move(P), sizeConstant(Bytes), src(CE));
+      Reg R = newReg(src(CE));
+      emit(Call{R, Unknown{CE}, {std::move(P)}});
+      return R;
     }
     case CK_IntegralCast:
       return convert(lower(Sub), Sub->getType(), T, src(CE));
@@ -3535,7 +3546,18 @@ private:
       define(I.Result, {});
       return;
     }
-    if (const auto *K = std::get_if<llvm::APInt>(&*Size)) {
+    const auto *K = std::get_if<llvm::APInt>(&*Size);
+    bool Unchanged = Ptr->Offset.Lo && Ptr->Offset.Hi && Ptr->Offset.Lo->isZero() &&
+                     Ptr->Offset.Hi->isZero() && !Ptr->OffsetTerm &&
+                     (K ? Ptr->Size == *K && !Ptr->SizeTerm
+                        : Ptr->Size == *Count->Lo && Ptr->SizeTerm == Size);
+    if (Unchanged) {
+      std::optional<Term> Source = term(I.Pointer);
+      define(I.Result, {});
+      Reads[I.Result.Id] = std::move(Source);
+      return;
+    }
+    if (K) {
       define(I.Result, PointerValue{exactly(llvm::APInt(ProofBits, 0)), *K});
       return;
     }

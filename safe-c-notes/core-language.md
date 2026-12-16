@@ -1022,10 +1022,22 @@ A forge's bounds (review round 66): `__unsafe_forge_bidi_indexable(T *,
 a, 4)` lowered as `assume bounds(a, 4) unsafe` on a's own register, and
 `assumeBounds` leaves a register that already has a value alone, so
 the forged pointer kept a's whole object and `q[3]` was proven where
-the run traps. A forge now lowers as the assume followed by `narrow a,
-4`, so its pointer has exactly the stated bounds; a `__single` forge
-narrows to one pointee, and a forge with neither (`__terminated_by`)
-is an unknown call. Census: no key changed; corpus unchanged.
+the run traps. A forge now lowers as `narrow a, 4` followed by the
+assume on the narrow's result, so its pointer has exactly the stated
+bounds, narrower or wider than the object; a `__single` forge narrows
+to one pointee, and a forge with neither (`__terminated_by`) is an
+unknown call. Census: no key changed; corpus unchanged.
+
+A `__single` converted to a bounded pointer (review round 68): the
+conversion kept the register's bounds, so `(char *)p` for a `struct
+pair *` parameter, or `&a[0]` held as `int *__single`, widened to the
+whole object and `b[1]` was proven where the run traps. CodeGen gives
+the converted pointer one source pointee (`EmitBoundsSafetyPointer
+Conversion`, zero bytes for an incomplete one); the lowering now emits
+that narrow. A narrow that leaves its source's bounds as they were
+gives its result the source's term, so a pointer converted on each arm
+of a join still holds one term there (corpus fz-13-13.c lost 21 keys
+without it).
 
 P3, parameter entry (built): NullabilitySafety's per-parameter
 judgment is now the free function `paramNonnullByDefault`, beside

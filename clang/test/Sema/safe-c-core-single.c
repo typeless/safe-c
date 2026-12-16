@@ -117,3 +117,15 @@ int field_nullable(struct links *l) {
 // COMPARE: compare lost member {{.*}}safe-c-core-single.c:[[@LINE+1]]:14 'p->y'
   return p ? p->y : 0;
 }
+
+// CHECK-LABEL: core converted_across_loop
+int converted_across_loop(struct point *m, struct point *l, int n) {
+  struct point *q = m;
+  int s = 0;
+  for (int i = 0; i < n; ++i) {
+    q = l;
+    s += q->y;
+    q = m;
+  }
+  return s + q->x;
+}
