@@ -1109,13 +1109,11 @@ before `malloc(length + 1)`), parson's `copy[length]` after
 `(i?a:a)[i]` with a `_Bool` index (1). One (spatial r103.c) is the
 `__single` conversion of a `_Nullable` field load under the
 conversion's own null test; that program is rejected for reading a
-pointer from a union. Two (holes round6/h049.c `p[12]`, `p[0]`) rest
-on an `alloc_size` result of constant size 2^63 + 4:
-`assumeCountRange` caps a computed count at `LargestObjectBytes` but
-not a constant one, so a constant over the largest object is assumed
-as stated; the same holds without a null check (`__counted_by` result,
-built before C9), and the program is rejected at `mk`, whose body
-returns less than its `alloc_size`. A use before the test, and an arm
+pointer from a union. Two (holes round6/h049.c `p[12]`, `p[0]`) rested
+on an `alloc_size` result of constant size 2^63 + 4, assumed as
+stated; a constant count whose bytes exceed `LargestObjectBytes` now
+gives no assume, at a counted declaration and at a promotion alike
+(`exceedsLargestObject`), and both keys are gone. A use before the test, and an arm
 that reaches a join untested, stay lost.
 
 A null-checking promotion's count (review round 71): the lowering

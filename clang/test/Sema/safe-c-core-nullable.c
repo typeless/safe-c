@@ -245,3 +245,22 @@ int pointee_load(struct point *_Nonnull *_Nonnull pp) {
   struct point *b = *pp;
   return b->y;
 }
+
+char *_Nullable __sized_by_or_null(n) huge(unsigned long n);
+
+// CHECK-LABEL: core larger_than_any_object
+// CHECK-NOT: bounds_or_null(
+// CHECK: ret %
+int larger_than_any_object(void) {
+  char *_Nullable p = huge(((unsigned long)1 << 63) + 4);
+  if (!p)
+    return 0;
+  return p[12];
+}
+
+// CHECK-LABEL: core entry_larger_than_any_object
+// CHECK-NOT: assume bounds(%0,
+// CHECK: ret %
+int entry_larger_than_any_object(char *__sized_by(((unsigned long)1 << 63) + 4) p) {
+  return p[12];
+}

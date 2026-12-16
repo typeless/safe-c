@@ -568,6 +568,8 @@ private:
         CAT->isCountInBytes()
             ? sizeConstant(1)
             : byteSize(T->getPointeeType(), src(CAT->getCountExpr()));
+    if (exceedsLargestObject(*N, ElementBytes))
+      return;
     assumeCountRange(*N, CT, ElementBytes);
     Operand Bytes =
         convert(*N, CT, Ctx.getSizeType(), src(CAT->getCountExpr()));
@@ -615,6 +617,20 @@ private:
 
   /// A count N of elements of ElementBytes bytes each is at least 0 and
   /// covers at most LargestObjectBytes bytes.
+  /// Whether a constant count names more bytes than any object holds,
+  /// so that no run reaches a non-null pointer with that count.
+  static bool exceedsLargestObject(const Operand &N,
+                                   const Operand &ElementBytes) {
+    const auto *C = std::get_if<llvm::APSInt>(&N);
+    const auto *K = std::get_if<llvm::APSInt>(&ElementBytes);
+    if (!C || !K)
+      return false;
+    if (C->isNegative())
+      return true;
+    llvm::APInt Bytes = C->zext(128) * K->zext(128);
+    return Bytes.ugt(LargestObjectBytes);
+  }
+
   void assumeCountRange(const Operand &N, QualType CT,
                         const Operand &ElementBytes) {
     if (std::holds_alternative<llvm::APSInt>(N) ||
@@ -2561,6 +2577,8 @@ private:
     const Expr *N = Upper->getRHS();
     Operand Lowered = lower(N);
     Operand ElementBytes = pointeeSize(Upper->getLHS()->getType(), src(PPE));
+    if (exceedsLargestObject(Lowered, ElementBytes))
+      return Unstated();
     if (!PPE->getNullCheck())
       assumeCountRange(Lowered, N->getType(), ElementBytes);
     Operand Count =
