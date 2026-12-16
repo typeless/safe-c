@@ -581,6 +581,21 @@ private:
   /// declaration.
   enum class Nullness { Nonnull, MayBeNull };
 
+  /// A field's pointer value, loaded by a read or by a _Take: P3's whole
+  /// pointee when the field's declaration makes it non-null, c9's null or
+  /// whole pointee otherwise.
+  void assumeFieldPointer(const Operand &V, QualType T, const MemberExpr *ME) {
+    const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+    if (!FD || !Nullability || !std::holds_alternative<Reg>(V))
+      return;
+    assumeSingle(V, T,
+                 isNonnullType(FD->getType()) ||
+                         unannotatedMeansNonnull(FD->getType(), FD,
+                                                 *Nullability)
+                     ? Nullness::Nonnull
+                     : Nullness::MayBeNull);
+  }
+
   /// Increment 3's P3: a __single pointer the nullability analysis holds
   /// non-null by its declaration points at a whole object of its pointee;
   /// c9: any other __single pointer is null or does.
@@ -1443,15 +1458,8 @@ private:
                   : ST.isVolatileQualified() || ST->isAtomicType()
                       ? uncomputed(T, src(CE))
                       : load(T, A, src(CE));
-      if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens());
-          ME && Nullability && std::holds_alternative<Reg>(V))
-        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl()))
-          assumeSingle(V, T,
-                       isNonnullType(FD->getType()) ||
-                               unannotatedMeansNonnull(FD->getType(), FD,
-                                                       *Nullability)
-                           ? Nullness::Nonnull
-                           : Nullness::MayBeNull);
+      if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens()))
+        assumeFieldPointer(V, T, ME);
       if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
       return V;
@@ -2321,6 +2329,8 @@ private:
       assumeInvariantAt(*Object, *Named);
     QualType PT = Taken->getType().getUnqualifiedType();
     Operand V = load(Taken->getType(), A, src(CE));
+    if (ME)
+      assumeFieldPointer(V, Taken->getType(), ME);
     emit(Store{PT, A, constant(PT, 0)});
     for (const FieldDecl *Count : Counts) {
       QualType CT = Count->getType().getUnqualifiedType();

@@ -173,3 +173,19 @@ int count_or_null_unranged(int *_Nullable __counted_by_or_null(n) p, int n) {
     return table[n];
   return 0;
 }
+
+struct tnode { int v; struct tnode *_Owned _Nullable next; };
+struct tlist { struct tnode *_Owned _Nullable head; };
+void release(struct tnode *_Owned _Nullable n);
+
+// CHECK-LABEL: core taken_field
+// CHECK: [[TAKEN:%[0-9]+]] = load struct tnode *__single _Nullable
+// CHECK: assume bounds_or_null([[TAKEN]], 16) single
+int taken_field(struct tlist *l) {
+  struct tnode *_Owned _Nullable n = _Take(l->head);
+  if (!n)
+    return 0;
+  int v = n->v;
+  release(n);
+  return v;
+}
