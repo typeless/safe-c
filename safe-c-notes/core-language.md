@@ -526,8 +526,8 @@ counter-design taken):
   lower bound as an interval, the size of its bounds), or unknown. No
   memory, no state per block, no escape set.
 - Sources: a constant; `slot` of a fixed size and `global` (offset 0,
-  the object's size); `add` of a pointer and an interval; `add`, `mul`
-  of intervals when the result fits the type, else the type's range;
+  the object's size); `add` of a pointer and an interval; `add`, `sub`,
+  `mul` of intervals when the result fits the type, else the type's range;
   `narrow(p, n)` with n constant gives (0, n) only when p's value shows
   0 <= n and offset + n within the size (Lean's `narrow` premise), else
   unknown; an `assume` comparing a register with a constant narrows that
@@ -637,6 +637,67 @@ below. Carried by A:
   (BoundsCore.lean:234), so `int *p = a;` escapes `a`; if the harness
   shows such keys blocking the removal, the remedy is a Lean slice for
   an address held in a non-escaped cell.
+
+Increment 2 (attorney round 10: OVER-BUILT by pointer terms; its
+counter-design taken), on top of increment 1:
+- Lowering: a C condition that is a comparison lowers to `cond_br` on
+  that comparison of its two operands; any other condition keeps
+  `cond_br ne(r, 0)`.
+- State per block: for each non-escaped slot with a fixed size, the
+  operand each scalar cell holds, keyed by (offset, type); a fact set
+  over registers (below). Entry: the empty map.
+- `store` to a cell of a non-escaped slot at a constant offset: the
+  cell holds the stored operand and every cell it partly overlaps is
+  dropped; at an unknown offset into the slot, the slot's cells are
+  dropped. A `store` or `call` through a register not derived from the
+  slot (Lean's `D`, over every `op` and `narrow`) keeps them. Cells of
+  an escaped slot hold nothing.
+- `load` of a held cell at its type is the held operand: the prover
+  reads the load's register as that operand wherever it is used, so a
+  fact on one is a fact on the other with no proof step between them.
+  A `store` through a pointer whose offset is from a `narrow`ed bound,
+  not from the slot's start, counts as an unknown offset.
+- Join: a cell whose arms hold the same operand keeps it; otherwise the
+  cell holds the block's name for that cell (one name per block and
+  cell, the same on every pass), with the hull of the arms' facts.
+  Facts that a back edge holds on the name's previous value are
+  dropped before the hull.
+- Facts: difference bounds `x - y <= c`, `x <= c`, `x >= c` over
+  registers and names, as the old prover (static-bounds.md:39-41,
+  :79-81); chosen over Pentagons' `x < y` because the old prover proves
+  `i + k < n` shapes that need a constant c other than -1, and the
+  removal condition loses no proof with ownership on. An edge of a
+  `cond_br` on a comparison adds it; an `assume` of a comparison adds
+  it; `add` and `sub` with a constant add the equality when the facts
+  show no wrap (:84-90).
+- Loops: widening at a loop head to the bounds the function's
+  comparisons state, then dropped (:64-78).
+- Pointers: increment 1's value and verdict stay: an offset interval
+  taken at the register's definition from the facts in force there,
+  and a constant size (the old prover also needs the offset provable
+  at the assignment, static-bounds.md:82-83).
+- The dominance check: each register's definition dominates its uses,
+  checked once per function before the prover; a function that fails
+  gets no proven verdict. It guards increment 1's one value per
+  register too.
+- Lean: accepted programs for a cell kept across a store and at a join
+  (the verdict's carried item).
+- Not in it: guarded facts (F6), terminators (F7), contracts as facts
+  (F8), cells of escaped memory and field places (F5's memory part);
+  a counted pointer as a pointer value (`assume bounds` with a size in
+  a register, and a count's `>= 0` at entry, static-bounds.md:96-98);
+  a relation through `mul` or a `sub` of two registers; a `&&`/`||`
+  value a block stores in a slot; `check ne(r, 0)` on a truth register
+  (bounds-check, ctype, contracts). Each is a later increment, sized
+  by the harness.
+- The choice of difference bounds over Pentagons rests on W4 below,
+  not on Pentagons' paper, which is read from a search summary: an
+  interval plus a strict order between two values cannot hold
+  `j - b <= 0` or `%13 = %12 + 1`.
+- Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
+  lost with ownership on): W1 :32-37 early_return, W2 :22-29 for_loop,
+  W3 :95-102 local_pointer, W4 :598-605 fill_to_guarded_count, and a
+  probe `a[s.idx]` with s a local struct.
 
 
 Not planned: the prover writing its facts per block and a checker that
