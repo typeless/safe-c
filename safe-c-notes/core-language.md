@@ -1179,6 +1179,26 @@ waits for the user. A `to-indexable` gained key at
 checks `bounds(content, 0)` only, not the end pointer (review's j7.c);
 this predates C10.
 
+After C10, two fixes. A `!=` edge whose operands the state proves
+equal is not taken; before, `compare` returned true for every `!=`, so
+a loop's first sweep reached `if (a)` with `a` constant 0, a null
+entered the loop's join names and stayed there (`if (a) i = &a->v;
+use(*i);` in attack4). A `narrow` of a value exactly 0 is exactly 0,
+as Lean's is, and a hull reads such an arm as null. Neither needs a
+Lean rule: `OkT .condBr` asks a target's assertion only under the
+edge's condition, empty when the facts give the operands equal. The
+census then showed a lowering defect the prune exposed: a logical
+operator nested in another's operands had no slot write, so `r = a &&
+(b || c)` read as 0 (unsound; `t[r]` gained, stb_image's `is_rgb`);
+each nested operator now stores into its join's slot. Census against
+C10 (tmp.BCxwGK1f4k to tmp.lRUJnv1DLV): 1,133 lost keys gone (817
+deref, 278 member, 33 to-single), no new lost key, 13,765 new gained
+keys (11,664 member and 1,972 to-single in attack4 fz-* programs, by
+the same-line test match for 13,141 of them; the others outside fz-*
+are branches a constant-null pointer makes dead); 7,893 lost keys
+remain. Still lost and not addressed: a comparison or logical value
+has no [0, 1] range (`t[a && b]` into two elements).
+
 A null-checking promotion's count (review round 71): the lowering
 still emitted the count's range assume (`n >= 0`, `n * k` within the
 largest object) before `bounds_or_null`, on null runs too, where
