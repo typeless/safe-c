@@ -15,9 +15,13 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
+#include <optional>
+#include <variant>
+
 namespace clang {
 class AnalysisDeclContext;
 class ASTContext;
+class CallExpr;
 class Decl;
 class Expr;
 class FieldDecl;
@@ -56,6 +60,40 @@ bool checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T);
 
 /// FD is a field an _Invariant of its struct names.
 bool safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD);
+
+/// FD is a field an _Invariant of its struct names as a value.
+bool safeCIsInvariantValueField(const ASTContext &Ctx, const FieldDecl *FD);
+
+/// FD is an array field an _Invariant of its struct names with 'each': the
+/// condition holds of every element.
+bool safeCIsInvariantEachField(const ASTContext &Ctx, const FieldDecl *FD);
+
+/// CE calls a <ctype.h> function, whose argument must be EOF or an unsigned
+/// char's value.
+bool safeCIsCtypeCall(const CallExpr *CE);
+
+/// T is a pointer that carries its bounds (__bidi_indexable, __indexable).
+bool safeCIsWidePointer(QualType T);
+
+/// A byte read as unsigned char, or EOF: -1 <= return <= 255.
+struct SafeCLibraryByte {};
+
+/// return <= the argument at Count; with MinusOne, also return >= -1 (the
+/// function returns -1 on error, never below).
+struct SafeCLibraryCount {
+  unsigned Count;
+  bool MinusOne;
+};
+
+/// What Safe C knows of a C library function's result, as if declared with
+/// _Post (static-bounds.md, "Library facts").
+using SafeCLibraryPost = std::variant<SafeCLibraryByte, SafeCLibraryCount>;
+
+/// FD's library fact, if FD is a C library function Safe C knows the result
+/// of; true for glibc, musl, picolibc and Apple's libc. The caller decides
+/// whether FD's declaration is the library's.
+std::optional<SafeCLibraryPost> safeCLibraryPost(const ASTContext &Ctx,
+                                                 const FunctionDecl *FD);
 
 /// After an error about T's bytes: a note if T holds a struct with an
 /// invariant, whose bytes change only through checked writes.

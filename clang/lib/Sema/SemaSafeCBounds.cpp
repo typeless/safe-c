@@ -1024,31 +1024,10 @@ struct FnContracts {
 /// "Library facts"); true for glibc, musl, picolibc and Apple's libc.
 static void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
                         FnContracts &C) {
-  if (!FD->getIdentifier() || !FD->isExternC() ||
-      !FD->getReturnType()->isIntegerType())
+  std::optional<SafeCLibraryPost> Fact = safeCLibraryPost(Ctx, FD);
+  if (!Fact)
     return;
-  struct Fact {
-    const char *Name;
-    unsigned NParams, Count;
-    bool MinusOne; // the result is -1 on error, never below
-  };
-  static const Fact Facts[] = {
-      {"read", 3, 2, true},     {"pread", 4, 2, true},  {"recv", 4, 2, true},
-      {"recvfrom", 6, 2, true}, {"fread", 4, 2, false}, {"fwrite", 4, 2, false},
-      {"strnlen", 2, 1, false},
-  };
-  // A byte read as unsigned char, or EOF (-1 in each of those libcs).
-  static const std::pair<const char *, unsigned> Bytes[] = {
-      {"getc", 1},
-      {"fgetc", 1},
-      {"getchar", 0},
-      {"getc_unlocked", 1},
-      {"getchar_unlocked", 0},
-  };
-  for (auto [Name, NParams] : Bytes) {
-    if (FD->getName() != Name || FD->getNumParams() != NParams ||
-        !Ctx.hasSameType(FD->getReturnType(), Ctx.IntTy))
-      continue;
+  if (std::holds_alternative<SafeCLibraryByte>(*Fact)) {
     CLeaf R{CLeaf::Result, 0, nullptr};
     CCmp Lo, Hi;
     Lo.Atoms.push_back({CLeaf(), R, 1, false});   // return >= -1
@@ -1057,18 +1036,13 @@ static void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
     C.Post.push_back(Hi);
     return;
   }
-  for (const Fact &F : Facts) {
-    if (FD->getName() != F.Name || FD->getNumParams() != F.NParams ||
-        !FD->getParamDecl(F.Count)->getType()->isUnsignedIntegerType())
-      continue;
-    CLeaf R{CLeaf::Result, 0, nullptr}, N{CLeaf::Param, F.Count, nullptr};
-    CCmp Cmp;
-    Cmp.Atoms.push_back({R, N, 0, false}); // return <= count
-    if (F.MinusOne)
-      Cmp.Atoms.push_back({CLeaf(), R, 1, false}); // return >= -1
-    C.Post.push_back(Cmp);
-    return;
-  }
+  const auto &F = std::get<SafeCLibraryCount>(*Fact);
+  CLeaf R{CLeaf::Result, 0, nullptr}, N{CLeaf::Param, F.Count, nullptr};
+  CCmp Cmp;
+  Cmp.Atoms.push_back({R, N, 0, false}); // return <= count
+  if (F.MinusOne)
+    Cmp.Atoms.push_back({CLeaf(), R, 1, false}); // return >= -1
+  C.Post.push_back(Cmp);
 }
 
 /// The _Pre and _Post written on Owner, read; the parts that do not read are
@@ -1167,6 +1141,14 @@ static CCond invariantOf(const ASTContext &Ctx, const RecordDecl *RD) {
 }
 
 /// The invariant holds for all-zero fields.
+/// C names FD as a leaf of kind K.
+static bool invariantUses(const CCond &C, CLeaf::Kind K, const FieldDecl *FD) {
+  CLeaf L;
+  L.K = K;
+  L.FD = FD;
+  return llvm::any_of(C, [&](const CCmp &Cmp) { return Cmp.uses(L); });
+}
+
 static bool zeroSatisfies(const CCond &C) {
   for (const CCmp &Cmp : C)
     for (const CAtom &A : Cmp.Atoms)
@@ -1247,26 +1229,6 @@ takenCounts(const CallExpr *CE,
     if (const auto *F = dyn_cast<FieldDecl>(I.getDecl()); F && Counts)
       Counts->push_back(F);
   return ME;
-}
-
-static bool isCtypeCall(const CallExpr *CE) {
-  const FunctionDecl *FD = CE->getDirectCallee();
-  if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
-      CE->getNumArgs() != 1 || FD->getNumParams() != 1 ||
-      !FD->getParamDecl(0)->getType()->isSpecificBuiltinType(
-          BuiltinType::Int) ||
-      !FD->getReturnType()->isSpecificBuiltinType(BuiltinType::Int))
-    return false;
-  return llvm::is_contained({"isalnum", "isalpha", "isblank", "iscntrl",
-                             "isdigit", "isgraph", "islower", "isprint",
-                             "ispunct", "isspace", "isupper", "isxdigit",
-                             "tolower", "toupper"},
-                            FD->getName());
-}
-
-static bool isWidePtr(QualType T) {
-  const auto *PT = T->getAs<PointerType>();
-  return PT && !PT->hasRawPointerLayout();
 }
 
 /// The node the CFG lists for a wrapper CodeGen checks before evaluating.
@@ -1461,7 +1423,7 @@ private:
         if (isInvWrite(UO->getSubExpr()))
           Obls.push_back({E, OblKind::InvWrite});
       }
-      if (UO->getOpcode() == UO_Deref && isWidePtr(UO->getSubExpr()->getType()))
+      if (UO->getOpcode() == UO_Deref && safeCIsWidePointer(UO->getSubExpr()->getType()))
         Obls.push_back({E, OblKind::Deref});
       if (UO->isIncrementDecrementOp()) {
         QualType T = UO->getSubExpr()->getType();
@@ -1483,7 +1445,7 @@ private:
       return;
     }
     if (const auto *ME = dyn_cast<MemberExpr>(E)) {
-      if (ME->isArrow() && isWidePtr(ME->getBase()->getType()))
+      if (ME->isArrow() && safeCIsWidePointer(ME->getBase()->getType()))
         Obls.push_back({E, OblKind::Member});
       return;
     }
@@ -1513,7 +1475,7 @@ private:
       return;
     }
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
-      if (isCtypeCall(CE))
+      if (safeCIsCtypeCall(CE))
         Obls.push_back({E, OblKind::Ctype});
       if (ContractOwner Owner = calleeContractDecl(CE);
           Owner && HasPre && HasPre(Owner))
@@ -2273,18 +2235,10 @@ private:
     return InvCache[RD] = invariantOf(Ctx, RD);
   }
   bool isInvField(const FieldDecl *FD) {
-    CLeaf L;
-    L.K = CLeaf::Field;
-    L.FD = FD;
-    return llvm::any_of(invariant(FD->getParent()),
-                        [&](const CCmp &C) { return C.uses(L); });
+    return invariantUses(invariant(FD->getParent()), CLeaf::Field, FD);
   }
   bool isEachField(const FieldDecl *FD) {
-    CLeaf L;
-    L.K = CLeaf::Each;
-    L.FD = FD;
-    return llvm::any_of(invariant(FD->getParent()),
-                        [&](const CCmp &C) { return C.uses(L); });
+    return invariantUses(invariant(FD->getParent()), CLeaf::Each, FD);
   }
   Term elementRead(const ArraySubscriptExpr *ASE, const FieldDecl *FD) {
     Term T = rangeTemp(ASE, ASE->getType());
@@ -4131,7 +4085,7 @@ private:
     }
     if (const auto *UO = dyn_cast<UnaryOperator>(L);
         UO && UO->getOpcode() == UO_Deref) {
-      if (isWidePtr(UO->getSubExpr()->getType()))
+      if (safeCIsWidePointer(UO->getSubExpr()->getType()))
         return evalPtr(UO->getSubExpr());
       return P;
     }
@@ -4464,7 +4418,7 @@ private:
       case CK_BitCast:
       case CK_NoOp:
       case CK_BoundsSafetyPointerCast:
-        if (isWidePtr(CE->getSubExpr()->getType()) ||
+        if (safeCIsWidePointer(CE->getSubExpr()->getType()) ||
             isa<BoundsSafetyPointerPromotionExpr>(
                 CE->getSubExpr()->IgnoreParens()))
           return evalPtr(CE->getSubExpr());
@@ -9143,6 +9097,74 @@ bool clang::checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T) {
   if (Bad && Bad->Src)
     S.SafeCDiag(Bad->Src->getExprLoc(), "invariant-note");
   return false;
+}
+
+std::optional<SafeCLibraryPost>
+clang::safeCLibraryPost(const ASTContext &Ctx, const FunctionDecl *FD) {
+  if (!FD->getIdentifier() || !FD->isExternC() ||
+      !FD->getReturnType()->isIntegerType())
+    return std::nullopt;
+  struct Fact {
+    const char *Name;
+    unsigned NParams, Count;
+    bool MinusOne; // the result is -1 on error, never below
+  };
+  static const Fact Facts[] = {
+      {"read", 3, 2, true},     {"pread", 4, 2, true},  {"recv", 4, 2, true},
+      {"recvfrom", 6, 2, true}, {"fread", 4, 2, false}, {"fwrite", 4, 2, false},
+      {"strnlen", 2, 1, false},
+  };
+  // A byte read as unsigned char, or EOF (-1 in each of those libcs).
+  static const std::pair<const char *, unsigned> Bytes[] = {
+      {"getc", 1},
+      {"fgetc", 1},
+      {"getchar", 0},
+      {"getc_unlocked", 1},
+      {"getchar_unlocked", 0},
+  };
+  for (auto [Name, NParams] : Bytes) {
+    if (FD->getName() != Name || FD->getNumParams() != NParams ||
+        !Ctx.hasSameType(FD->getReturnType(), Ctx.IntTy))
+      continue;
+    return SafeCLibraryByte{};
+  }
+  for (const Fact &F : Facts) {
+    if (FD->getName() != F.Name || FD->getNumParams() != F.NParams ||
+        !FD->getParamDecl(F.Count)->getType()->isUnsignedIntegerType())
+      continue;
+    return SafeCLibraryCount{F.Count, F.MinusOne};
+  }
+  return std::nullopt;
+}
+
+bool clang::safeCIsCtypeCall(const CallExpr *CE) {
+  const FunctionDecl *FD = CE->getDirectCallee();
+  if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
+      CE->getNumArgs() != 1 || FD->getNumParams() != 1 ||
+      !FD->getParamDecl(0)->getType()->isSpecificBuiltinType(
+          BuiltinType::Int) ||
+      !FD->getReturnType()->isSpecificBuiltinType(BuiltinType::Int))
+    return false;
+  return llvm::is_contained({"isalnum", "isalpha", "isblank", "iscntrl",
+                             "isdigit", "isgraph", "islower", "isprint",
+                             "ispunct", "isspace", "isupper", "isxdigit",
+                             "tolower", "toupper"},
+                            FD->getName());
+}
+
+bool clang::safeCIsWidePointer(QualType T) {
+  const auto *PT = T->getAs<PointerType>();
+  return PT && !PT->hasRawPointerLayout();
+}
+
+bool clang::safeCIsInvariantValueField(const ASTContext &Ctx,
+                                       const FieldDecl *FD) {
+  return invariantUses(invariantOf(Ctx, FD->getParent()), CLeaf::Field, FD);
+}
+
+bool clang::safeCIsInvariantEachField(const ASTContext &Ctx,
+                                      const FieldDecl *FD) {
+  return invariantUses(invariantOf(Ctx, FD->getParent()), CLeaf::Each, FD);
 }
 
 bool clang::safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD) {
