@@ -216,6 +216,33 @@ reach, and a body is proven against its contract.
 4. C++, then Objective-C: their lowering rows, the flag form,
    constructors and destructors, with lit tests.
 
+Approved 2026-12-16 ("full rewrite agreed"): steps 2 and 3. Step 4
+rests on C2's "if possible".
+
+Step 2's plan (for the design attorney, round 7):
+- Files: clang/lib/Sema/SafeCCore.h, the core's types (a function,
+  its slots, its blocks, an instruction, a terminator) and the printer;
+  clang/lib/Sema/SafeCCoreLower.cpp, the lowering from the Clang CFG.
+- Call site: AnalysisBasedWarnings.cpp, beside `checkSafeCStaticBounds`,
+  with the same `AnalysisDeclContext`, so both read one CFG.
+- Flag: `-mllvm -safe-c-print-core` prints the core of each function to
+  stdout. A `cl::opt`, as `-safe-c-ownership`
+  (ExecuteCompilerInvocation.cpp:205-208), not an Options.td flag: no
+  driver user needs it, and the lit tests pass it to `-cc1`.
+- Total first: every CFG element lowers; an unclassified one is the
+  `unknown` call (Design). Then each row of the C lowering table and
+  each lowering fault gets a lit test, clang/test/Sema/safe-c-core-*.c.
+- A `check` carries the `Expr` the old prover records its verdict on
+  (`SafeCBoundsVerdicts`, SemaSafeCBounds.cpp:7948-7953), so step 3
+  compares verdicts by that key.
+
+Found while planning step 3: with `-safe-c-ownership=true` the old
+prover does not make a slot escape when a pointer to it is passed to an
+unknown call (SemaSafeCBounds.cpp:2643, a borrow does not outlive the
+call); the Lean call rule makes it escape (`Esc.Closed`). With ownership
+on, the old prover keeps facts the slice 1 model drops, so step 3's
+comparison runs with ownership off until a slice marks borrow arguments.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -235,9 +262,9 @@ comes with bytes in a later slice; each function's frame is at a fixed
 address and the call graph has no cycle (a premise), so trusted link 3
 does not arise until recursion comes. In slice 1 every `assume` is
 trusted: a false one ends the run in its own outcome, which the main
-theorem allows, so the theorem's trust is the list of `assume`
-statements; `_Pre` and `_Post` are not `assume`s in the Lean model,
-since the call rule reads them.
+theorem allows; the theorem's trust is that list of `assume`
+statements and the premises of link 5a; `_Pre` and `_Post` are not
+`assume`s in the Lean model, since the call rule reads them.
 
 Built 2026-12-16: safe-c-lean/SafeC/BoundsCore.lean (the core, its
 semantics, the escape certificate, the judgment with 8 switches, the
