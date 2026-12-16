@@ -851,52 +851,60 @@ counter-design taken), on top of increment 1:
   probe `a[s.idx]` with s a local struct.
 
 
-Increment 3, proposal (for the design attorney; not built). Measured
-first (2026-12-17, 30 keys sampled per kind from the ports' lost keys
-with ownership on, each traced through `-safe-c-print-core`; totals
-member 1,317 keys unique by kind, location and text, to-single 956,
-bounds-check 743, subscript 626):
+Increment 3, proposal, round 2 (attorney round 1 answered; not built).
+Measured first (2026-12-16, 30 keys sampled per kind from the ports'
+lost keys with ownership on, each traced through `-safe-c-print-core`;
+totals member 1,317 keys unique by kind, location and text, to-single
+956, bounds-check 743, subscript 626; ten other kinds, 1,731 keys, and
+lit are not sampled). What each sampled key needs (attorney round 1's
+re-derivation; the first table recorded only the first blocker):
 
-| cause | member | to-single | bounds-check | subscript |
-|---|---|---|---|---|
-| a call result, incl. `unknown<GetBoundExpr>` and an unstated promotion | 21 | 23 | 27 | 6 |
-| `narrow` of a loaded counted pointer (`assume bounds(p, n) count` ignored) | 0 | 0 | 0 | 23 |
-| a `__single` pointer's one object | 2 | 7 | 0 | 1 |
-| a loaded pointer field | 6 | 0 | 0 | 0 |
-| a relation with an unknown count | 1 | 0 | 0 | 0 |
-| a constant-true check (`eq 0, 0`) | 0 | 0 | 3 | 0 |
+| kind | needs |
+|---|---|
+| subscript | count in a register 11; constant count 6; count and index loaded through a pointer parameter's fields 6; call result 6; `__single` 1 |
+| bounds-check | constant-true 3; of 27 call-site conditions, a slot or global narrowed by a constant 13, `__single` plus a constant 2, a loaded counted pointer 4, a promotion or `TerminatedByToIndexableExpr` 8 |
+| to-single | load of a `T *__single` 7; a direct call that returns `T *` 20; a promotion 3 |
+| member | a direct call 16; a promotion 5; a loaded `__single` field 6; `__single` 2; other 1 |
 
-Elements, each with the class it answers:
-- P1, sizes as operands: a pointer value is (offset interval, size
-  operand), the size a constant or a register; `check bounds(q, n)`
-  is proven from the facts on offset, n and size (x - y <= c over
-  them). Answers the counted subscripts (23 of 30) together with P2.
-- P2, `assume bounds(p, n)` as a source: after it, p's value is offset
-  [0, 0] and size n, so the `narrow(p, n)` that follows has a value.
-  Its sources are the count annotation (already emitted) and P3.
+Every call-site condition is `lower <= p && p <= upper && n <=
+(upper - p) / k`, 9 of the 27 with `p == 0 ||` in front.
+
+Elements:
+- P1, sizes as operands: a pointer value's size is a constant or an
+  operand, and its offset relates to the size through the fact set.
+  The encoding (bytes over any register, or elements of one constant k
+  with offset and size as registers) is open: surface-compare, with
+  the `mul` rule it implies.
+- P2, `assume bounds(p, n)` as a source: after it, p has at least n
+  bytes from its offset (Lean's fact is `lo <= x` and `x + n <= hi`;
+  the size is a lower bound, not the object's end).
 - P3, a `__single` value's object: the lowering emits `assume
-  bounds(v, sizeof(T)) single` where a `T *__single` value is defined
-  (a parameter at entry, a load, a call result) and is not null, as
-  the old prover trusts the type (the 5 lost to-single keys of the
-  flexible-array-member class need this header size too).
-- P4, a `bound` instruction: `__ptr_lower_bound(p)` and
-  `__ptr_upper_bound(p)` lower to `r = bound lower|upper p`, derived
-  from p (Esc.Closed gains the clause), with Lean's step `ptr x lo hi
-  -> ptr lo lo hi | ptr hi lo hi`. Replaces the unknown call of
-  b32b77c, so the call-site bounds checks (27 of 30) can be decided.
-  The unstated promotions keep their call.
-- P5, pointer comparisons and truth registers: `le p, q` with p and q
-  derived from one base is decided from their offsets; a comparison's
-  0 or 1 and `and`/`ne` of such registers are tracked, so `check ne`
-  of a conjunction is proven when each conjunct is. Needed by P4's
-  checks and by the constant-true keys.
-- Not in it: loaded pointer fields (6 of 30 member keys; cells of
-  escaped memory, F5's memory part), the promotions of
-  `__counted_by_or_null` fields (a part of the 21 member call
-  results), a relation with an unknown count beyond x - y <= c.
-- Lean: P4's step and Closed clause; P1's `bounds` check over a size
-  operand is the existing `Cond.bounds`; P2 and P3 are `assume` rules
-  that exist, and P3's trust is a Described-style premise to add.
+  bounds(v, sizeof(T)) single` after a load or a call whose type is `T
+  *__single` (or a call returning `T *` with -fbounds-safety's
+  `__single` default) and whose nullability is not `_Nullable`, so the
+  value is not null by Safe C's nullability check. A parameter is read
+  through a load of its slot, so no entry assume. Nullable values (26
+  of the 36 direct-call samples, and the 6 loaded `_Nullable` fields)
+  stay lost: they need a fact guarded by a null test (F6).
+- P4, the call-site bounds-check condition: open between (a) a `bound
+  lower|upper p` instruction with rules for pointer `le`, pointer
+  `sub`, `div` by a constant, `and`, `or` with `eq p, 0`, and `ne` of
+  truth registers, and (b) lowering the condition to the existing
+  `check bounds(p, n * k)` under the null test, keyed on the same
+  expression, with the `mul` wrap discharged. Surface-compare.
+- P5, a comparison's 0 or 1 and `ne` of it: the 3 constant-true keys,
+  and whatever P4(a) needs.
+- Not in it: nullable values; loaded pointer fields' counts and
+  indices (6 subscript keys); promotions (8 bounds-check, 3 to-single,
+  5 member keys); a relation with an unknown count beyond x - y <= c.
+- Lean: P2 and P3 use the existing `assume` rule; P3's trust is one
+  line in the trusted links (a non-null `T *__single` points at a T),
+  not a theorem premise. A cell that holds a pointer (every sampled
+  member and to-single key through a local) is covered: the
+  BoundsCoreCells rules hold for any property of the cell's value
+  (`CellHolds`), the interval being one (`CellIn`). P4(a) needs a `step` case, an
+  `OkI` rule and an `Esc.Closed` clause for `bound`, and `Op` cases for
+  the comparisons, which the C++ core has as values and Lean does not.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user

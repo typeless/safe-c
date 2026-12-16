@@ -1,5 +1,5 @@
 -- The prover's kept cells over the core (core-language.md, increment 2): the C++ prover holds, per block, an
--- interval for each cell of a slot that does not escape, keeps it across a store whose address the escape set
+-- fact for each cell of a slot that does not escape (an integer's interval, or a pointer's value), keeps it across a store whose address the escape set
 -- does not derive from that slot, reads a load of it as the held value, and joins two arms by the hull. Each rule
 -- here is derived from `OkI` and `Edge` under `Fence`, so a prover that applies only these rules is an instance of
 -- the checker `bounds_sound` covers. A pointer `havoc` has no rule: `step` gives every havoc an integer.
@@ -7,8 +7,14 @@ import SafeC.BoundsCoreSound
 
 namespace SafeC.BoundsCore
 
+/-- Cell `y` holds a value with property `q`: an integer in an interval, or a pointer with known bounds. -/
+def CellHolds (y : Int) (q : Val → Prop) : Assn := fun st => q (st.mem y)
+
+/-- An integer in `[lo, hi]`. -/
+def IntIn (lo hi : Int) (v : Val) : Prop := ∃ z, v = .int z ∧ lo ≤ z ∧ z ≤ hi
+
 /-- Cell `y` holds an integer in `[lo, hi]`. -/
-def CellIn (y lo hi : Int) : Assn := fun st => ∃ z, st.mem y = .int z ∧ lo ≤ z ∧ z ≤ hi
+abbrev CellIn (y lo hi : Int) : Assn := CellHolds y (IntIn lo hi)
 
 /-- A store through register `a` writes no cell of slot `s` when the escape set does not derive `a` from `s` and
 `s` is kept. -/
@@ -20,38 +26,37 @@ theorem store_misses_kept {fn : Fn} {e : Esc} {asked : Bool} {st : St} {s a : Na
 
 /-- The store rule with a kept cell: the cell's fact survives the store. -/
 theorem OkI.storeKeepsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {s a : Nat} {v : Opd}
-    {y lo hi : Int} (hc : fn.Cell s y) (hk : R.escapeAsked = false ∨ ¬ e.E s) (hD : ¬ e.D a s)
+    {y : Int} {q : Val → Prop} (hc : fn.Cell s y) (hk : R.escapeAsked = false ∨ ¬ e.E s) (hD : ¬ e.D a s)
     (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ Q (st.store x (v.eval st))) :
-    OkI R P fn e (fun st => A st ∧ CellIn y lo hi st) (.store a v) (fun st => Q st ∧ CellIn y lo hi st) :=
-  .store fun st ⟨hA, z, hz, hlo, hhi⟩ hF => by
+    OkI R P fn e (fun st => A st ∧ CellHolds y q st) (.store a v) (fun st => Q st ∧ CellHolds y q st) :=
+  .store fun st ⟨hA, hq⟩ hF => by
     obtain ⟨x, hx, hQ⟩ := h st hA hF
-    exact ⟨x, hx, hQ, z, by rw [store_misses_kept hF hc hk hD hx]; exact hz, hlo, hhi⟩
+    exact ⟨x, hx, hQ, by simp only [CellHolds]; rw [store_misses_kept hF hc hk hD hx]; exact hq⟩
 
-/-- The store rule through the kept cell's own address: the cell holds the stored integer afterwards. -/
+/-- The store rule through the kept cell's own address: the cell holds the stored value afterwards. -/
 theorem OkI.storeSetsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {a : Nat} {v : Opd}
-    {y lo hi : Int}
-    (h : ∀ st, A st → Fence fn e R.escapeAsked st → st.access a = some y ∧
-      (∃ z, v.eval st = .int z ∧ lo ≤ z ∧ z ≤ hi) ∧ Q (st.store y (v.eval st))) :
-    OkI R P fn e A (.store a v) (fun st => Q st ∧ CellIn y lo hi st) :=
+    {y : Int} {q : Val → Prop}
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → st.access a = some y ∧ q (v.eval st) ∧
+      Q (st.store y (v.eval st))) :
+    OkI R P fn e A (.store a v) (fun st => Q st ∧ CellHolds y q st) :=
   .store fun st hA hF => by
-    obtain ⟨hx, ⟨z, hz, hlo, hhi⟩, hQ⟩ := h st hA hF
-    exact ⟨y, hx, hQ, z, by simp [St.store, updI, hz], hlo, hhi⟩
+    obtain ⟨hx, hq, hQ⟩ := h st hA hF
+    exact ⟨y, hx, hQ, by simp [CellHolds, St.store, updI]; exact hq⟩
 
 /-- The store rule through another cell of the same slot: a cell the store does not write keeps its fact. -/
 theorem OkI.storeKeepsOtherCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {a : Nat} {v : Opd}
-    {y lo hi : Int}
+    {y : Int} {q : Val → Prop}
     (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ x ≠ y ∧ Q (st.store x (v.eval st))) :
-    OkI R P fn e (fun st => A st ∧ CellIn y lo hi st) (.store a v) (fun st => Q st ∧ CellIn y lo hi st) :=
-  .store fun st ⟨hA, z, hz, hlo, hhi⟩ hF => by
+    OkI R P fn e (fun st => A st ∧ CellHolds y q st) (.store a v) (fun st => Q st ∧ CellHolds y q st) :=
+  .store fun st ⟨hA, hq⟩ hF => by
     obtain ⟨x, hx, hne, hQ⟩ := h st hA hF
-    exact ⟨x, hx, hQ, z, by simp [St.store, updI, Ne.symm hne, hz], hlo, hhi⟩
+    exact ⟨x, hx, hQ, by simp [CellHolds, St.store, updI, Ne.symm hne]; exact hq⟩
 
-/-- The load rule from a kept cell: the loaded register holds an integer in the cell's interval. -/
-theorem OkI.loadReadsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} {r a : Nat} {y lo hi : Int}
-    (hx : ∀ st, A st → st.access a = some y) :
-    OkI R P fn e (fun st => A st ∧ CellIn y lo hi st) (.load r a)
-      (fun st => ∃ z, st.reg r = .int z ∧ lo ≤ z ∧ z ≤ hi) :=
-  .load fun st ⟨hA, z, hz, hlo, hhi⟩ _ => ⟨y, hx st hA, z, by simp [St.set, upd, hz], hlo, hhi⟩
+/-- The load rule from a kept cell: the loaded register holds a value with the cell's property. -/
+theorem OkI.loadReadsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} {r a : Nat} {y : Int}
+    {q : Val → Prop} (hx : ∀ st, A st → st.access a = some y) :
+    OkI R P fn e (fun st => A st ∧ CellHolds y q st) (.load r a) (fun st => q (st.reg r)) :=
+  .load fun st ⟨hA, hq⟩ _ => ⟨y, hx st hA, by simp [St.set, upd]; exact hq⟩
 
 /-- The join: an arm's interval implies the hull of both arms'. -/
 theorem CellIn.hullLeft {y lo₁ hi₁ lo₂ hi₂ : Int} {st : St} (h : CellIn y lo₁ hi₁ st) :
