@@ -1,8 +1,9 @@
 // Step 3's comparison (safe-c-notes/core-language.md): the old prover's
 // verdicts joined with the core prover's, a bounds check by its expression and
 // a contract by its kind and expression, one line per key whose sides differ.
-// The core prover proves nothing yet, so every key the old prover proves is
-// lost, and a key neither side proves prints nothing.
+// The core prover gives each register one value from its defining instruction,
+// so a key both sides prove prints nothing, a key whose index passes through a
+// load is lost, and a key neither side proves prints nothing.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s
@@ -75,7 +76,7 @@ int use_optional(struct optional *o);
 
 // CHECK-NOT: one-sided
 // CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{0}'
-// CHECK: compare lost to-single {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '&o'
+// CHECK-NOT: compare {{.*}} '&o'
 int optional_zero(void) {
   struct optional o = {0};
   return use_optional(&o);
@@ -87,6 +88,45 @@ unsigned long kinds_one_sided(int n) {
   int i = 0;
   int vl[n][n];
   return sizeof(*(i = 9, vl)) + (unsigned long)i; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}}
+}
+
+struct pair {
+  int a[4];
+  int b;
+};
+int use_pair(struct pair *p);
+int use_int(int *p);
+
+// CHECK-NOT: compare {{.*}} '&o'
+int proven_to_single(void) {
+  struct pair o = {{0, 0, 0, 0}, 0};
+  return use_pair(&o);
+}
+
+// CHECK-NOT: compare {{.*}} '&s.a[1]'
+int proven_member_element(void) {
+  struct pair s = {{0, 0, 0, 0}, 0};
+  return use_int(&s.a[1]);
+}
+
+// CHECK-NOT: compare {{.*}} 'a[3]'
+int proven_constant_subscript(void) {
+  int a[4] = {0, 0, 0, 0};
+  return a[3];
+}
+
+// CHECK-NOT: compare {{.*}} 'a'
+// CHECK-NOT: compare {{.*}} '++q'
+int proven_constant_step(void) {
+  int a[4] = {0, 0, 0, 0};
+  int *__indexable q = a;
+  ++q;
+  return 0;
+}
+
+// CHECK-NOT: compare {{.*}} '*p'
+int ended_by_deref(const int *__ended_by(e) p, const int *e) {
+  return *p; // expected-error {{Safe C cannot prove '*p' is in bounds}} expected-note {{}}
 }
 
 // CHECK-NOT: one-sided

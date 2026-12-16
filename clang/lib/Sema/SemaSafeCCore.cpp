@@ -69,6 +69,14 @@ struct Leaf {
 /// or none can be named (a copy or a havoc reaches every member's bytes).
 enum class UnionLeaves { FirstMember, Refused };
 
+/// T's size in bytes; 0 for a type with no size fixed before the run.
+static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
+  if (T->isDependentType() || T->isUndeducedType() || T->isIncompleteType() ||
+      T->isFunctionType() || Ctx.getAsVariableArrayType(T))
+    return 0;
+  return Ctx.getTypeSizeInChars(T).getQuantity();
+}
+
 class Lowering {
   ASTContext &Ctx;
   CFG &G;
@@ -367,7 +375,7 @@ private:
   Operand copyOut(const Stmt *At, QualType T, Operand Src) {
     auto [It, New] = CopySlots.try_emplace(At, F.Slots.size());
     if (New)
-      F.Slots.push_back(Slot{src(At), T, FixedSize{sizeOfFixed(T)}});
+      F.Slots.push_back(Slot{src(At), T, FixedSize{sizeOfFixed(Ctx, T)}});
     Operand A = slotAddr(It->second, src(At));
     copyLeaves(A, Src, T, At);
     return A;
@@ -390,23 +398,15 @@ private:
   unsigned slotFor(const Decl *Dc, QualType T) {
     auto [It, New] = DeclSlots.try_emplace(Dc, F.Slots.size());
     if (New)
-      F.Slots.push_back(Slot{src(Dc), T, FixedSize{sizeOfFixed(T)}});
+      F.Slots.push_back(Slot{src(Dc), T, FixedSize{sizeOfFixed(Ctx, T)}});
     return It->second;
   }
   unsigned slotFor(const Stmt *St, QualType T) {
     auto [It, New] = ExprSlots.try_emplace(St, F.Slots.size());
     if (New)
-      F.Slots.push_back(Slot{src(St), T, FixedSize{sizeOfFixed(T)}});
+      F.Slots.push_back(Slot{src(St), T, FixedSize{sizeOfFixed(Ctx, T)}});
     return It->second;
   }
-  uint64_t sizeOfFixed(QualType T) {
-    if (T->isDependentType() || T->isUndeducedType() ||
-        T->isIncompleteType() || T->isFunctionType() ||
-        Ctx.getAsVariableArrayType(T))
-      return 0;
-    return Ctx.getTypeSizeInChars(T).getQuantity();
-  }
-
   /// The size of T in bytes; a variable length array's from the sizes C
   /// evaluated for it, and of an unknown count where its type names no size
   /// ('[*]').
@@ -421,7 +421,7 @@ private:
     }
     if (T->isVoidType() || T->isFunctionType())
       return sizeConstant(1);
-    return sizeConstant(sizeOfFixed(T));
+    return sizeConstant(sizeOfFixed(Ctx, T));
   }
 
   /// The sizes CodeGen evaluates for a variably modified type
@@ -716,7 +716,7 @@ private:
               llvm::SmallVectorImpl<Leaf> &Out) {
     if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
       QualType ET = CAT->getElementType();
-      uint64_t Size = sizeOfFixed(ET);
+      uint64_t Size = sizeOfFixed(Ctx, ET);
       for (uint64_t K = 0; K < CAT->getZExtSize(); ++K)
         if (!leaves(ET, Offset + K * Size, Unions, Out))
           return false;
@@ -830,7 +830,8 @@ private:
     if (const auto *SL = dyn_cast<StringLiteral>(E); SL && T->isArrayType()) {
       QualType ET =
           Ctx.getAsArrayType(T)->getElementType().getUnqualifiedType();
-      uint64_t N = sizeOfFixed(T) / std::max<uint64_t>(1, sizeOfFixed(ET));
+      uint64_t N = sizeOfFixed(Ctx, T) /
+                   std::max<uint64_t>(1, sizeOfFixed(Ctx, ET));
       uint64_t Units = SL->getLength();
       for (uint64_t K = 0; K < N; ++K)
         emit(Store{ET, elementAddress(A, ET, K, src(SL)),
@@ -845,7 +846,7 @@ private:
   }
 
   Operand elementAddress(Operand Base, QualType ET, uint64_t K, Source Src) {
-    uint64_t Off = K * sizeOfFixed(ET);
+    uint64_t Off = K * sizeOfFixed(Ctx, ET);
     if (!Off)
       return Base;
     return op(Arith::Add, Ctx.getPointerType(ET), std::move(Base),
@@ -1367,7 +1368,7 @@ private:
     if (P.isNull() || P->isIncompleteType() || P->isFunctionType() ||
         P->isSizelessType() || P->isVoidType() || !P->isConstantSizeType())
       return sizeConstant(1);
-    return sizeConstant(sizeOfFixed(P));
+    return sizeConstant(sizeOfFixed(Ctx, P));
   }
 
   Operand pointerStep(Operand P, QualType PtrT, Operand N, QualType NT,
@@ -1397,7 +1398,7 @@ private:
       QualType Object = Sub->getType();
       while (const VariableArrayType *VAT = Ctx.getAsVariableArrayType(Object))
         Object = VAT->getElementType();
-      return narrow(P, sizeConstant(sizeOfFixed(Object)), src(UO));
+      return narrow(P, sizeConstant(sizeOfFixed(Ctx, Object)), src(UO));
     }
     case UO_Plus:
     case UO_Extension:
@@ -2326,7 +2327,14 @@ private:
            sameAddress(MA->getBase(), MB->getBase());
   }
   Operand lowerPromotion(const BoundsSafetyPointerPromotionExpr *PPE) {
-    Operand P = lower(PPE->getPointer());
+    const Expr *PtrE = PPE->getPointer();
+    Operand P = lower(PtrE);
+    if (PtrE->isGLValue()) {
+      QualType PT = PtrE->getType();
+      P = PT.isVolatileQualified() || PT->isAtomicType()
+              ? havoc(PT, src(PtrE))
+              : load(PT, P, src(PtrE));
+    }
     for (const Stmt *C : PPE->children())
       if (const auto *CE = dyn_cast_or_null<Expr>(C);
           CE && CE != PPE->getPointer())
@@ -2545,6 +2553,332 @@ private:
   }
 };
 
+/// The width of the prover's integers: a constant or a type range wider than
+/// it is unknown, and an end whose arithmetic overflows it is unbounded.
+constexpr unsigned ProofBits = 256;
+
+/// An integer's least and greatest values; an absent end is unbounded.
+struct Interval {
+  std::optional<llvm::APInt> Lo, Hi;
+};
+
+/// A pointer: its offset in bytes from the lower end of its bounds, and the
+/// size of its bounds in bytes.
+struct PointerValue {
+  Interval Offset;
+  llvm::APInt Size;
+};
+
+/// What the prover knows of a register: nothing, an integer, or a pointer.
+using Value = std::variant<std::monostate, Interval, PointerValue>;
+
+static std::optional<llvm::APInt> widen(const llvm::APSInt &C) {
+  if (C.getBitWidth() >= ProofBits)
+    return std::nullopt;
+  return C.extend(ProofBits);
+}
+
+static Interval exactly(const llvm::APInt &V) { return {V, V}; }
+
+static std::optional<llvm::APInt> plus(const std::optional<llvm::APInt> &A,
+                                       const std::optional<llvm::APInt> &B) {
+  if (!A || !B)
+    return std::nullopt;
+  bool Overflow = false;
+  llvm::APInt R = A->sadd_ov(*B, Overflow);
+  if (Overflow)
+    return std::nullopt;
+  return R;
+}
+
+static std::optional<llvm::APInt> minus(const std::optional<llvm::APInt> &A,
+                                        const std::optional<llvm::APInt> &B) {
+  if (!A || !B)
+    return std::nullopt;
+  bool Overflow = false;
+  llvm::APInt R = A->ssub_ov(*B, Overflow);
+  if (Overflow)
+    return std::nullopt;
+  return R;
+}
+
+static Interval add(const Interval &A, const Interval &B) {
+  return {plus(A.Lo, B.Lo), plus(A.Hi, B.Hi)};
+}
+
+/// The range of the integer type T; none for another type.
+static std::optional<Interval> typeRange(const ASTContext &Ctx, QualType T) {
+  if (!T->isIntegralOrEnumerationType() || T->isAtomicType())
+    return std::nullopt;
+  QualType UT = T.getUnqualifiedType();
+  unsigned Width = Ctx.getIntWidth(UT);
+  bool Unsigned = !UT->isSignedIntegerOrEnumerationType();
+  std::optional<llvm::APInt> Lo =
+      widen(llvm::APSInt::getMinValue(Width, Unsigned));
+  std::optional<llvm::APInt> Hi =
+      widen(llvm::APSInt::getMaxValue(Width, Unsigned));
+  if (!Lo || !Hi)
+    return std::nullopt;
+  return Interval{Lo, Hi};
+}
+
+/// One value per register from its defining instruction (each register is
+/// defined once), and the checks those values decide: increment 1 of
+/// safe-c-notes/core-language.md. An assume comparing a register with a
+/// constant narrows the register from there on, within the block that defines
+/// it. A use in another block sees the value the defining block ends with: a
+/// register's definition dominates its uses.
+class Prover {
+  const Function &F;
+  const ASTContext &Ctx;
+  std::vector<Value> Values;
+  std::vector<std::optional<unsigned>> DefinedIn;
+  llvm::DenseMap<const Check *, bool> Proven;
+  unsigned Cur = 0;
+
+public:
+  explicit Prover(const Function &F)
+      : F(F), Ctx(F.D->getASTContext()), Values(F.Regs.size()),
+        DefinedIn(F.Regs.size()) {}
+
+  std::vector<Verdict> run() {
+    std::vector<unsigned> PostOrder;
+    std::vector<bool> Seen(F.Blocks.size());
+    std::vector<std::pair<unsigned, unsigned>> Stack;
+    auto Successors = [&](unsigned B) -> llvm::SmallVector<unsigned, 2> {
+      const Terminator &T = F.Blocks[B].Term;
+      if (const auto *Jump = std::get_if<Br>(&T))
+        return {Jump->Target};
+      if (const auto *Branch = std::get_if<CondBr>(&T))
+        return {Branch->Then, Branch->Else};
+      return {};
+    };
+    if (!F.Blocks.empty()) {
+      Seen[0] = true;
+      Stack.push_back({0, 0});
+    }
+    while (!Stack.empty()) {
+      auto &[B, Next] = Stack.back();
+      llvm::SmallVector<unsigned, 2> Succ = Successors(B);
+      if (Next == Succ.size()) {
+        PostOrder.push_back(B);
+        Stack.pop_back();
+        continue;
+      }
+      unsigned S = Succ[Next++];
+      if (!Seen[S]) {
+        Seen[S] = true;
+        Stack.push_back({S, 0});
+      }
+    }
+    std::vector<unsigned> Order(PostOrder.rbegin(), PostOrder.rend());
+    for (unsigned B = 0; B < F.Blocks.size(); ++B)
+      if (!Seen[B])
+        Order.push_back(B);
+    for (unsigned B : Order) {
+      Cur = B;
+      for (const Instruction &In : F.Blocks[B].Insts)
+        std::visit([&](const auto &X) { inst(X); }, In);
+    }
+    std::vector<Verdict> Verdicts;
+    for (const Block &B : F.Blocks)
+      for (const Instruction &In : B.Insts)
+        if (const auto *C = std::get_if<Check>(&In))
+          Verdicts.push_back({C->Kind, C->E, Proven.lookup(C)});
+    return Verdicts;
+  }
+
+private:
+  Value value(const Operand &O) const {
+    if (const auto *R = std::get_if<Reg>(&O))
+      return Values[R->Id];
+    if (std::optional<llvm::APInt> C = widen(std::get<llvm::APSInt>(O)))
+      return exactly(*C);
+    return {};
+  }
+  void define(Reg R, Value V) {
+    Values[R.Id] = std::move(V);
+    DefinedIn[R.Id] = Cur;
+  }
+  Value object(uint64_t Bytes) const {
+    if (Bytes == 0)
+      return {};
+    return PointerValue{exactly(llvm::APInt(ProofBits, 0)),
+                        llvm::APInt(ProofBits, Bytes)};
+  }
+
+  void inst(const GlobalAddr &I) {
+    QualType T;
+    if (!I.Of.isNull()) {
+      if (const auto *D = dyn_cast<const Decl *>(I.Of)) {
+        if (const auto *VD = dyn_cast<ValueDecl>(D))
+          T = VD->getType();
+      } else if (const auto *E = dyn_cast<Expr>(cast<const Stmt *>(I.Of))) {
+        T = E->getType();
+      }
+    }
+    define(I.Result, T.isNull() ? Value() : object(sizeOfFixed(Ctx, T)));
+  }
+  void inst(const SlotAddr &I) {
+    const auto *Size = std::get_if<FixedSize>(&F.Slots[I.Slot].Size);
+    define(I.Result, Size ? object(Size->Bytes) : Value());
+  }
+  void inst(const Op &I) {
+    const auto *K = std::get_if<Arith>(&I.Kind);
+    Value L = value(I.LHS), R = value(I.RHS);
+    const auto *A = std::get_if<Interval>(&L);
+    const auto *B = std::get_if<Interval>(&R);
+    const auto *P = std::get_if<PointerValue>(&L);
+    if (K && *K == Arith::Add && P && B) {
+      define(I.Result, PointerValue{add(P->Offset, *B), P->Size});
+      return;
+    }
+    std::optional<Interval> Range = typeRange(Ctx, I.Type);
+    if (!K || !A || !B || !Range ||
+        !(*K == Arith::Add || *K == Arith::Sub || *K == Arith::Mul)) {
+      define(I.Result, {});
+      return;
+    }
+    Interval Exact;
+    if (*K == Arith::Add) {
+      Exact = add(*A, *B);
+    } else if (*K == Arith::Sub) {
+      Exact = {minus(A->Lo, B->Hi), minus(A->Hi, B->Lo)};
+    } else if (A->Lo && A->Hi && B->Lo && B->Hi) {
+      std::optional<llvm::APInt> Least, Greatest;
+      bool Overflow = false;
+      for (const llvm::APInt *X : {&*A->Lo, &*A->Hi})
+        for (const llvm::APInt *Y : {&*B->Lo, &*B->Hi}) {
+          bool ProductOverflow = false;
+          llvm::APInt Product = X->smul_ov(*Y, ProductOverflow);
+          Overflow = Overflow || ProductOverflow;
+          if (!Least || Product.slt(*Least))
+            Least = Product;
+          if (!Greatest || Product.sgt(*Greatest))
+            Greatest = Product;
+        }
+      if (!Overflow)
+        Exact = {Least, Greatest};
+    }
+    bool Fits = Exact.Lo && Exact.Hi && Range->Lo->sle(*Exact.Lo) &&
+                Exact.Hi->sle(*Range->Hi);
+    define(I.Result, Fits ? Exact : *Range);
+  }
+  void inst(const Narrow &I) {
+    Value P = value(I.Pointer), N = value(I.Size);
+    const auto *Ptr = std::get_if<PointerValue>(&P);
+    const auto *Count = std::get_if<Interval>(&N);
+    if (!Ptr || !Count || !Count->Lo || !Count->Hi ||
+        *Count->Lo != *Count->Hi || !within(*Ptr, *Count->Lo)) {
+      define(I.Result, {});
+      return;
+    }
+    define(I.Result,
+           PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo});
+  }
+  void inst(const Load &I) { define(I.Result, {}); }
+  void inst(const Store &) {}
+  void inst(const Havoc &I) { define(I.Result, {}); }
+  void inst(const Call &I) { define(I.Result, {}); }
+  void inst(const Assume &I) {
+    const auto *C = std::get_if<Compare>(&I.Fact);
+    if (!C || !C->Type->isIntegralOrEnumerationType())
+      return;
+    const auto *R = std::get_if<Reg>(&C->LHS);
+    const auto *K = std::get_if<llvm::APSInt>(&C->RHS);
+    Cmp Kind = C->Kind;
+    if (!R || !K) {
+      R = std::get_if<Reg>(&C->RHS);
+      K = std::get_if<llvm::APSInt>(&C->LHS);
+      static const Cmp Mirror[] = {Cmp::Gt, Cmp::Ge, Cmp::Lt,
+                                   Cmp::Le, Cmp::Eq, Cmp::Ne};
+      Kind = Mirror[static_cast<unsigned>(Kind)];
+    }
+    if (!R || !K || DefinedIn[R->Id] != Cur ||
+        std::holds_alternative<PointerValue>(Values[R->Id]))
+      return;
+    std::optional<llvm::APInt> Bound = widen(*K);
+    if (!Bound)
+      return;
+    Interval V;
+    if (const auto *Known = std::get_if<Interval>(&Values[R->Id]))
+      V = *Known;
+    auto Raise = [&](const llvm::APInt &Lo) {
+      if (!V.Lo || V.Lo->slt(Lo))
+        V.Lo = Lo;
+    };
+    auto Lower = [&](const llvm::APInt &Hi) {
+      if (!V.Hi || Hi.slt(*V.Hi))
+        V.Hi = Hi;
+    };
+    llvm::APInt One(ProofBits, 1);
+    switch (Kind) {
+    case Cmp::Lt:
+      Lower(*Bound - One);
+      break;
+    case Cmp::Le:
+      Lower(*Bound);
+      break;
+    case Cmp::Gt:
+      Raise(*Bound + One);
+      break;
+    case Cmp::Ge:
+      Raise(*Bound);
+      break;
+    case Cmp::Eq:
+      Raise(*Bound);
+      Lower(*Bound);
+      break;
+    case Cmp::Ne:
+      return;
+    }
+    if (V.Lo && V.Hi && V.Hi->slt(*V.Lo))
+      return;
+    Values[R->Id] = V;
+  }
+  void inst(const Check &I) { Proven[&I] = proves(I.Fact); }
+
+  /// [P, P + N) lies inside P's bounds at every offset P allows.
+  static bool within(const PointerValue &P, const llvm::APInt &N) {
+    std::optional<llvm::APInt> End = plus(P.Offset.Hi, N);
+    return !N.isNegative() && P.Offset.Lo && !P.Offset.Lo->isNegative() &&
+           End && End->sle(P.Size);
+  }
+  bool proves(const Cond &C) const {
+    if (const auto *B = std::get_if<InBounds>(&C)) {
+      Value P = value(B->Pointer), N = value(B->Size);
+      const auto *Ptr = std::get_if<PointerValue>(&P);
+      const auto *Count = std::get_if<Interval>(&N);
+      return Ptr && Count && Count->Lo && Count->Hi &&
+             !Count->Lo->isNegative() && within(*Ptr, *Count->Hi);
+    }
+    const Compare &Cm = std::get<Compare>(C);
+    Value LV = value(Cm.LHS), RV = value(Cm.RHS);
+    const auto *L = std::get_if<Interval>(&LV);
+    const auto *R = std::get_if<Interval>(&RV);
+    if (!L || !R)
+      return false;
+    auto Below = [](const Interval &X, const Interval &Y, bool OrEqual) {
+      return X.Hi && Y.Lo && (OrEqual ? X.Hi->sle(*Y.Lo) : X.Hi->slt(*Y.Lo));
+    };
+    switch (Cm.Kind) {
+    case Cmp::Lt:
+      return Below(*L, *R, false);
+    case Cmp::Le:
+      return Below(*L, *R, true);
+    case Cmp::Gt:
+      return Below(*R, *L, false);
+    case Cmp::Ge:
+      return Below(*R, *L, true);
+    case Cmp::Eq:
+      return Below(*L, *R, true) && Below(*R, *L, true);
+    case Cmp::Ne:
+      return Below(*L, *R, false) || Below(*R, *L, false);
+    }
+    llvm_unreachable("every comparison is handled");
+  }
+};
+
 } // namespace
 
 bool clang::safec::core::isContract(CheckKind K) {
@@ -2587,10 +2921,5 @@ void clang::printSafeCCore(const Function &F, ASTContext &Ctx,
 }
 
 std::vector<Verdict> clang::proveSafeCCore(const Function &F) {
-  std::vector<Verdict> Verdicts;
-  for (const Block &B : F.Blocks)
-    for (const Instruction &I : B.Insts)
-      if (const auto *C = std::get_if<Check>(&I))
-        Verdicts.push_back({C->Kind, C->E, false});
-  return Verdicts;
+  return Prover(F).run();
 }
