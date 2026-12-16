@@ -256,3 +256,32 @@ RED set, before the build: the attorney's `c ? g : p + 1` case
 the loop, an advance with no new test, then a use (rejected); a
 `c ? &y : u` join (proven, a-25's shape); cJSON.c:2550 rechecked as
 lost at HEAD.
+
+### c10 after attorney round 9 (2026-12-17)
+
+J4, J8, J9 and J10 are JUSTIFIED; J11 is withdrawn into J8 (a name
+`widenAt` creates has a map entry only when the join wrote one). Settled
+by the round's findings:
+
+- J4's guard condition, restated: an arm may be may-be-null only when
+  its held term is among its own value's guards: a narrow's result, or a
+  loaded register its `assume bounds_or_null` guards by itself (the
+  cJSON.c:2550 case). No lowering emits a zero-step pointer add today,
+  and the prover's zero-step rule (adds the result's own term whatever
+  the source's guards hold) is unsound for `add (p + k), 0`; c10's
+  build makes that rule add the result's term only when the source's
+  guards hold the source's own term, the same condition as J4.
+- J7: a later join keeps another block's name entry only when present
+  and equal on every arm, the rule the non-null set uses.
+- J8: "changes" is a present entry replaced by a different one;
+  absent to present is not a change (a loop head's name gets its first
+  value one sweep late). The record of dropped names lives beside
+  `Changes`, where `fixpoint` compares `In[B]`, outside the State,
+  because `join` rebuilds the State from the arms each sweep. The facts
+  widen after two changes; a pointer hull has no widening target short
+  of no value, so J8 drops on the first change, and a `p++` walk gets
+  no value (no cited key needs one).
+- J9's order: read every arm's held terms (J2) first, then strip the
+  block's own names from each arm's set and map.
+
+Open: ch3 (surface-compare dispatched).
