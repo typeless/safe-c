@@ -1,14 +1,16 @@
 // Step 3's comparison (safe-c-notes/core-language.md): the old prover's
 // verdicts joined with the core prover's, a bounds check by its expression and
 // a contract by its kind and expression, one line per key whose sides differ.
-// The core prover gives each register one value from its defining instruction,
-// so a key both sides prove prints nothing, a key whose index passes through a
-// load is lost, and a key neither side proves prints nothing.
+// The core prover keeps a state per block: a load of a local whose address does
+// not escape reads as the value last stored there, and branch conditions bound
+// it. A key both sides prove prints nothing, and a key neither side proves
+// prints nothing: a guard one too weak, a store through a pointer to the local,
+// or a call given its address.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s
 
-// CHECK: compare lost subscript {{.*}}safe-c-core-compare.c:[[@LINE+6]]:10 'a[i]'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+6]]:10 'a[i]'
 // CHECK-NOT: compare kinds
 int proven_subscript(int i) {
   int a[4] = {0, 0, 0, 0};
@@ -133,5 +135,88 @@ int ended_by_deref(const int *__ended_by(e) p, const int *e) {
 // CHECK-NOT: compare
 int unproven_subscript(int i) {
   int a[4] = {0, 0, 0, 0};
+  return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+int touch(int *p);
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+5]]:10
+int early_return(int i) {
+  int a[10] = {0};
+  if (i < 0 || i >= 10)
+    return -1;
+  return a[i];
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+5]]:10
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+6]]:10
+int for_loop(void) {
+  int a[10] = {0}, s = 0;
+  for (int i = 0; i < 10; i++)
+    s += a[i];
+  for (__SIZE_TYPE__ i = 0; i < sizeof a / sizeof a[0]; ++i)
+    s += a[i];
+  return s;
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+6]]:3
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+7]]:12
+int local_pointer(int i) {
+  int a[4] = {0};
+  int *p = &a[1];
+  p[2] = 1;
+  if (i >= -1 && i < 3)
+    return p[i];
+  return 0;
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+7]]:5
+void fill_to_guarded_count(int b) {
+  long a[4] = {0};
+  int j = -1;
+  if (b > 2)
+    return;
+  while (j++ < b)
+    a[j] = 1;
+}
+
+struct index_pair {
+  int idx;
+  int other;
+};
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+6]]:10
+int struct_field_index(int i) {
+  int a[4] = {0};
+  struct index_pair s = {i, 0};
+  if (s.idx < 0 || s.idx >= 4)
+    return 0;
+  return a[s.idx];
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+5]]:10
+int guard_one_too_weak(int i) {
+  int a[4] = {0};
+  if (i < 0 || i > 4)
+    return 0;
+  return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+7]]:10
+int store_through_pointer_to_slot(int i) {
+  int a[4] = {0};
+  int *q = &i;
+  if (i < 0 || i >= 4)
+    return 0;
+  *q = 9;
+  return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+6]]:10
+int call_takes_slot_address(int i) {
+  int a[4] = {0};
+  if (i < 0 || i >= 4)
+    return 0;
+  touch(&i);
   return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }

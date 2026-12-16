@@ -1,6 +1,6 @@
 // The core language of safe-c-notes/core-language.md: -safe-c-print-core
 // prints each function's lowering, with its slots, blocks, the bounds check on
-// 'a[i]' and the return.
+// 'a[i]' and the return. An integer constant expression lowers to its value.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -16,3 +16,8 @@ int f(int i) {
     return 0;
   return a[i];
 }
+
+// CHECK-LABEL: core folded
+// CHECK-NOT: div
+// CHECK: ret 6
+unsigned long folded(void) { return sizeof(int[6]) / sizeof(int); }

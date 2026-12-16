@@ -735,6 +735,28 @@ counter-design taken), on top of increment 1:
   cell holds another operand; a block visited 64 times leaves its
   function with no proven verdict; a pointer comparison gives a
   `cond_br` but no fact.
+- Built (2026-12-16). Census, both modes: lost keys lit 622 / 632,
+  ports 11,685, holes 382, corpus 34,174; 0 crashes; 119 gained keys
+  per mode, none new beyond increment 1's classes except members and
+  elements reached through a held local pointer (`p = &v; p->n`) and
+  three in-bounds accesses to an object whose lifetime ended (a-48,
+  r-32 in attack4; temporal, rejected by the lifetime rules, and
+  CodeGen's bounds check passes them too). Two lowering defects found
+  by it and fixed: a block's by-reference captures were not passed by
+  address; a pointer promotion whose bounds the core does not state
+  (`__ended_by`, the null-check promotion, a flexible array member's)
+  returned the pointer with its object's bounds, which is wider than
+  CodeGen's, and now gives an unknown pointer. The last removes the
+  flexible-array-member class of increment 1's gains (its bounds are
+  the count's, not the object's; the reading above was wrong) and
+  loses 5 to-single keys both provers proved (b29, b31, c008, c016,
+  c059: a flexible-array-member struct made single): a lost key with
+  ownership on, so removal waits for a promotion that states the
+  count's bounds. 14 functions fail the dominance check (GNU `x ?: y`
+  in 13, `*id(0) = 1` in one) and get no proven verdict; 0 reach the
+  visit cap. The redefinition drop is defensive: with it off, lit and
+  every probe give the same verdicts, since the entry arm never
+  carries a register the loop defines.
 - Witnesses (attorney round 10; safe-c-static-bounds-accept.c, each
   lost with ownership on): W1 :32-37 early_return, W2 :22-29 for_loop,
   W3 :95-102 local_pointer, W4 :598-605 fill_to_guarded_count, and a

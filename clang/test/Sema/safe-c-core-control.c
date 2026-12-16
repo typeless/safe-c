@@ -1,8 +1,8 @@
 // The core language's blocks and terminators for C control flow
 // (safe-c-notes/core-language.md, lowering table): a goto, a switch as one
-// cond_br per case, loops, the value of '&&', '||' and '?:' through a slot each
-// arm stores, and a no-return call that branches to a block branching to
-// itself.
+// cond_br per case, loops, a condition that is a comparison as a cond_br on
+// that comparison, the value of '&&', '||' and '?:' through a slot each arm
+// stores, and a no-return call that branches to a block branching to itself.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -14,7 +14,7 @@ _Noreturn void stop(void);
 // CHECK: store int {{%[0-9]+}}, 0
 // CHECK-NEXT: br bb[[AGAIN:[0-9]+]]
 // CHECK-NEXT: bb[[AGAIN]]:
-// CHECK: cond_br ne int %{{[0-9]+}}, 0, bb[[BACK:[0-9]+]], bb{{[0-9]+}}
+// CHECK: cond_br lt int %{{[0-9]+}}, %{{[0-9]+}}, bb[[BACK:[0-9]+]], bb{{[0-9]+}}
 // CHECK: bb[[BACK]]:
 // CHECK-NEXT: br bb[[AGAIN]]
 int jump(int k) {
@@ -50,12 +50,10 @@ int cases(int k) {
 // CHECK: store int {{%[0-9]+}}, 0
 // CHECK-NEXT: br bb[[HEAD:[0-9]+]]
 // CHECK-NEXT: bb[[HEAD]]:
-// CHECK: [[C:%[0-9]+]] = lt int
-// CHECK-NEXT: cond_br ne int [[C]], 0, bb{{[0-9]+}}, bb{{[0-9]+}}
+// CHECK: cond_br lt int %{{[0-9]+}}, %{{[0-9]+}}, bb{{[0-9]+}}, bb{{[0-9]+}}
 // CHECK: br bb[[HEAD]]
 // CHECK-NEXT: bb[[DO:[0-9]+]]:
-// CHECK: [[D:%[0-9]+]] = gt int
-// CHECK-NEXT: cond_br ne int [[D]], 0, bb[[AGAIN:[0-9]+]], bb{{[0-9]+}}
+// CHECK: cond_br gt int %{{[0-9]+}}, 100, bb[[AGAIN:[0-9]+]], bb{{[0-9]+}}
 // CHECK-NEXT: bb[[AGAIN]]:
 // CHECK-NEXT: br bb[[DO]]
 int loops(int n) {

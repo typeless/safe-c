@@ -1,10 +1,16 @@
 // The core prover's integer rules: a value is exact only where its type holds
 // it, a conversion to a narrower or other-signed type gives the type's range,
-// and a product or a difference is bounded by its operands' intervals. A key
-// only the core proves prints 'gained'; a key neither side proves prints
-// nothing.
+// and a product or a difference is bounded by its operands' intervals. A
+// local's cell keeps the stored value only until a store, a join or a loop
+// changes it: a store at an unknown index into the same local, a wrapping sum,
+// a narrowing store, a bit-field, a loop one past the end, and a '__block'
+// local a block writes leave the access unproven. A pointer whose bounds C
+// states apart from its object ('__ended_by', '__counted_by_or_null', a
+// counted flexible array member) has no bounds but those, so an access past
+// them is unproven even inside the object. A key only the core proves prints
+// 'gained'; a key neither side proves prints nothing.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
+// RUN:   -fnullability-default=nonnull -include safec.h -fblocks \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --implicit-check-not=gained
 
 int a256[256];
@@ -30,3 +36,99 @@ int truncated_unsigned_long(unsigned long u) { return a256[(unsigned char)u]; }
 int plain_char(char c) { return a256[c]; }
 // CHECK: compare gained subscript {{.*}}safe-c-core-prover.c:[[@LINE+1]]:51 'a256[-c + 255]'
 int reflected(unsigned char c) { return a256[c] + a256[-c + 255]; }
+
+int a4[4];
+int a10[10];
+int a200[200];
+int loop_one_past(void) {
+  int s = 0;
+  for (int i = 0; i <= 10; i++)
+    s += a10[i];
+  return s;
+}
+int wrapping_guard(int i) {
+  int j = i + 1;
+  if (j < 0 || j >= 4)
+    return 0;
+  return a4[i];
+}
+int joined_past_end(int c) {
+  int k;
+  if (c)
+    k = 1;
+  else
+    k = 4;
+  return a4[k];
+}
+int store_at_unknown_index(int i, int k) {
+  int v[4] = {0, 1, 2, 3};
+  if (i < 0 || i >= 4)
+    return 0;
+  v[0] = i;
+  v[k] = 100;
+  return a4[v[0]];
+}
+int narrowing_store(int i) {
+  if (i < 0 || i >= 200)
+    return 0;
+  signed char c = i;
+  return a200[c];
+}
+int wrapped_increment(void) {
+  unsigned char c = 255;
+  c++;
+  return a4[c];
+}
+struct nibbles {
+  unsigned a : 4;
+  unsigned b : 4;
+};
+int bit_field_neighbour(unsigned x) {
+  struct nibbles s = {0, 0};
+  s.a = x;
+  if (s.a >= 4)
+    return 0;
+  s.b = 15;
+  return a4[s.a];
+}
+void run(void (^b)(void));
+int block_writes_local(int i) {
+  __block int j = i;
+  if (j < 0 || j >= 4)
+    return 0;
+  run(^{ j = 100; });
+  return a4[j];
+}
+int ended_by_past_end(void) {
+  int a[4] = {0};
+  int *e = a + 2;
+  int *__ended_by(e) s = a;
+  return s[3];
+}
+int counted_or_null_past_count(void) {
+  int a[4] = {0};
+  int n = 2;
+  int *__counted_by_or_null(n) p = a;
+  return p[3];
+}
+struct flexible {
+  int n;
+  int d[__counted_by(n)];
+};
+union flexible_storage {
+  struct flexible f;
+  int a[8];
+};
+int flexible_past_count(void) {
+  union flexible_storage u = {.a = {2}};
+  return u.f.d[5] + *(u.f.d + 5);
+}
+struct ended_pair {
+  int *__ended_by(e) p;
+  int *e;
+};
+int ended_member_past_end(void) {
+  int g[8] = {0};
+  struct ended_pair x = {g, g + 2};
+  return *(x.p + 5);
+}
