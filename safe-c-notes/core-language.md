@@ -1,11 +1,11 @@
 # A core language for the bounds prover (design)
 
-Status, 2026-12-16: design, revision 5, not built. It replaces the
+Status, 2026-12-16: design, revision 6, not built. It replaces the
 language of bounds-memory-model.md (kept as the record of the
 attorney's rounds 1-3 on it); that note's flat address space and
 allocator carry over. Revision 2 answered the design attorney's round 1
 and recorded the surface comparison's verdicts; revisions 3 and 4 answer
-rounds 2 to 4 (Decisions, below).
+rounds 2 to 5 (Decisions, below). Round 5 found it minimal.
 
 The user's decisions that open it, 2026-12-16, verbatim:
 
@@ -80,12 +80,13 @@ assumption and each obligation a statement.
 
 C2 and C4 rule out CIR as the source. The lowering reads the Clang
 CFG, and the AST under its elements where the CFG leaves expressions
-out. Two Sema rules stay errors ahead of the lowering: the VLA rule of
+out. Three Sema rules stay errors ahead of the lowering: the VLA rule of
 cir-prover.md:252-258 (a write or a jump in an expression that a
 variably modified type makes CodeGen evaluate, "outside the sizes of
 the arrays a declaration's or a `sizeof`'s type is directly made of,
-which the CFG holds"), and the ban on pointer and integer punning
-(static-bounds.md:500-502).
+which the CFG holds"), the ban on pointer and integer punning
+(static-bounds.md:500-502), and the rule that two function types that
+differ only in their contracts are incompatible (static-bounds.md:230-232).
 
 ## Design
 
@@ -117,20 +118,29 @@ Two layers: the core language, and a logic over it.
     a read unsequenced with a store to the same place, C6; a
     declaration with no initializer).
   - `r := call f(args)`: a call to a function with a body in the core
-    runs that body. A call to a function with no body checks its
-    `_Pre`, may write any memory a pointer may reach, returns a `havoc`
-    value, and assumes its `_Post` (static-bounds.md:498-499).
+    runs that body. A call to a function with no body may write any
+    memory a pointer may reach and returns any value; the run then
+    satisfies the function's `_Post` (trusted link 6), where Bounds.lean's
+    `Fn.lib` runs an `impl` (static-bounds.md:498-499). The lowering
+    emits the contract as statements around the call: `check` of the
+    callee's `_Pre` before it, `assume ⟨_Post after a call⟩` after it.
   - An indirect call lowers to a `call` of a function with no body that
     the lowering declares with the pointer type's contract
     (static-bounds.md:227-230), with the pointer among its arguments.
   - The lowering's default for anything it does not classify
     (static-bounds.md:565-568) is a `call` of one function `unknown`
-    with no body and no contract, with each lvalue the construct may
-    write passed by its address.
+    with no body and no contract, with each lvalue operand of the
+    construct passed by its address.
   - `assume φ ⟨source⟩`: φ holds here; source is one of type range,
     count annotation, `_Pre` at entry, `_Post` after a call, struct
     invariant, loop invariant, library fact, `__unsafe`.
   - `check φ ⟨kind, expression⟩`: an obligation.
+  - A function's contract is on its declaration; a body is proven
+    against it: `assume ⟨_Pre at entry⟩` at the entry block, and a
+    `check` of `_Post` before each `ret`. An `assume ⟨_Post after a
+    call⟩` holds because the callee's body checks the same `_Post`
+    (for an indirect call, through the contract-identity rule above),
+    or, with no body, by trusted link 6.
 - Terminators: `br`, `cond_br`, `ret`. A `switch` is a `cond_br` per
   case. `abort`, a trap and a no-return call branch to a block that
   branches to itself; it has no exit edge to prove.
@@ -212,16 +222,19 @@ the flag form.
 ## Faults
 
 Switches and holes, one per rule (bounds-memory-model.md:55-61,
-:125-129); an atomic store is an unclassified operation, so its two
-faults join the call rule. Terminator facts are predicates like any
-other, so the two string faults fall under the same rules:
+:125-129), split by the causes the soundness map's section 5 gives.
+Terminator facts are predicates like any other, so the two string
+faults fall under the same rules. The contract rule has two switches
+with no fault, as Bounds.lean's `callProvesPre` and `bodyProvesPost`:
 
 | Rule | Faults |
 |---|---|
 | a pointer write drops the paths through that pointer | fact_on_star_q_outlives_q_increment |
 | a store to a slot drops the facts read through any pointer that may reach it | deref_after_redeclaration, local_redeclared, deref_after_literal, deref_after_struct_assignment |
-| a call drops every fact on memory a pointer may reach (escaped slots, globals, the arena) | field_of_array_after_call, read_after_atomic_store, step_after_atomic_store |
-| a store through a pointer drops every fact on memory that pointer may reach, escaped slots included | field_of_array_after_store |
+| a call or a store through a pointer may write the escaped slots (the escape set is asked) | field_of_array_after_call, field_of_array_after_store |
+| a call to a function with no body writes the memory a pointer may reach (an atomic store is such a call) | read_after_atomic_store, step_after_atomic_store |
+| a call checks the callee's `_Pre` | none |
+| a body checks its `_Post` before each `ret` | none |
 
 Lowering faults, 10: deref_after_union_redeclaration, the eight VLA
 faults (three `sizeof` operands the escape walk skipped, five
@@ -249,7 +262,7 @@ in the core's proof to switch off.
    in its later slice.
 5. The prover's facts satisfy layer 2.
 6. Each `assume` with no `check` that proves it: library facts,
-   `__unsafe`, `_Post` of an external function. The list of such
+   `__unsafe`, `_Post` of a function with no body. The list of such
    `assume`s in a function is its trust inventory.
 
 ## Decisions
@@ -271,7 +284,9 @@ core-language.md at 40cb91f; D3 from the second, on e409781):
   C4 fixes the CFG as input; structured statements need entry at a
   label for each form and a map from CFG blocks to tree positions.
   Divergence from the cohort's structured `Stmt` and `exec`
-  (Bounds.lean:37, :90) is declared here.
+  (Bounds.lean:37, :90) is declared here, and from `Fn.lib`'s `impl`
+  (Bounds.lean:61-62): a function with no body is a set of runs that
+  meet its `_Post`, since the library's code is not in the model.
 - D3, locals: every local in a slot, with one escape set over slots
   computed over the core. The surface comparison judged it again on
   e409781 (2026-12-16) against lowering every local to a slot and
@@ -304,4 +319,7 @@ rule. Round 4 (8909ff5), cut in revision 5: `call_indirect` and σ (an
 indirect call is a `call` of a function with no body and the type's
 contract), "compared" in the escape set; the punning premise moves to
 the slice of the rule it serves; the call rule is split again by cause
-into a call rule and a store rule.
+into a call rule and a store rule. Round 5 (5014fcd, minimal), revision
+6: the switches follow the map's causes; the contract rule's two
+switches; one home for the contract; the contract-identity Sema rule;
+each lvalue operand of an unclassified construct by address.
