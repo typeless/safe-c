@@ -867,44 +867,55 @@ re-derivation; the first table recorded only the first blocker):
 | member | a direct call 16; a promotion 5; a loaded `__single` field 6; `__single` 2; other 1 |
 
 Every call-site condition is `lower <= p && p <= upper && n <=
-(upper - p) / k`, 9 of the 27 with `p == 0 ||` in front.
+(upper - p) / k`, 9 of the 27 with `p == 0 ||` in front and 5 with
+`0 <= n` as one more conjunct.
 
-Elements:
-- P1, sizes as operands: a pointer value's size is a constant or an
-  operand, and its offset relates to the size through the fact set.
-  The encoding (bytes over any register, or elements of one constant k
-  with offset and size as registers) is open: surface-compare, with
-  the `mul` rule it implies.
+Elements (c1 and c5 settled in `increment-3-encodings.md`):
+- P1, sizes as operands: a pointer value's offset and size are each a
+  constant or a register, in bytes, and the prover relates facts
+  through `mul` by a constant k > 0 when neither product wraps
+  (x - y <= c gives k*x - k*y <= k*c).
 - P2, `assume bounds(p, n)` as a source: after it, p has at least n
   bytes from its offset (Lean's fact is `lo <= x` and `x + n <= hi`;
-  the size is a lower bound, not the object's end).
+  the size is a lower bound, not the object's end). Under the count
+  source, the count n of k-byte elements also gets n <= PTRDIFF_MAX /
+  k, since the object's size fits `ptrdiff_t`; without it `shift` gets
+  no numeric bound for a `size_t` index below n, and 8 of the 11
+  register-count samples stay lost.
 - P3, a `__single` value's object: the lowering emits `assume
   bounds(v, sizeof(T)) single` after a load or a call whose type is `T
   *__single` (or a call returning `T *` with -fbounds-safety's
-  `__single` default) and whose nullability is not `_Nullable`, so the
-  value is not null by Safe C's nullability check. A parameter is read
-  through a load of its slot, so no entry assume. Nullable values (26
-  of the 36 direct-call samples, and the 6 loaded `_Nullable` fields)
-  stay lost: they need a fact guarded by a null test (F6).
-- P4, the call-site bounds-check condition: open between (a) a `bound
-  lower|upper p` instruction with rules for pointer `le`, pointer
-  `sub`, `div` by a constant, `and`, `or` with `eq p, 0`, and `ne` of
-  truth registers, and (b) lowering the condition to the existing
-  `check bounds(p, n * k)` under the null test, keyed on the same
-  expression, with the `mul` wrap discharged. Surface-compare.
-- P5, a comparison's 0 or 1 and `ne` of it: the 3 constant-true keys,
-  and whatever P4(a) needs.
+  `__single` default) and whose nullability is `_Nonnull`, written or
+  by `-fnullability-default=nonnull` in a Safe C file. A type with no
+  nullability (a system header with no types file) gets no assume. A
+  parameter is read through a load of its slot, so no entry assume.
+  Nullable values (26 of the 36 direct-call samples, and the 6 loaded
+  `_Nullable` fields) stay lost: they need a fact that holds on the
+  non-null arm of a null test, which no element gives.
+- P4, the call-site bounds-check condition, lowered leaf by leaf by
+  the grammar Sema builds it with: `&&` gives both sides' checks; `!p
+  || C` gives a null-test split with C's checks on the non-null arm; a
+  bound leaf `lower(p) <= p` or `p <= upper(p)` gives `check bounds(p,
+  0)`; `n <= (upper(p) - p) / k` gives `check le(n, MAX/k)` for k > 1,
+  then `check bounds(p, mul(n, k))`; an integer leaf (`0 <= n`, `Count
+  == 0`) is a comparison check; any other leaf lowers as today. Every
+  check carries the condition's key, and a key's verdict is the
+  conjunction of its checks. The constant-true samples become `check eq
+  size_t 0, 0`, which the prover decides today.
 - Not in it: nullable values; loaded pointer fields' counts and
   indices (6 subscript keys); promotions (8 bounds-check, 3 to-single,
-  5 member keys); a relation with an unknown count beyond x - y <= c.
+  5 member keys); a relation with an unknown count beyond x - y <= c;
+  a `bound` instruction and comparisons as values (c5).
 - Lean: P2 and P3 use the existing `assume` rule; P3's trust is one
   line in the trusted links (a non-null `T *__single` points at a T),
-  not a theorem premise. A cell that holds a pointer (every sampled
-  member and to-single key through a local) is covered: the
-  BoundsCoreCells rules hold for any property of the cell's value
-  (`CellHolds`), the interval being one (`CellIn`). P4(a) needs a `step` case, an
-  `OkI` rule and an `Esc.Closed` clause for `bound`, and `Op` cases for
-  the comparisons, which the C++ core has as values and Lean does not.
+  and P2's count range is one more (an object's size fits
+  `ptrdiff_t`). P1 needs the monotonicity law over `wrap` as a lemma;
+  P4 needs the law, for k > 0 and x <= hi, n <= (hi - x) / k iff x +
+  n * k <= hi, as a lemma, and the leaf translation against CodeGen is
+  trusted as the other `check bounds` kinds are. A cell that holds a
+  pointer (every sampled member and to-single key through a local) is
+  covered: the BoundsCoreCells rules hold for any property of the
+  cell's value (`CellHolds`), the interval being one (`CellIn`).
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
