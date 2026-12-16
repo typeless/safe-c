@@ -470,7 +470,8 @@ its counter-design taken; round 2: MINIMAL once one clause was cut):
   as: every difference listed with its cause, zero lost keys with
   ownership on, each gained key checked against its Lean rule. A lost
   key left with ownership on blocks the removal; removing the old
-  prover anyway is the user's decision.
+  prover anyway is the user's decision. Approved by the user 2026-12-16
+  ("your reading is approved").
 - Order: the harness with the prover that proves nothing (every
   old-proven key prints lost: the count to close); then the fact
   domain, after the design attorney and a surface comparison with the
