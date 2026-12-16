@@ -1157,33 +1157,8 @@ static bool zeroSatisfies(const CCond &C) {
   return true;
 }
 
-enum class OblKind {
-  Subscript,
-  Deref,
-  Member,
-  ToSingle,
-  ToIndexable,
-  IndexableArith,
-  BoundsCheck,
-  FlexCount,
-  Ctype,
-  TermStep,
-  TermAssign,
-  TermFromIndexable,
-  // Contracts: a call to a function with _Pre, a return from one with _Post,
-  // a write to a field an _Invariant names, an initializer of such a struct,
-  // a loop's _Invariant.
-  Pre,
-  Post,
-  InvWrite,
-  InvInit,
-  LoopInv,
-};
-
-static bool isContract(OblKind K) {
-  return K == OblKind::Pre || K == OblKind::Post || K == OblKind::InvWrite ||
-         K == OblKind::InvInit || K == OblKind::LoopInv;
-}
+using OblKind = safec::core::CheckKind;
+using safec::core::isContract;
 
 struct Obligation {
   const Expr *E;
@@ -1784,6 +1759,7 @@ public:
   }
 
   void run();
+  std::vector<safec::core::Verdict> verdicts() const;
   /// A global or static variable's initializer, or its zero value.
   void checkGlobal(const VarDecl *VD);
 
@@ -7849,6 +7825,16 @@ std::optional<SourceLocation> Analyzer::reportContract(const Obligation &O,
   }
 }
 
+std::vector<safec::core::Verdict> Analyzer::verdicts() const {
+  std::vector<safec::core::Verdict> Out;
+  for (unsigned I = 0; I < Col.Obls.size(); ++I) {
+    const Obligation &O = Col.Obls[I];
+    bool Proven = isContract(O.Kind) ? CVerdict.lookup(I) : Verdict.lookup(O.E);
+    Out.push_back({O.Kind, O.E, Proven});
+  }
+  return Out;
+}
+
 void Analyzer::record() {
   const SourceManager &SM = Ctx.getSourceManager();
   llvm::DenseSet<const Expr *> Done;
@@ -8899,12 +8885,14 @@ void Analyzer::census(const Obligation &O, const Failure &F,
 
 } // namespace
 
-void clang::checkSafeCStaticBounds(Sema &S, const Decl *D,
-                                   AnalysisDeclContext &AC) {
+std::vector<safec::core::Verdict>
+clang::checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC) {
   if (!D->getBody())
-    return;
+    return {};
   // Without a CFG nothing is proven: every obligation is reported.
-  Analyzer(S, D, AC.getCFG(), &AC).run();
+  Analyzer A(S, D, AC.getCFG(), &AC);
+  A.run();
+  return A.verdicts();
 }
 
 //===--- Contracts outside function bodies

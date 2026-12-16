@@ -22,13 +22,16 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/PointerUnion.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <variant>
 #include <vector>
 
 namespace clang {
 class AnalysisDeclContext;
+class ASTContext;
 class Decl;
 class Expr;
 class FunctionDecl;
@@ -246,11 +249,36 @@ struct Function {
   std::vector<Block> Blocks;
 };
 
+/// A verdict on one obligation: its kind, the expression CodeGen keys it on,
+/// and whether it is proven.
+struct Verdict {
+  CheckKind Kind;
+  const Expr *E;
+  bool Proven;
+};
+
+/// K is a contract's kind: _Pre, _Post, a struct's _Invariant, a loop's.
+bool isContract(CheckKind K);
+
+/// K as the printer writes it.
+llvm::StringRef name(CheckKind K);
+
+/// St's source text where its macros expand, on one line.
+std::string sourceText(const Stmt *St, const ASTContext &Ctx);
+
 } // namespace safec::core
 
-/// Under -safe-c-print-core, lowers D's body to the core language and prints
-/// it to stderr; without the flag, does nothing.
-void lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+/// Lowers D's body to the core language; none when it has no CFG.
+std::optional<safec::core::Function>
+lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+
+/// Writes F to OS in the form of safe-c-notes/core-language.md.
+void printSafeCCore(const safec::core::Function &F, ASTContext &Ctx,
+                    llvm::raw_ostream &OS);
+
+/// One verdict per check in F.
+std::vector<safec::core::Verdict>
+proveSafeCCore(const safec::core::Function &F);
 } // namespace clang
 
 #endif

@@ -83,6 +83,17 @@ static llvm::cl::opt<bool> SafeCNoThreadSafety(
     llvm::cl::desc("Do not force Clang's thread-safety analysis on under "
                    "-fsafe-c (tests of Safe C's own lock checker)"));
 
+static llvm::cl::opt<bool>
+    SafeCPrintCore("safe-c-print-core", llvm::cl::Hidden, llvm::cl::init(false),
+                   llvm::cl::desc("Safe C: print each body's core language "
+                                  "(safe-c-notes/core-language.md)"));
+
+static llvm::cl::opt<bool> SafeCCoreCompare(
+    "safe-c-core-compare", llvm::cl::Hidden, llvm::cl::init(false),
+    llvm::cl::desc("Safe C: print each check whose verdict differs between the "
+                   "static bounds analysis and the core prover "
+                   "(safe-c-notes/core-language.md)"));
+
 //===----------------------------------------------------------------------===//
 // Unreachable code analysis.
 //===----------------------------------------------------------------------===//
@@ -4339,16 +4350,70 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // It needs every expression in the CFG, which the analyses above asked for
   // under -fsafe-c (thread safety).
   if (S.getLangOpts().SafeC && !S.getLangOpts().SafeCRuntimeBounds) {
-    if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
-        P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
-      checkSafeCStaticBounds(S, D, AC);
-      lowerSafeCCore(S, D, AC);
-    } else {
-      AnalysisDeclContext BoundsAC(/*AnalysisDeclContextManager=*/nullptr, D);
-      BoundsAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
-      BoundsAC.getCFGBuildOptions().setAllAlwaysAdd();
-      checkSafeCStaticBounds(S, D, BoundsAC);
-      lowerSafeCCore(S, D, BoundsAC);
+    std::optional<AnalysisDeclContext> BoundsAC;
+    if (!P.enableThreadSafetyAnalysis && !P.enableCheckUnreachable &&
+        !P.enableConsumedAnalysis && !EnableLifetimeSafetyAnalysis) {
+      BoundsAC.emplace(/*AnalysisDeclContextManager=*/nullptr, D);
+      BoundsAC->getCFGBuildOptions() = AC.getCFGBuildOptions();
+      BoundsAC->getCFGBuildOptions().setAllAlwaysAdd();
+    }
+    AnalysisDeclContext &SafeCAC = BoundsAC ? *BoundsAC : AC;
+    std::vector<safec::core::Verdict> OldVerdicts =
+        checkSafeCStaticBounds(S, D, SafeCAC);
+    std::optional<safec::core::Function> Core;
+    if (SafeCPrintCore || SafeCCoreCompare)
+      Core = lowerSafeCCore(S, D, SafeCAC);
+    if (SafeCPrintCore && Core)
+      printSafeCCore(*Core, S.getASTContext(), llvm::errs());
+    if (SafeCCoreCompare) {
+      std::vector<safec::core::Verdict> NewVerdicts;
+      if (Core)
+        NewVerdicts = proveSafeCCore(*Core);
+      struct Side {
+        bool Present = false;
+        bool Proven = true;
+      };
+      struct Row {
+        safec::core::CheckKind Kind;
+        const Expr *E;
+        Side Old, New;
+      };
+      std::vector<Row> Rows;
+      llvm::DenseMap<std::pair<const Expr *, int>, unsigned> RowOf;
+      auto Join = [&](const std::vector<safec::core::Verdict> &Verdicts,
+                      Side Row::*Which) {
+        for (const safec::core::Verdict &V : Verdicts) {
+          std::pair<const Expr *, int> Key{
+              V.E, safec::core::isContract(V.Kind) ? int(V.Kind) : -1};
+          auto [It, Inserted] = RowOf.try_emplace(Key, Rows.size());
+          if (Inserted)
+            Rows.push_back({V.Kind, V.E, {}, {}});
+          Side &Joined = Rows[It->second].*Which;
+          Joined.Present = true;
+          Joined.Proven = Joined.Proven && V.Proven;
+        }
+      };
+      Join(OldVerdicts, &Row::Old);
+      Join(NewVerdicts, &Row::New);
+      const SourceManager &SM = S.getSourceManager();
+      for (const Row &R : Rows) {
+        StringRef Difference = !R.New.Present   ? "one-sided-old"
+                               : !R.Old.Present ? "one-sided-new"
+                               : R.Old.Proven && !R.New.Proven ? "lost"
+                               : R.New.Proven && !R.Old.Proven ? "gained"
+                                                               : "";
+        if (Difference.empty())
+          continue;
+        PresumedLoc At =
+            SM.getPresumedLoc(SM.getExpansionLoc(R.E->getBeginLoc()));
+        llvm::errs() << "compare " << Difference << " "
+                     << safec::core::name(R.Kind) << " ";
+        if (At.isValid())
+          llvm::errs() << At.getFilename() << ":" << At.getLine() << ":"
+                       << At.getColumn() << " ";
+        llvm::errs() << "'" << safec::core::sourceText(R.E, S.getASTContext())
+                     << "'\n";
+      }
     }
   }
 

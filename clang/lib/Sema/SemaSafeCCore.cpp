@@ -8,7 +8,7 @@
 //
 // Lowers a body from the Clang CFG, and the AST under an element where the CFG
 // leaves an evaluated expression out, to the core language of
-// safe-c-notes/core-language.md; prints it under -safe-c-print-core.
+// safe-c-notes/core-language.md; prints it, and proves its checks.
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,17 +33,11 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
-#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
 
 using namespace clang;
 using namespace clang::safec::core;
-
-static llvm::cl::opt<bool>
-    SafeCPrintCore("safe-c-print-core", llvm::cl::Hidden, llvm::cl::init(false),
-                   llvm::cl::desc("Safe C: print each body's core language "
-                                  "(safe-c-notes/core-language.md)"));
 
 namespace {
 
@@ -2406,11 +2400,8 @@ private:
   }
   std::string text(const Stmt *St) {
     const SourceManager &SM = Ctx.getSourceManager();
-    CharSourceRange R = SM.getExpansionRange(St->getSourceRange());
-    std::string T = Lexer::getSourceText(R, SM, Ctx.getLangOpts()).str();
-    std::replace(T.begin(), T.end(), '\n', ' ');
     PresumedLoc P = SM.getPresumedLoc(SM.getExpansionLoc(St->getBeginLoc()));
-    std::string Out = "'" + T + "'";
+    std::string Out = "'" + sourceText(St, Ctx) + "'";
     if (P.isValid())
       Out += " " + std::to_string(P.getLine()) + ":" +
              std::to_string(P.getColumn());
@@ -2440,16 +2431,6 @@ private:
     }
     static const char *Names[] = {"lt", "le", "gt", "ge", "eq", "ne"};
     return Names[static_cast<unsigned>(std::get<Cmp>(K))];
-  }
-  static const char *kind(CheckKind K) {
-    static const char *Names[] = {
-        "subscript",    "deref",        "member",
-        "to-single",    "to-indexable", "indexable-arith",
-        "bounds-check", "flex-count",   "ctype",
-        "term-step",    "term-assign",  "term-from-indexable",
-        "pre",          "post",         "inv-write",
-        "inv-init",     "loop-inv"};
-    return Names[static_cast<unsigned>(K)];
   }
   static const char *kind(AssumeSource K) {
     static const char *Names[] = {
@@ -2535,7 +2516,7 @@ private:
   void inst(const Check &I) {
     OS << "check ";
     cond(I.Fact);
-    OS << " " << kind(I.Kind) << " " << text(I.E);
+    OS << " " << safec::core::name(I.Kind) << " " << text(I.E);
   }
   void term(const Br &T) { OS << "br bb" << T.Target; }
   void term(const CondBr &T) {
@@ -2554,12 +2535,50 @@ private:
 
 } // namespace
 
-void clang::lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC) {
-  if (!SafeCPrintCore)
-    return;
+bool clang::safec::core::isContract(CheckKind K) {
+  return K == CheckKind::Pre || K == CheckKind::Post ||
+         K == CheckKind::InvWrite || K == CheckKind::InvInit ||
+         K == CheckKind::LoopInv;
+}
+
+StringRef clang::safec::core::name(CheckKind K) {
+  static const char *Names[] = {
+      "subscript",    "deref",        "member",
+      "to-single",    "to-indexable", "indexable-arith",
+      "bounds-check", "flex-count",   "ctype",
+      "term-step",    "term-assign",  "term-from-indexable",
+      "pre",          "post",         "inv-write",
+      "inv-init",     "loop-inv"};
+  return Names[static_cast<unsigned>(K)];
+}
+
+std::string clang::safec::core::sourceText(const Stmt *St,
+                                           const ASTContext &Ctx) {
+  const SourceManager &SM = Ctx.getSourceManager();
+  CharSourceRange R = SM.getExpansionRange(St->getSourceRange());
+  std::string T = Lexer::getSourceText(R, SM, Ctx.getLangOpts()).str();
+  std::replace(T.begin(), T.end(), '\n', ' ');
+  return T;
+}
+
+std::optional<Function> clang::lowerSafeCCore(Sema &S, const Decl *D,
+                                              AnalysisDeclContext &AC) {
   CFG *G = AC.getCFG();
   if (!G)
-    return;
-  Function F = Lowering(S, D, *G, AC.getParentMap()).run(AC);
-  Printer(F, S.getASTContext(), llvm::errs()).print();
+    return std::nullopt;
+  return Lowering(S, D, *G, AC.getParentMap()).run(AC);
+}
+
+void clang::printSafeCCore(const Function &F, ASTContext &Ctx,
+                           llvm::raw_ostream &OS) {
+  Printer(F, Ctx, OS).print();
+}
+
+std::vector<Verdict> clang::proveSafeCCore(const Function &F) {
+  std::vector<Verdict> Verdicts;
+  for (const Block &B : F.Blocks)
+    for (const Instruction &I : B.Insts)
+      if (const auto *C = std::get_if<Check>(&I))
+        Verdicts.push_back({C->Kind, C->E, false});
+  return Verdicts;
 }

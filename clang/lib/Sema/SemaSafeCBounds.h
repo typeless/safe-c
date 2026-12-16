@@ -15,6 +15,7 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
+#include "SemaSafeCCore.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <optional>
@@ -37,8 +38,11 @@ class Stmt;
 class VarDecl;
 
 /// Proves or reports every bounds obligation in one function or block body,
-/// and records the verdicts in ASTContext::SafeCBoundsVerdicts.
-void checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+/// records the verdicts in ASTContext::SafeCBoundsVerdicts, and returns one
+/// per obligation: a bounds kind's is the AND over every obligation on its
+/// expression, a contract's its own over every visit.
+std::vector<safec::core::Verdict>
+checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 
 /// Contracts: _Pre and _Post on a function, _Invariant on a struct or at the
 /// top level of a loop body.
