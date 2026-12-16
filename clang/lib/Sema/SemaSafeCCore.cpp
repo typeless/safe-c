@@ -676,8 +676,12 @@ private:
       JoinOfArm[BO->getRHS()->IgnoreParens()] = E;
     } else if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
       slotFor(E, E->getType());
-      JoinOfArm[CO->getTrueExpr()->IgnoreParens()] = E;
-      JoinOfArm[CO->getFalseExpr()->IgnoreParens()] = E;
+      for (const Expr *Arm : {CO->getTrueExpr(), CO->getFalseExpr()}) {
+        Arm = Arm->IgnoreParens();
+        while (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(Arm))
+          Arm = MSE->getWrappedExpr()->IgnoreParens();
+        JoinOfArm[Arm] = E;
+      }
     }
   }
   void storeArm(const Expr *Arm, Operand V) {

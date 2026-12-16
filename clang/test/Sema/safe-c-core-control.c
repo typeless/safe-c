@@ -93,6 +93,18 @@ int joins(int a, int b) {
   return x + y + z;
 }
 
+// CHECK-LABEL: core promoted_arm
+// CHECK: slot [[PSEL:[0-9]+]] <ConditionalOperator 'c ? &y : u'
+// CHECK: [[P1:%[0-9]+]] = slot [[PSEL]]
+// CHECK-NEXT: store int *__bidi_indexable [[P1]], {{%[0-9]+}}
+// CHECK: [[NARROWED:%[0-9]+]] = narrow
+// CHECK-NEXT: [[P2:%[0-9]+]] = slot [[PSEL]]
+// CHECK-NEXT: store int *__bidi_indexable [[P2]], [[NARROWED]]
+int promoted_arm(int c, int y, int *__counted_by(2) u) {
+  int *p = c ? &y : u;
+  return *p;
+}
+
 // CHECK-LABEL: core halts
 // CHECK: = call stop()
 // CHECK-NEXT: br bb[[H:[0-9]+]]
