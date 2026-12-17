@@ -899,7 +899,7 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   prover's premise for a `__counted_by` parameter (SemaSafeCBounds.cpp
   :6567-6569), here at every site the count source emits (c6 in
   `increment-3-encodings.md`). The `mul` may wrap, so the prover cannot
-  infer it, and 2^61 is FactBound, so the fact is kept. Without it
+  infer it, and 2^61 fits a fact's constant (FactBits), so the fact is kept. Without it
   `shift` cannot show that a `size_t` index below n does not wrap in
   the add's type. With it and P1, subscript samples #1 and #4 are
   expected to be reached; #5, #15 and #27 also need P2's pointer side
@@ -997,7 +997,7 @@ emit `assume ge n, 0 count` and, when the count's type allows more,
 `assume le n, 2^61 / k count` on the count in its own type, before the
 conversion to `size_t`; k comes from the same operand as the `mul`,
 and a non-constant k gives no upper fact. `LargestObjectBytes` is the
-one constant, with a `static_assert` that it is within FactBound. The
+one constant, with a `static_assert` that it fits FactBits. The
 lower fact is a consequence of the existing premise: a negative count
 makes `assume bounds(p, n * k)` a wrapped size, already trusted false.
 Census against the unsequenced fix's: three new gained subscripts
@@ -1397,9 +1397,11 @@ by the pointer's variable, a constant offset (a chain of `add`/`sub`
 of constants, `AddressOf`) and the type, and a second load of the key
 reads that value. One test drops a place against each instruction's
 may-write value (D4): a store to a kept slot's cell writes no field
-place (Lean `slot_store_misses_field`, `OkI.storeKeepsField`); every
-other store, a store to a non-register address and every call drop
-them all; a new value of the base drops the places on it; the join
+place (Lean `slot_store_misses_field`, `OkI.storeKeepsField`,
+`OkI.storeKeepsFieldCell`); a store to a field place sets it and keeps
+the places of the same base at disjoint byte ranges (Field stores,
+below); every other store, a store to a non-register address and every
+call drop them all; a new value of the base drops the places on it; the join
 names a place like a cell and drops one whose base is the block's own
 name. An `add` of 0 keeps the pointer's offset term (Lean
 `op_add_ptr_zero`), which `(p + off)[0]` needs. Each write the
@@ -1420,7 +1422,9 @@ keys wait on finer may-write sets. Three fences have no test that fails
 without them: a field place's base derived from no slot (a kept
 pointer to a slot makes the slot escape, so no program found reaches
 it), `define`'s drop of the places on a redefined base, and the join's
-drop of a place whose base is the block's own name.
+drop of a place whose base is the block's own name. A fourth, from Field
+stores: a field store whose type or kept place has no fixed size drops
+every place (no store of such a type is lowered).
 
 String length (F5's memory part, 2026-12-17): `length r p` (Lean
 `Inst.length`, `strLen`) is the length of the null-terminated byte
@@ -1539,6 +1543,47 @@ the result") and as the old prover's callers read it. So `unsigned
 long f(void) _Post(return > 5) { return 0x8000000000000000UL; }` is a
 gained post key (review round 91, q1.c), where the conversion to `long
 long` would make the condition false.
+
+Field stores (F5's memory part, 2026-12-17): a store whose address is
+a field place (base, offset, type) sets the place to the stored operand
+(Lean `OkI.storeSetsField` for a register, `storeSetsCell` for a
+constant), keeps every slot's cell and every place of the same base
+whose byte range is disjoint from the written one (Lean
+`OkI.storeKeepsOtherField`, `storeKeepsOtherCell`), and drops the rest:
+a place of another base, an overlapping place (a union member, a
+narrower write through a cast) and every place when either size is not
+fixed. A place that holds a constant is kept across a store to a kept
+slot's cell (`OkI.storeKeepsFieldCell`). Residual: Lean's memory holds
+one value at each address and the lemmas take x ≠ y; the prover keeps a
+place by byte-range disjointness on one base, which the lemmas do not
+state. A join of a place that holds different values on two arms makes a
+name whose bound comes from the arms' facts; a `size_t` arm's
+type-range fact (2^64 - 1) was past the largest fact constant (2^61,
+the old prover's), so the name had no upper bound and `shift` could not add `N + 0`
+(cJSON.c:1274 lost in 19 TUs on a prototype of the store alone).
+A fact's constant is now an `APInt` of the prover's width and is kept
+when it has at most 67 significant bits (FactBits), enough for a 64-bit
+type's range and the difference of two such values; Lean's
+facts are unbounded integers, so the bound changes only which facts the
+prover keeps. Census against d0e8ab0's run: 253 lost keys gone (per
+TU: inv-write 248, subscript 4, bounds-check 1), 0 new lost, unproven
+17; lost keys in accepted programs 482 → 344 (inv-write 223 → 85). The
+107 new gained keys are a 64-bit size bound (cJSON tests common.h:88,
+parson.c:339, parson tests.c:919), a byte stored and read before a
+terminator step (`*p = 0x41; p++`, each in a program the term-assign
+check rejects) and a count stored and read (`*n = 100; p[70]`, each in
+a program another check rejects, except ab-14.c, where the read count
+is 4 and the access is in bounds). The gained key is ab-14.c's only
+error, so the program moves to accepted at cut-over: it runs clean under
+ASan, and its one-past variant (`s.p[4]`) traps under ASan and stays
+rejected by both provers. Still lost in vec.h and text.h: the
+subscripts after `!v->p || i >= v->cap` (the or-null test does not
+carry, P2), the stores after `free(_Take(v->p))` (a library call drops
+every place, P3) and `v->len--` after `v->len == 0` is false (a `ne 0`
+edge gives no lower bound). The slot store path keeps cells by the
+stored type's size with no such fence: `cellAt` checks the slot's fixed
+size, not the stored type's, and no store of a type with no fixed size
+reaches either path.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1675,6 +1720,13 @@ condition is false):
   edge (not in slice 1);
 - library fact: `Described`, through the types files;
 - unsafe: none (trust by the programmer's `__unsafe`).
+
+A `term-step` check (`*p != 0` before `p++` on a `__terminated_by`
+pointer) reads no assume; it is sound only while a terminator stays at
+or past p, the premise that every store through such a pointer leaves
+one there (the `term-assign` check). A byte stored and read back
+(`*p = 0x41; p++`) proves the step from the stored value; the store
+itself is the `term-assign` check's.
 
 ## Trusted links
 

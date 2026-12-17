@@ -3077,10 +3077,11 @@ static std::optional<Interval> typeRange(const ASTContext &Ctx, QualType T) {
 /// r + 1, and a block's names for its cells follow the registers.
 constexpr unsigned Zero = 0;
 
-/// The largest constant a fact holds, as the old prover's: a fact past it is
-/// not kept.
-constexpr int64_t FactBound = int64_t(1) << 61;
-static_assert(LargestObjectBytes <= uint64_t(FactBound),
+/// The most significant bits a fact's constant has: a fact past it is not
+/// kept. The old prover keeps constants up to 2^61; this bound holds a 64-bit
+/// type's range and the difference of two such values.
+constexpr unsigned FactBits = 67;
+static_assert(65 - __builtin_clzll(LargestObjectBytes) <= FactBits,
               "a count source's range must be a fact the prover keeps");
 
 /// The most passes over the blocks before the prover gives the function no
@@ -3149,7 +3150,11 @@ struct FieldAt {
 using AddressOf = std::variant<std::monostate, SlotAt, FieldAt>;
 
 /// Difference bounds: the entry for (x, y) is c when x - y <= c.
-using Facts = llvm::DenseMap<uint64_t, int64_t>;
+using Facts = llvm::DenseMap<uint64_t, llvm::APInt>;
+
+static bool fitsFact(const llvm::APInt &C) {
+  return C.getSignificantBits() <= FactBits;
+}
 
 static uint64_t factKey(unsigned X, unsigned Y) {
   return (uint64_t(X) << 32) | Y;
@@ -3157,9 +3162,10 @@ static uint64_t factKey(unsigned X, unsigned Y) {
 static unsigned factLeft(uint64_t K) { return unsigned(K >> 32); }
 static unsigned factRight(uint64_t K) { return unsigned(K & 0xffffffff); }
 
-static std::optional<int64_t> boundOf(const Facts &M, unsigned X, unsigned Y) {
+static std::optional<llvm::APInt> boundOf(const Facts &M, unsigned X,
+                                          unsigned Y) {
   if (X == Y)
-    return 0;
+    return llvm::APInt(ProofBits, 0);
   auto It = M.find(factKey(X, Y));
   if (It == M.end())
     return std::nullopt;
@@ -3169,35 +3175,37 @@ static std::optional<int64_t> boundOf(const Facts &M, unsigned X, unsigned Y) {
 /// Adds x - y <= c to M and closes M again; false if M becomes contradictory.
 /// A bound between two other variables through Zero is not kept: their own
 /// bounds give it.
-static bool addBound(Facts &M, unsigned X, unsigned Y, int64_t C) {
+static bool addBound(Facts &M, unsigned X, unsigned Y, const llvm::APInt &C) {
   if (X == Y)
-    return C >= 0;
-  if (C > FactBound || C < -FactBound)
+    return !C.isNegative();
+  if (!fitsFact(C))
     return true;
-  if (std::optional<int64_t> Old = boundOf(M, X, Y); Old && *Old <= C)
+  if (std::optional<llvm::APInt> Old = boundOf(M, X, Y); Old && Old->sle(C))
     return true;
-  llvm::SmallVector<std::pair<unsigned, int64_t>, 8> In{{X, 0}}, Out{{Y, 0}};
+  llvm::APInt None(ProofBits, 0);
+  llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 8> In{{X, None}},
+      Out{{Y, None}};
   for (const auto &[K, V] : M) {
     if (factRight(K) == X && (X != Zero || factLeft(K) == Zero))
       In.push_back({factLeft(K), V});
     if (factLeft(K) == Y && (Y != Zero || factRight(K) == Zero))
       Out.push_back({factRight(K), V});
   }
-  for (auto [U, A] : In)
-    for (auto [W, B] : Out) {
+  for (const auto &[U, A] : In)
+    for (const auto &[W, B] : Out) {
       if ((X == Zero && U != Zero) || (Y == Zero && W != Zero))
         continue;
-      int64_t R = A + C + B;
+      llvm::APInt R = A + C + B;
       if (U == W) {
-        if (R < 0)
+        if (R.isNegative())
           return false;
         continue;
       }
-      if (R > FactBound || R < -FactBound)
+      if (!fitsFact(R))
         continue;
       auto [It, New] = M.try_emplace(factKey(U, W), R);
-      if (!New)
-        It->second = std::min(It->second, R);
+      if (!New && R.slt(It->second))
+        It->second = R;
     }
   return true;
 }
@@ -3257,7 +3265,7 @@ class Prover {
   /// std::monostate once dropped for the run.
   llvm::DenseMap<unsigned, Value> NameValues;
   bool NameValuesChanged = false;
-  llvm::DenseMap<uint64_t, llvm::SmallVector<int64_t, 4>> Thresholds;
+  llvm::DenseMap<uint64_t, llvm::SmallVector<llvm::APInt, 4>> Thresholds;
   std::vector<std::optional<State>> In;
   std::vector<unsigned> Changes;
   std::map<std::pair<unsigned, unsigned>, std::optional<State>> Out;
@@ -3571,8 +3579,8 @@ private:
     if (!isName(V))
       if (const auto *I = std::get_if<Interval>(&Values[V - 1]))
         H = I->Hi;
-    if (std::optional<int64_t> C = boundOf(St.Bounds, V, Zero)) {
-      llvm::APInt Fact(ProofBits, *C, true);
+    if (std::optional<llvm::APInt> C = boundOf(St.Bounds, V, Zero)) {
+      llvm::APInt Fact = *C;
       if (!H || Fact.slt(*H))
         H = Fact;
     }
@@ -3585,8 +3593,8 @@ private:
     if (!isName(V))
       if (const auto *I = std::get_if<Interval>(&Values[V - 1]))
         L = I->Lo;
-    if (std::optional<int64_t> C = boundOf(St.Bounds, Zero, V)) {
-      llvm::APInt Fact = -llvm::APInt(ProofBits, *C, true);
+    if (std::optional<llvm::APInt> C = boundOf(St.Bounds, Zero, V)) {
+      llvm::APInt Fact = -*C;
       if (!L || L->slt(Fact))
         L = Fact;
     }
@@ -3648,14 +3656,9 @@ private:
     const auto *I = std::get_if<Interval>(&Values[V - 1]);
     if (!I)
       return true;
-    auto Fits = [](const llvm::APInt &C) {
-      return C.sge(-FactBound) && C.sle(FactBound);
-    };
-    if (I->Hi && Fits(*I->Hi) &&
-        !addBound(St.Bounds, V, Zero, I->Hi->getSExtValue()))
+    if (I->Hi && fitsFact(*I->Hi) && !addBound(St.Bounds, V, Zero, *I->Hi))
       return false;
-    if (I->Lo && Fits(*I->Lo) &&
-        !addBound(St.Bounds, Zero, V, -I->Lo->getSExtValue()))
+    if (I->Lo && fitsFact(*I->Lo) && !addBound(St.Bounds, Zero, V, -*I->Lo))
       return false;
     return true;
   }
@@ -3690,11 +3693,11 @@ private:
     } else if (!seed(St, VX) || !seed(St, VY)) {
       return false;
     }
-    if (N.slt(-FactBound) || N.sgt(FactBound))
+    if (!fitsFact(N))
       return true;
     Tracked.insert(VX);
     Tracked.insert(VY);
-    return addBound(St.Bounds, VX, VY, N.getSExtValue());
+    return addBound(St.Bounds, VX, VY, N);
   }
   bool compare(State &St, Cmp K, const Term &X, const Term &Y) {
     llvm::APInt Zero0(ProofBits, 0), MinusOne = -llvm::APInt(ProofBits, 1);
@@ -3734,8 +3737,8 @@ private:
       N -= *KX;
     if (VX == VY)
       return !N.isNegative();
-    if (std::optional<int64_t> B = boundOf(St.Bounds, VX, VY);
-        B && llvm::APInt(ProofBits, *B, true).sle(N))
+    if (std::optional<llvm::APInt> B = boundOf(St.Bounds, VX, VY);
+        B && B->sle(N))
       return true;
     std::optional<llvm::APInt> H = hi(St, VX), L = lo(St, VY);
     return H && L && (*H - *L).sle(N);
@@ -3866,8 +3869,7 @@ private:
     AddressOf At;
     if (const auto *Base = std::get_if<Reg>(&I.LHS);
         K && (*K == Arith::Add || *K == Arith::Sub) && Base && B && B->Lo &&
-        B->Hi && *B->Lo == *B->Hi && B->Lo->sge(-FactBound) &&
-        B->Lo->sle(FactBound)) {
+        B->Hi && *B->Lo == *B->Hi && B->Lo->abs().ule(LargestObjectBytes)) {
       int64_t Step = (*K == Arith::Add ? 1 : -1) * B->Lo->getSExtValue();
       if (const auto *Sa = std::get_if<SlotAt>(&Address[Base->Id]);
           Sa && SlotsOf[I.Result.Id].size() == 1) {
@@ -3981,7 +3983,7 @@ private:
     if (!Range || !L || !H || (*L + Sh.K).slt(*Range->Lo) ||
         (*H + Sh.K).sgt(*Range->Hi))
       return std::nullopt;
-    if (Sh.K.slt(-FactBound) || Sh.K.sgt(FactBound))
+    if (!fitsFact(Sh.K))
       return true;
     return le(St, Sh.Result, Sh.Source, Sh.K) &&
            le(St, Sh.Source, Sh.Result, -Sh.K);
@@ -4062,7 +4064,31 @@ private:
       }
       return;
     }
-    dropWritten(AnyWrite{SlotsOf[A->Id]});
+    std::optional<Place> P = placeAt(I.Address, I.Type);
+    const auto *F = P ? std::get_if<FieldPlace>(&*P) : nullptr;
+    uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
+    if (!F || Bytes == 0) {
+      dropWritten(AnyWrite{SlotsOf[A->Id]});
+      return;
+    }
+    int64_t End = F->Offset + int64_t(Bytes);
+    for (auto It = S->Cells.begin(); It != S->Cells.end();) {
+      const auto *G = std::get_if<FieldPlace>(&It->first);
+      uint64_t KeptBytes = G ? sizeOfFixed(Ctx, QualType(G->Ty, 0)) : 0;
+      bool Disjoint = G ? G->Base == F->Base && KeptBytes != 0 &&
+                              (G->Offset >= End ||
+                               G->Offset + int64_t(KeptBytes) <= F->Offset)
+                        : std::holds_alternative<Cell>(It->first);
+      if (Disjoint)
+        ++It;
+      else
+        It = S->Cells.erase(It);
+    }
+    if (std::optional<Term> V = term(I.Value)) {
+      if (const auto *Var = std::get_if<unsigned>(&*V))
+        Tracked.insert(*Var);
+      S->Cells[*F] = *V;
+    }
   }
   void inst(const Havoc &I) { define(I.Result, {}); }
   void inst(const Length &I) {
@@ -4333,12 +4359,12 @@ private:
         N -= *KA;
       for (int64_t Extra : {0, 1}) {
         llvm::APInt M = N + llvm::APInt(ProofBits, Extra);
-        if (M.slt(-FactBound) || M.sgt(FactBound))
+        if (!fitsFact(M))
           continue;
         auto &List = Thresholds[factKey(KA ? Zero : std::get<unsigned>(A),
                                         KB ? Zero : std::get<unsigned>(B))];
-        if (!llvm::is_contained(List, M.getSExtValue()))
-          List.push_back(M.getSExtValue());
+        if (!llvm::is_contained(List, M))
+          List.push_back(M);
       }
     };
     switch (K) {
@@ -4414,15 +4440,12 @@ private:
       for (const auto &[K, C] : A.Bounds)
         if (!isNameOf(B, factLeft(K)) && !isNameOf(B, factRight(K)))
           R[K] = C;
-      auto Put = [&](unsigned X, unsigned Y, int64_t C) {
+      auto Put = [&](unsigned X, unsigned Y, const llvm::APInt &C) {
         if (X == Y)
           return;
         auto [It, New] = R.try_emplace(factKey(X, Y), C);
-        if (!New)
-          It->second = std::min(It->second, C);
-      };
-      auto Fits = [](const llvm::APInt &C) {
-        return C.sge(-FactBound) && C.sle(FactBound);
+        if (!New && C.slt(It->second))
+          It->second = C;
       };
       auto Targets = [&](unsigned W) {
         llvm::SmallVector<unsigned, 2> T;
@@ -4435,20 +4458,20 @@ private:
       };
       for (const auto &[N, Held] : Phis) {
         if (const auto *K = std::get_if<llvm::APInt>(&Held[I])) {
-          if (Fits(*K)) {
-            Put(N, Zero, K->getSExtValue());
-            Put(Zero, N, -K->getSExtValue());
+          if (fitsFact(*K)) {
+            Put(N, Zero, *K);
+            Put(Zero, N, -*K);
           }
           continue;
         }
         unsigned V = std::get<unsigned>(Held[I]);
-        if (std::optional<llvm::APInt> H = hi(A, V); H && Fits(*H))
-          Put(N, Zero, H->getSExtValue());
-        if (std::optional<llvm::APInt> L = lo(A, V); L && Fits(*L))
-          Put(Zero, N, -L->getSExtValue());
+        if (std::optional<llvm::APInt> H = hi(A, V); H && fitsFact(*H))
+          Put(N, Zero, *H);
+        if (std::optional<llvm::APInt> L = lo(A, V); L && fitsFact(*L))
+          Put(Zero, N, -*L);
         for (unsigned M : Targets(V)) {
-          Put(N, M, 0);
-          Put(M, N, 0);
+          Put(N, M, llvm::APInt(ProofBits, 0));
+          Put(M, N, llvm::APInt(ProofBits, 0));
         }
         for (const auto &[K, C] : A.Bounds) {
           if (factLeft(K) == V && factRight(K) != Zero)
@@ -4468,8 +4491,8 @@ private:
         auto It = R.find(K);
         if (It == R.end())
           Gone.push_back(K);
-        else
-          C = std::max(C, It->second);
+        else if (C.slt(It->second))
+          C = It->second;
       }
       for (uint64_t K : Gone)
         Hull->erase(K);
@@ -4611,15 +4634,15 @@ private:
     }
     llvm::SmallVector<uint64_t, 8> Gone;
     for (auto &[K, C] : New.Bounds) {
-      std::optional<int64_t> Was = boundOf(Before.Bounds, factLeft(K),
-                                           factRight(K));
-      if (Was && C <= *Was)
+      std::optional<llvm::APInt> Was =
+          boundOf(Before.Bounds, factLeft(K), factRight(K));
+      if (Was && C.sle(*Was))
         continue;
-      std::optional<int64_t> Next;
+      std::optional<llvm::APInt> Next;
       if (Was)
         if (auto T = Thresholds.find(K); T != Thresholds.end())
-          for (int64_t Candidate : T->second)
-            if (Candidate >= C && (!Next || Candidate < *Next))
+          for (const llvm::APInt &Candidate : T->second)
+            if (Candidate.sge(C) && (!Next || Candidate.slt(*Next)))
               Next = Candidate;
       if (Next)
         C = *Next;

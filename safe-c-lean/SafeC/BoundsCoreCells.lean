@@ -91,11 +91,46 @@ theorem OkI.storeKeepsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : As
     rw [slot_store_misses_field hF hc hk hD hb]
     exact hy
 
+/-- The store rule with a field place that holds a property: a store to a cell of a kept slot `s`, through a
+register the escape set derives from `s`, keeps the property of a cell reached through a register it does not
+derive from `s` (a field place that holds a constant). -/
+theorem OkI.storeKeepsFieldCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {s a b : Nat} {v : Opd}
+    {y : Int} {q : Val → Prop} (hk : R.escapeAsked = false ∨ ¬ e.E s) (hD : ¬ e.D b s)
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, fn.Cell s x ∧ st.access a = some x ∧
+      st.access b = some y ∧ Q (st.store x (v.eval st))) :
+    OkI R P fn e (fun st => A st ∧ CellHolds y q st) (.store a v) (fun st => Q st ∧ CellHolds y q st) :=
+  .store fun st ⟨hA, hq⟩ hF => by
+    obtain ⟨x, hc, hx, hb, hQ⟩ := h st hA hF
+    refine ⟨x, hx, hQ, ?_⟩
+    simp only [CellHolds] at hq ⊢
+    rw [slot_store_misses_field hF hc hk hD hb]
+    exact hq
+
 /-- The load rule from a field place: a second load of the place reads the value the first load recorded. -/
 theorem OkI.loadReadsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} {r r' a : Nat} {y : Int}
     (hx : ∀ st, A st → st.access a = some y) :
     OkI R P fn e (fun st => A st ∧ FieldHolds y r st) (.load r' a) (fun st => st.reg r' = st.reg r) :=
   .load fun st ⟨hA, hy⟩ _ => ⟨y, hx st hA, by simp [St.set, upd]; exact fun _ => hy⟩
+
+/-- The store rule through a field place's own address: the place holds the stored register afterwards. -/
+theorem OkI.storeSetsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {a r : Nat} {y : Int}
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → st.access a = some y ∧ Q (st.store y (st.reg r))) :
+    OkI R P fn e A (.store a (.reg r)) (fun st => Q st ∧ FieldHolds y r st) :=
+  .store fun st hA hF => by
+    obtain ⟨hx, hQ⟩ := h st hA hF
+    exact ⟨y, hx, hQ, by simp [FieldHolds, St.store, updI, Opd.eval]⟩
+
+/-- The store rule through another address: a field place the store does not write keeps its register. -/
+theorem OkI.storeKeepsOtherField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {a r : Nat} {v : Opd}
+    {y : Int}
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, st.access a = some x ∧ x ≠ y ∧ Q (st.store x (v.eval st))) :
+    OkI R P fn e (fun st => A st ∧ FieldHolds y r st) (.store a v) (fun st => Q st ∧ FieldHolds y r st) :=
+  .store fun st ⟨hA, hy⟩ hF => by
+    obtain ⟨x, hx, hne, hQ⟩ := h st hA hF
+    refine ⟨x, hx, hQ, ?_⟩
+    simp only [FieldHolds] at hy ⊢
+    simp [St.store, updI, Ne.symm hne]
+    exact hy
 
 /-- A string's length reads only cells inside its bounds: memory that agrees there gives the same length. -/
 theorem strLen_frame {m m' : Int → Val} {x lo hi : Int} (h : ∀ y, lo ≤ y → y < hi → m y = m' y) :
