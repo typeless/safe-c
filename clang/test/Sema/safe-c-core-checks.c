@@ -62,10 +62,8 @@ int member(struct pt *__counted_by(n) s, int n) {
 }
 
 // CHECK-LABEL: core ctype
-// CHECK: [[LO:%[0-9]+]] = ge int [[C:%[0-9]+]], -1
-// CHECK-NEXT: [[HI:%[0-9]+]] = le int [[C]], 255
-// CHECK-NEXT: [[OK:%[0-9]+]] = and int [[LO]], [[HI]]
-// CHECK-NEXT: check ne int [[OK]], 0 ctype 'isalpha(c)'
+// CHECK: check ge int [[C:%[0-9]+]], -1 ctype 'isalpha(c)'
+// CHECK-NEXT: check le int [[C]], 255 ctype 'isalpha(c)'
 // CHECK-NEXT: call isalpha([[C]])
 int ctype(unsigned char u) {
   int c = u;
@@ -94,11 +92,11 @@ struct ring {
 } _Invariant(pos < 64 && len <= 64);
 
 // CHECK-LABEL: core inv_write
-// CHECK: assume ne int {{%[0-9]+}}, 0 struct-invariant
+// CHECK: assume lt int {{%[0-9]+}}, 64 struct-invariant
+// CHECK-NEXT: assume le int {{%[0-9]+}}, 64 struct-invariant
 // CHECK-NEXT: store int [[F:%[0-9]+]], 3
 // CHECK-NEXT: [[A:%[0-9]+]] = load int [[R:%[0-9]+]]
-// CHECK: lt int [[A]], 64
-// CHECK: check ne int {{%[0-9]+}}, 0 inv-write 'r->pos = 3'
+// CHECK: check lt int [[A]], 64 inv-write 'r->pos = 3'
 void inv_write(struct ring *r) { r->pos = 3; }
 
 // CHECK-LABEL: core inv_read
@@ -106,7 +104,8 @@ void inv_write(struct ring *r) { r->pos = 3; }
 // CHECK-NEXT: [[P:%[0-9]+]] = load int [[R]]
 // CHECK: [[L:%[0-9]+]] = add int * [[R]], 4
 // CHECK-NEXT: = load int [[L]]
-// CHECK: assume ne int {{%[0-9]+}}, 0 struct-invariant
+// CHECK: assume lt int [[P]], 64 struct-invariant
+// CHECK-NEXT: assume le int {{%[0-9]+}}, 64 struct-invariant
 // CHECK-NEXT: [[V:%[0-9]+]] = load int [[R]]
 // CHECK: ret [[V]]
 int inv_read(struct ring *r) { return r->pos; }
@@ -119,7 +118,7 @@ struct ring shared_ring;
 int inv_global_read(void) { return shared_ring.pos; }
 
 // CHECK-LABEL: core inv_global_write
-// CHECK: assume ne int {{%[0-9]+}}, 0 struct-invariant
+// CHECK: assume le int {{%[0-9]+}}, 64 struct-invariant
 // CHECK-NEXT: store int {{%[0-9]+}}, 3
 void inv_global_write(void) { shared_ring.pos = 3; }
 
@@ -132,7 +131,8 @@ int inv_element_read(struct ring *__counted_by(2) rs) { return rs[1].len; }
 // CHECK: store int [[A:%[0-9]+]], 1
 // CHECK-NEXT: [[L:%[0-9]+]] = add int * [[A]], 4
 // CHECK-NEXT: store int [[L]], 2
-// CHECK: check ne int {{%[0-9]+}}, 0 inv-init '{1, 2}'
+// CHECK: check lt int {{%[0-9]+}}, 64 inv-init '{1, 2}'
+// CHECK: check le int {{%[0-9]+}}, 64 inv-init '{1, 2}'
 int inv_init(void) {
   struct ring r = {1, 2};
   return r.pos;
@@ -153,7 +153,7 @@ int use_span(struct span *p);
 // CHECK-NEXT: store unsigned long [[L]], {{%[0-9]+}}
 // CHECK-NEXT: [[O:%[0-9]+]] = add unsigned long * [[A]], 16
 // CHECK-NEXT: store unsigned long [[O]], 0
-// CHECK: check ne int {{%[0-9]+}}, 0 inv-init '{q, n, 0}'
+// CHECK: check le unsigned long {{%[0-9]+}}, {{%[0-9]+}} inv-init '{q, n, 0}'
 int inv_init_counted(const char *__counted_by(n) q, unsigned long n) {
   struct span r = {q, n, 0};
   return use_span(&r);
@@ -173,7 +173,7 @@ int use_optional_span(struct optional_span *o);
 // CHECK-NEXT: store unsigned int [[C]], 0
 // CHECK-NEXT: [[L:%[0-9]+]] = add unsigned int * [[A]], 12
 // CHECK-NEXT: store unsigned int [[L]], 0
-// CHECK: check ne int {{%[0-9]+}}, 0 inv-init '{0}'
+// CHECK: check le unsigned int {{%[0-9]+}}, {{%[0-9]+}} inv-init '{0}'
 int inv_init_counted_or_null(void) {
   struct optional_span o = {0};
   return use_optional_span(&o);
@@ -182,8 +182,8 @@ int inv_init_counted_or_null(void) {
 int next_step(void);
 
 // CHECK-LABEL: core loop_inv
-// CHECK: check ne int {{%[0-9]+}}, 0 loop-inv '_Invariant(k <= 15)'
-// CHECK: assume ne int {{%[0-9]+}}, 0 loop-invariant
+// CHECK: check le int {{%[0-9]+}}, 15 loop-inv '_Invariant(k <= 15)'
+// CHECK: assume le int {{%[0-9]+}}, 15 loop-invariant
 int loop_inv(int n) {
   int a[16] = {0};
   int k = 0;

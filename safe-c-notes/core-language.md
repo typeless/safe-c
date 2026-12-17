@@ -1500,6 +1500,46 @@ the 17 left are deref and subscript keys); no program in the ports,
 holes or corpus gets a new nullable-dereference error, and none is
 newly rejected.
 
+Contract conjuncts (2026-12-17): a `_Pre`, `_Post`, struct
+`_Invariant` and loop `_Invariant` lower to one `check` or `assume` per
+`&&` conjunct, as `checkBoundsCondition` lowers a bounds condition: an
+integer comparison as itself (`check le int %4, 64 inv-write`), any
+other conjunct as `ne int truth(v), 0`; a conjunct the core does not
+express is, for a check, a havoc value that is not 0, and is left
+out of an assume. Each check implies its conjunct, so the checks together imply
+the contract, and each assume is a conjunct of a contract that holds.
+Until then the lowering folded the conjuncts into one 0-or-1 value
+(`and` of truth registers), and the prover, which has no rule for a
+comparison as a value (Lean's `Op` is add/sub/mul), neither proved a
+contract check nor used a contract assume. A ctype argument's range
+check is two checks (`ge -1`, `le 255`) for the same cause. No change
+to the prover or to Lean: each `Cond` is an existing `lt/le/eq/ne`.
+Census against 9b9ed98's run: 621 lost keys gone (189 subscript, 171
+ctype, 120 member, 85 pre, 31 post, 12 bounds-check, 7 loop-inv, 4
+inv-init, 1 to-single, 1 deref), 0 new lost, one-sided unproven 17
+unchanged; in programs accepted with ownership on, lost keys go from
+501 to 482. One new gained key: puff.c:746:11, the count check of
+`construct(&distcode, lengths + nlen, ndist)`, which uses the two
+`post-after-call` assumes of `bits`'s `_Post(0 <= return && return <=
+8191)` to show `nlen >= 257` and `ndist >= 1`; with the guard `nlen <=
+286 && ndist <= 30` that is `nlen + ndist <= 316`, the array's length.
+The 223 `inv-write` keys in accepted programs stay lost: a check after
+a store through a pointer loads the field again, and that store drops
+every field place (Field places, above), so the load has only its type
+range. A store that writes its own place is the next design; a first
+prototype of it lost cJSON.c:1274 in 19 TUs, because a join name of an
+integer place has no range for `shift` to show `%16 = %15 + 0`. A
+lost key the old prover proves wrongly: `_Invariant(a < b)` over `int
+a; unsigned b;` with `{-1, 5}`, where C converts -1 to UINT_MAX and the
+invariant is false (second exception). A `_Post`'s `return` is a
+`long long` placeholder in the AST (ParseExpr.cpp), and the core reads
+it as the result's value, unconverted, at the check before a return and
+at the assume after a call alike, as safec.h states ("`return` names
+the result") and as the old prover's callers read it. So `unsigned
+long f(void) _Post(return > 5) { return 0x8000000000000000UL; }` is a
+gained post key (review round 91, q1.c), where the conversion to `long
+long` would make the condition false.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

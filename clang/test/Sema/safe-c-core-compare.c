@@ -21,7 +21,7 @@ int proven_subscript(int i) {
 
 int callee(int n) _Pre(n >= 1);
 
-// CHECK: compare lost pre {{.*}}safe-c-core-compare.c:[[@LINE+4]]:10 'callee(k)'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+4]]:10 'callee(k)'
 int proven_pre(int k) {
   if (k < 1)
     return 0;
@@ -44,19 +44,19 @@ int counted_declaration(const char *__counted_by(n) q, unsigned long n) {
 }
 
 // CHECK-NOT: one-sided
-// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:31 '{q, n, 0}'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+2]]:31 '{q, n, 0}'
 int counted_argument(const char *__counted_by(n) q, unsigned long n) {
   return take((struct counted){q, n, 0});
 }
 
 // CHECK-NOT: one-sided
-// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:26 '{q, n, 0}'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+2]]:26 '{q, n, 0}'
 struct counted counted_return(const char *__counted_by(n) q, unsigned long n) {
   return (struct counted){q, n, 0};
 }
 
 // CHECK-NOT: one-sided
-// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{q, n, 0}'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{q, n, 0}'
 int counted_assignment(const char *__counted_by(n) q, unsigned long n) {
   struct counted c = {0, 0, 0};
   c = (struct counted){q, n, 0};

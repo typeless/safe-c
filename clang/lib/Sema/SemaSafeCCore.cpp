@@ -374,11 +374,6 @@ private:
     check(Compare{Cmp::Ne, Ctx.IntTy, std::move(V), constant(Ctx.IntTy, 0)}, K,
           E);
   }
-  void assumeTrue(Operand V, AssumeSource Why) {
-    emit(Assume{
-        Compare{Cmp::Ne, Ctx.IntTy, std::move(V), constant(Ctx.IntTy, 0)},
-        Why});
-  }
   void checkUnexpressed(CheckKind K, const Expr *E) {
     checkTrue(havoc(Ctx.IntTy, src(E)), K, E);
   }
@@ -537,11 +532,11 @@ private:
         lowerVariablyModified(P->getOriginalType());
     const auto *FD = dyn_cast<FunctionDecl>(F.D);
     if (const FunctionProtoType *FPT = FD ? contractType(FD) : nullptr)
-      if (std::optional<Operand> C = conjunction(
-              FPT->getExtraAttributeInfo().SafeCPre,
-              Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
-              Polarity::Assume))
-        assumeTrue(*C, AssumeSource::PreAtEntry);
+      for (Cond &C : conjuncts(
+               FPT->getExtraAttributeInfo().SafeCPre,
+               Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
+               Polarity::Assume))
+        emit(Assume{std::move(C), AssumeSource::PreAtEntry});
     for (unsigned I = 0; I < Params.size(); ++I)
       assumeCount(Params[I]->getType(), Reg{I}, Args);
     if (FD && Nullability)
@@ -875,10 +870,10 @@ private:
 
   void lowerLoopInvariant(const Expr *Cond) {
     Names N{{}, std::nullopt, std::nullopt, true, std::nullopt};
-    if (std::optional<Operand> V = conjunction({Cond}, N, Polarity::Check))
-      checkTrue(*V, CheckKind::LoopInv, Cond);
-    if (std::optional<Operand> V = conjunction({Cond}, N, Polarity::Assume))
-      assumeTrue(*V, AssumeSource::LoopInvariant);
+    for (auto &V : conjuncts({Cond}, N, Polarity::Check))
+      check(std::move(V), CheckKind::LoopInv, Cond);
+    for (auto &V : conjuncts({Cond}, N, Polarity::Assume))
+      emit(Assume{std::move(V), AssumeSource::LoopInvariant});
   }
 
   void lowerDecl(const Decl *Dc, const DeclStmt *DS) {
@@ -1135,11 +1130,11 @@ private:
         llvm::SmallVector<Operand, 4> Params;
         for (unsigned I = 0; I < F.NumParams; ++I)
           Params.push_back(Reg{I});
-        if (std::optional<Operand> C =
-                conjunction(FPT->getExtraAttributeInfo().SafeCPost,
-                            Names{Params, V, std::nullopt, false, std::nullopt},
-                            Polarity::Check))
-          checkTrue(*C, CheckKind::Post, RV);
+        for (Cond &C :
+             conjuncts(FPT->getExtraAttributeInfo().SafeCPost,
+                       Names{Params, V, std::nullopt, false, std::nullopt},
+                       Polarity::Check))
+          check(std::move(C), CheckKind::Post, RV);
       }
     Returned = std::optional<Operand>(V);
   }
@@ -1869,23 +1864,25 @@ private:
     if (const MemberExpr *ME = invariantArray(L)) {
       const auto *FD = cast<FieldDecl>(ME->getMemberDecl());
       Operand New = load(L->getType(), lower(L), src(Write));
-      if (std::optional<Operand> C = conjunction(
-              atomsNaming(FD, true),
-              Names{
-                  {}, std::nullopt, std::nullopt, false, ElementValue{FD, New}},
-              Polarity::Check))
-        checkTrue(*C, CheckKind::InvWrite, Write);
+      for (Cond &C : conjuncts(atomsNaming(FD, true),
+                               Names{{},
+                                     std::nullopt,
+                                     std::nullopt,
+                                     false,
+                                     ElementValue{FD, New}},
+                               Polarity::Check))
+        check(std::move(C), CheckKind::InvWrite, Write);
       return;
     }
     const auto *ME = dyn_cast<MemberExpr>(L->IgnoreParens());
     const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
     if (!FD || !safeCIsInvariantValueField(Ctx, FD))
       return;
-    if (std::optional<Operand> C = conjunction(
-            atomsNaming(FD, false),
-            Names{{}, std::nullopt, lower(ME->getBase()), false, std::nullopt},
-            Polarity::Check))
-      checkTrue(*C, CheckKind::InvWrite, Write);
+    for (Cond &C : conjuncts(
+             atomsNaming(FD, false),
+             Names{{}, std::nullopt, lower(ME->getBase()), false, std::nullopt},
+             Polarity::Check))
+      check(std::move(C), CheckKind::InvWrite, Write);
   }
 
   /// L as an element of an array field whose struct's _Invariant bounds
@@ -1954,16 +1951,19 @@ private:
     llvm::SmallVector<const Expr *, 2> Conds;
     for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
       Conds.push_back(At->getCond());
-    if (std::optional<Operand> C =
-            conjunction(Conds, Names{{}, std::nullopt, A, false, std::nullopt},
-                        Polarity::Check))
-      checkTrue(*C, K, E);
+    for (Cond &C :
+         conjuncts(Conds, Names{{}, std::nullopt, A, false, std::nullopt},
+                   Polarity::Check))
+      check(std::move(C), K, E);
   }
 
-  /// The conjunction of Conds as one 0-or-1 value. A conjunct the core does
-  /// not express is a havoc value for a check, and is left out of an assume.
-  std::optional<Operand> conjunction(llvm::ArrayRef<const Expr *> Conds,
-                                     const Names &N, Polarity P) {
+  /// Conds split at each '&&', one condition for each conjunct: an integer
+  /// comparison as itself, any other conjunct as its truth. A conjunct the
+  /// core does not express is, for a check, a havoc value that is not 0, and
+  /// is left out of an assume. Each holds where the conjunction does, and
+  /// together they imply it.
+  llvm::SmallVector<Cond, 4> conjuncts(llvm::ArrayRef<const Expr *> Conds,
+                                       const Names &N, Polarity P) {
     llvm::SmallVector<const Expr *, 4> Atoms;
     std::function<void(const Expr *)> Split = [&](const Expr *E) {
       E = E->IgnoreParens();
@@ -1977,16 +1977,28 @@ private:
     };
     for (const Expr *C : Conds)
       Split(C);
-    std::optional<Operand> All;
+    llvm::SmallVector<Cond, 4> All;
     for (const Expr *A : Atoms) {
-      std::optional<Operand> V = lowerPure(A, N);
-      if (V)
-        V = truth(*V, A->getType(), src(A));
+      const auto *BO = dyn_cast<BinaryOperator>(A);
+      if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
+          BO->getLHS()->getType()->isIntegralOrEnumerationType() &&
+          BO->getRHS()->getType()->isIntegralOrEnumerationType()) {
+        std::optional<Operand> L = lowerPure(BO->getLHS(), N);
+        std::optional<Operand> R =
+            L ? lowerPure(BO->getRHS(), N) : std::nullopt;
+        if (L && R) {
+          All.push_back(Compare{std::get<Cmp>(*opKind(BO->getOpcode())),
+                                BO->getLHS()->getType(), *L, *R});
+          continue;
+        }
+      }
+      if (std::optional<Operand> V = lowerPure(A, N))
+        All.push_back(Compare{Cmp::Ne, Ctx.IntTy,
+                              truth(*V, A->getType(), src(A)),
+                              constant(Ctx.IntTy, 0)});
       else if (P == Polarity::Check)
-        V = havoc(Ctx.IntTy, src(A));
-      else
-        continue;
-      All = All ? op(Arith::And, Ctx.IntTy, *All, *V, src(A)) : *V;
+        All.push_back(Compare{Cmp::Ne, Ctx.IntTy, havoc(Ctx.IntTy, src(A)),
+                              constant(Ctx.IntTy, 0)});
     }
     return All;
   }
@@ -2482,12 +2494,14 @@ private:
   /// The element Value of FD satisfies the _Invariant atoms over 'FD[]'
   /// (the old prover's elementRead).
   void assumeElementInvariant(const FieldDecl *FD, Operand Value) {
-    if (std::optional<Operand> C = conjunction(
-            atomsNaming(FD, true),
-            Names{
-                {}, std::nullopt, std::nullopt, false, ElementValue{FD, Value}},
-            Polarity::Assume))
-      assumeTrue(*C, AssumeSource::StructInvariant);
+    for (Cond &C : conjuncts(atomsNaming(FD, true),
+                             Names{{},
+                                   std::nullopt,
+                                   std::nullopt,
+                                   false,
+                                   ElementValue{FD, Value}},
+                             Polarity::Assume))
+      emit(Assume{std::move(C), AssumeSource::StructInvariant});
   }
 
   /// _Take as CodeGen emits it: the pointer is loaded, with its bounds when
@@ -2525,11 +2539,11 @@ private:
       emit(Store{CT, fieldAddress(*Object, Count, src(CE)), constant(CT, 0)});
     }
     if (Named != Counts.end())
-      if (std::optional<Operand> C =
-              conjunction(atomsNaming(*Named, false),
-                          Names{{}, std::nullopt, *Object, false, std::nullopt},
-                          Polarity::Check))
-        checkTrue(*C, CheckKind::InvWrite, CE);
+      for (Cond &C :
+           conjuncts(atomsNaming(*Named, false),
+                     Names{{}, std::nullopt, *Object, false, std::nullopt},
+                     Polarity::Check))
+        check(std::move(C), CheckKind::InvWrite, CE);
     return V;
   }
 
@@ -2541,10 +2555,10 @@ private:
     llvm::SmallVector<const Expr *, 2> Conds;
     for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
       Conds.push_back(At->getCond());
-    if (std::optional<Operand> C = conjunction(
-            Conds, Names{{}, std::nullopt, Object, false, std::nullopt},
-            Polarity::Assume))
-      assumeTrue(*C, AssumeSource::StructInvariant);
+    for (Cond &C :
+         conjuncts(Conds, Names{{}, std::nullopt, Object, false, std::nullopt},
+                   Polarity::Assume))
+      emit(Assume{std::move(C), AssumeSource::StructInvariant});
   }
 
   Operand lowerCall(const CallExpr *CE) {
@@ -2568,18 +2582,18 @@ private:
                                             : lower(A));
     if (safeCIsCtypeCall(CE)) {
       QualType AT = CE->getArg(0)->getType();
-      Operand Lo = op(Cmp::Ge, AT, Args[0], constant(AT, -1), src(CE));
-      Operand Hi = op(Cmp::Le, AT, Args[0], constant(AT, 255), src(CE));
-      checkTrue(op(Arith::And, Ctx.IntTy, Lo, Hi, src(CE)), CheckKind::Ctype,
-                CE);
+      check(Compare{Cmp::Ge, AT, Args[0], constant(AT, -1)}, CheckKind::Ctype,
+            CE);
+      check(Compare{Cmp::Le, AT, Args[0], constant(AT, 255)}, CheckKind::Ctype,
+            CE);
     }
     const FunctionProtoType *FPT = contractType(CE);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPre.empty())
-      if (std::optional<Operand> C = conjunction(
-              FPT->getExtraAttributeInfo().SafeCPre,
-              Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
-              Polarity::Check))
-        checkTrue(*C, CheckKind::Pre, CE);
+      for (Cond &C : conjuncts(
+               FPT->getExtraAttributeInfo().SafeCPre,
+               Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
+               Polarity::Check))
+        check(std::move(C), CheckKind::Pre, CE);
     if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
         FD->isExternC() && Args.size() == 1 && FD->getNumParams() == 1 &&
         Nullability && isNonnullType(FD->getParamDecl(0)->getType()) &&
@@ -2605,11 +2619,11 @@ private:
                        ? Nullness::Nonnull
                        : Nullness::MayBeNull);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty())
-      if (std::optional<Operand> C = conjunction(
-              FPT->getExtraAttributeInfo().SafeCPost,
-              Names{Args, Operand(R), std::nullopt, false, std::nullopt},
-              Polarity::Assume))
-        assumeTrue(*C, AssumeSource::PostAfterCall);
+      for (Cond &C :
+           conjuncts(FPT->getExtraAttributeInfo().SafeCPost,
+                     Names{Args, Operand(R), std::nullopt, false, std::nullopt},
+                     Polarity::Assume))
+        emit(Assume{std::move(C), AssumeSource::PostAfterCall});
     if (FD)
       assumeLibraryPost(CE, FD->getCanonicalDecl(), R, Args);
     if (isRecord(CE->getType()))
