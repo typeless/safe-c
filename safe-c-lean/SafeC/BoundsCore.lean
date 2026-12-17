@@ -52,6 +52,8 @@ inductive Cond where
   | boundsOrNull (p n : Opd)
   /-- `p` is a pointer, and some cell from `p` up to `p`'s upper bound holds 0: a terminated string from `p`. -/
   | terminated (p : Opd)
+  /-- `p` is null (`.int 0`), or `le a b` holds: a count's range where its pointer is not null. -/
+  | leOrNull (p a b : Opd)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
@@ -140,6 +142,7 @@ def Cond.eval (st : St) : Cond → Bool
     match p.eval st with
     | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
     | _ => false
+  | .leOrNull p a b => decide (p.eval st = .int 0) || decide ((a.eval st).toInt ≤ (b.eval st).toInt)
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
@@ -418,6 +421,24 @@ theorem Cond.boundsOrNull_ne {st : St} {p n : Opd} (h : (Cond.boundsOrNull p n).
   simp only [Cond.eval] at h hne ⊢
   revert h hne
   cases p.eval st <;> cases n.eval st <;> simp_all [Opd.eval, Val.toInt]
+
+/-- A range that holds where a pointer is not null, with the pointer tested not null, holds. -/
+theorem Cond.leOrNull_ne {st : St} {p a b : Opd} (h : (Cond.leOrNull p a b).eval st = true)
+    (hne : (Cond.ne p (.lit 0)).eval st = true) : (Cond.le a b).eval st = true := by
+  simp only [Cond.eval, Bool.or_eq_true, decide_eq_true_eq] at h hne ⊢
+  rcases h with h | h
+  · rw [h] at hne
+    simp [Opd.eval, Val.toInt] at hne
+  · exact h
+
+/-- A range that holds where a pointer is not null, with the pointer in bounds, holds. -/
+theorem Cond.leOrNull_bounds {st : St} {p a b : Opd} {n : Opd} (h : (Cond.leOrNull p a b).eval st = true)
+    (hb : (Cond.bounds p n).eval st = true) : (Cond.le a b).eval st = true := by
+  simp only [Cond.eval, Bool.or_eq_true, decide_eq_true_eq] at h hb ⊢
+  rcases h with h | h
+  · rw [h] at hb
+    simp at hb
+  · exact h
 
 /-- A pointer in bounds is null or in bounds. -/
 theorem Cond.bounds_boundsOrNull {st : St} {p n : Opd} (h : (Cond.bounds p n).eval st = true) :

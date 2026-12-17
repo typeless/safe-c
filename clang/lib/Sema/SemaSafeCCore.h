@@ -81,7 +81,15 @@ struct Terminated {
   Operand Pointer;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull, Terminated>;
+/// Pointer is null, or LHS <= RHS (Lean's Cond.leOrNull): a count's range
+/// that holds where its pointer is not null.
+struct LeOrNull {
+  Operand Pointer;
+  Operand LHS, RHS;
+};
+
+using Cond =
+    std::variant<Compare, InBounds, InBoundsOrNull, Terminated, LeOrNull>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {

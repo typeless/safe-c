@@ -993,7 +993,7 @@ longer proves the call-site checks of attack4 a2_ret_n3.c and
 a2_arg_order.c, programs it already rejected; no key newly lost.
 
 P2's count range (2026-12-17, c6): `assumeCount` and the promotion
-emit `assume ge n, 0 count` and, when the count's type allows more,
+emit `assume ge n, 0 count` (since design 8 `assume le 0, n count`) and, when the count's type allows more,
 `assume le n, 2^61 / k count` on the count in its own type, before the
 conversion to `size_t`; k comes from the same operand as the `mul`,
 and a non-constant k gives no upper fact. `LargestObjectBytes` is the
@@ -1250,7 +1250,8 @@ largest object) before `bounds_or_null`, on null runs too, where
 `__counted_by_or_null(n)` leaves n unconstrained: `h(0, -1)` with
 `int *__bidi_indexable q = p; if (n < 100) return arr[n];` traps at
 run time and both provers accepted it. A null-checking promotion now
-emits no count range, and Lean's `boundsOrNull` and null `narrow` no
+emits no plain count range (since design 8, a range guarded by p:
+Guarded count ranges, below), and Lean's `boundsOrNull` and null `narrow` no
 longer ask `0 <= k` of a null pointer (CodeGen gives `{0, 0, 0}` for
 any count). The old prover still accepts `arr[n]` there, so that key
 is lost with the old prover unsound as its cause. Census against C9's
@@ -1372,7 +1373,8 @@ nothing to test), and a join's only guard is its own name.
 Census against 1f7d97b's run: 11 lost keys gone (bounds-check: parson's
 `memcpy(copy, string, length)`, lz4's `_extDict` calls, jsmn, zlib),
 none new, no new gained key. A loop over the count on the tested arm
-(`zero_tested`) still needs the count range under the guard.
+(`zero_tested`) still needed the count range under the guard; the
+guarded range below proves it.
 
 The count range under the guard is parked (2026-12-17) after two
 throwaway ceilings measured against c06be24's run (tmp.jSgY9817Pi),
@@ -1389,7 +1391,8 @@ edge has no value to release; and a signed count's conversion to
 Taking two such terms as one value (same product factor and K, or
 conversions of the same source) takes 28 keys at 10 sites and gains 21
 keys at parson's allocator macros, which are not checked. Next:
-`within-fails` subscripts (776 keys at db7fcd9).
+`within-fails` subscripts (776 keys at db7fcd9). The range at a use is
+built (Guarded count ranges, below); the parameter rows stay parked.
 
 Field places (F5's memory part, strict tier, 2026-12-17): a scalar
 load through a pointer that no slot's address derives keys its value
@@ -1585,6 +1588,53 @@ stored type's size with no such fence: `cellAt` checks the slot's fixed
 size, not the stored type's, and no store of a type with no fixed size
 reaches either path.
 
+Guarded count ranges (design 8, 2026-12-17): an or-null count source at
+a use (a field, a call result or a parameter, promoted with a null
+check) gets its
+count range as `assume le_or_null(p) 0, n count` and `assume
+le_or_null(p) n, 2^61 / K count`, where a non-null source gets the
+same two comparisons as plain `le` assumes, with the same skips (Lean
+`Cond.leOrNull`: p is null or the comparison holds; no type, as in
+Lean). The prover records the comparison under p's term
+(State::Guarded, with no duplicate) and assumes it at once when
+NonNull holds that term; where NonNull gains a term (the `ne` edge of
+a null test, `Cond.leOrNull_ne`, or `assume bounds`,
+`Cond.leOrNull_bounds`), one function inserts the term and its guards
+and assumes every comparison recorded under them. A record stays after
+its release, so a join of a tested arm and a null arm keeps it (design
+attorney, round 2: a pointer tested twice). A record goes when its
+guard or a term is redefined, and a join or a loop head keeps one only
+where every arm has it, as SizedBy. `check le_or_null` is never
+emitted. The count range is one function, `countRange`, which returns
+only `le` comparisons (lower <= upper); the or-null emitter reads their
+operands as `LeOrNull`'s and does not read the kind, so a `ge` there
+would assume the reverse (pinned by safe-c-core-count-range.c's
+`count_range_or_null`). The plain range therefore prints `le 0, n`,
+unlike the `ge v, min` of the type-range assumes. Decision (surface
+compare, trigger c, 2026-12-17): `le` only over `ge` and `le` with a
+kind test at the or-null emitter (one re-check and one branch more,
+same prover behaviour); a `{Type, Lo, Hi}` record would make the kind
+unrepresentable at the cost of a type no requirement asks for. Not built: the range at entry for an or-null
+parameter (design attorney, round 1: no key needs it; the entry's
+`bounds_or_null` stays without a range, so `count_or_null_unranged`
+stays lost); the parameter rows above keep their two other causes.
+No probe reaches the release at `assume bounds`.
+Census against 80ce110's run (tmp.F3SdpWswSk → tmp.KPBOqxgjIN): 88
+lost keys gone (per TU: subscript 52, bounds-check 19, to-single 17;
+vec.h:62, :82, :88, :95 gone in 17 TUs each and still lost in some
+others, parson.c:578, map.h), 0 new
+lost, unproven 17; lost keys in accepted programs 344 → 275, the same
+as an unsound unconditional ceiling (tmp.MKbdVz9l4s). The 18 new
+gained keys are parson.c:1844-1846 and :1959-1961 in three rejected
+TUs: `string` is `__counted_by_or_null(length)` and tested non-null,
+so its range gives `length <= 2^61`, `length + 1` does not wrap, and
+`copy[length]` lies inside `new_bytes(length + 1)`'s count. A record
+stays after its release; the census does not change with it. Still
+lost in vec.h: :102 and :103 (a `ne 0` edge gives no lower bound), :67
+and :68 (P3), and :75 and the rest of :62 (a second read of the field
+whose `narrow` fails `within`, so the null test shows only its own
+register: the "same product" cause above).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -1702,6 +1752,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume` / `check` lt, le, eq, ne; gt and ge with operands swapped | `.lt`, `.le`, `.eq`, `.ne` | `assume`, `check` | none |
 | `assume` / `check` `bounds(p, n)` | `.bounds p n` | `assume`, `check` | none (BoundsCoreCheck.lean: an accepted `check bounds` after a `narrow`, and its one-past form rejected) |
 | `assume bounds_or_null(p, n)` | `.boundsOrNull p n` | `assume`; `Cond.boundsOrNull_ne` gives `.bounds p n` where `p` is not `.int 0` | `check bounds_or_null` is never proven; the non-null fact is the `ne` edge of a `cond_br` of the guard term against 0 |
+| `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NonNull holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |

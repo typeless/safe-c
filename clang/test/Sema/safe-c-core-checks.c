@@ -36,7 +36,7 @@ int *__bidi_indexable address_of_element(int *__counted_by(4) a) {
 // CHECK-NEXT: [[C:%[0-9]+]] = add __ptrdiff_t [[N]], 0
 // CHECK-NEXT: [[O:%[0-9]+]] = mul __ptrdiff_t [[C]], 4
 // CHECK-NEXT: = add int * [[S]], [[O]]
-// CHECK-NEXT: assume ge int [[N]], 0 count
+// CHECK-NEXT: assume le int 0, [[N]] count
 // CHECK-NEXT: [[CS:%[0-9]+]] = add __size_t [[N]], 0
 // CHECK-NEXT: [[B:%[0-9]+]] = mul __size_t [[CS]], 4
 // CHECK-NEXT: assume bounds([[S]], [[B]]) count

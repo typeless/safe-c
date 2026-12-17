@@ -568,7 +568,8 @@ private:
     if (exceedsLargestObject(CAT->getCountExpr(), ElementBytes))
       return;
     if (!CAT->isOrNull())
-      assumeCountRange(*N, CT, ElementBytes);
+      for (Compare &C : countRange(*N, CT, ElementBytes))
+        emit(Assume{std::move(C), AssumeSource::CountAnnotation});
     Operand Bytes =
         convert(*N, CT, Ctx.getSizeType(), src(CAT->getCountExpr()));
     if (!CAT->isCountInBytes())
@@ -648,24 +649,24 @@ private:
     return L;
   }
 
-  void assumeCountRange(const Operand &N, QualType CT,
-                        const Operand &ElementBytes) {
+  llvm::SmallVector<Compare, 2> countRange(const Operand &N, QualType CT,
+                                           const Operand &ElementBytes) {
     if (std::holds_alternative<llvm::APSInt>(N) ||
         !CT->isIntegralOrEnumerationType() || CT->isAtomicType())
-      return;
+      return {};
     QualType UT = CT.getUnqualifiedType();
-    emit(Assume{Compare{Cmp::Ge, UT, N, constant(UT, 0)},
-                AssumeSource::CountAnnotation});
+    llvm::SmallVector<Compare, 2> Range{
+        Compare{Cmp::Le, UT, constant(UT, 0), N}};
     const auto *K = std::get_if<llvm::APSInt>(&ElementBytes);
     if (!K || K->isNegative() || K->isZero())
-      return;
+      return Range;
     uint64_t Most = LargestObjectBytes / K->getZExtValue();
     llvm::APSInt TypeMost = llvm::APSInt::getMaxValue(
         Ctx.getIntWidth(UT), !UT->isSignedIntegerOrEnumerationType());
     if (TypeMost.getActiveBits() <= 64 && TypeMost.getZExtValue() <= Most)
-      return;
-    emit(Assume{Compare{Cmp::Le, UT, N, constant(UT, int64_t(Most))},
-                AssumeSource::CountAnnotation});
+      return Range;
+    Range.push_back(Compare{Cmp::Le, UT, N, constant(UT, int64_t(Most))});
+    return Range;
   }
 
   static const FunctionProtoType *contractType(const FunctionDecl *FD) {
@@ -2763,8 +2764,11 @@ private:
     Operand ElementBytes = pointeeSize(Upper->getLHS()->getType(), src(PPE));
     if (exceedsLargestObject(N, ElementBytes))
       return Unstated();
-    if (!PPE->getNullCheck())
-      assumeCountRange(Lowered, N->getType(), ElementBytes);
+    for (Compare &C : countRange(Lowered, N->getType(), ElementBytes))
+      if (!PPE->getNullCheck())
+        emit(Assume{std::move(C), AssumeSource::CountAnnotation});
+      else
+        emit(Assume{LeOrNull{P, C.LHS, C.RHS}, AssumeSource::CountAnnotation});
     Operand Count =
         convert(std::move(Lowered), N->getType(), Ctx.getSizeType(), src(PPE));
     Operand Bytes =
@@ -2884,6 +2888,15 @@ private:
       OS << "terminated(";
       operand(T->Pointer);
       OS << ")";
+      return;
+    }
+    if (const auto *G = std::get_if<LeOrNull>(&C)) {
+      OS << "le_or_null(";
+      operand(G->Pointer);
+      OS << ") ";
+      operand(G->LHS);
+      OS << ", ";
+      operand(G->RHS);
       return;
     }
     compare(std::get<Compare>(C));
@@ -3220,20 +3233,32 @@ static bool closeFacts(Facts &M) {
   return true;
 }
 
+/// LHS <= RHS where Guard is non-null (Lean's Cond.leOrNull).
+struct GuardedLE {
+  unsigned Guard;
+  Term LHS, RHS;
+  bool operator==(const GuardedLE &O) const {
+    return Guard == O.Guard && LHS == O.LHS && RHS == O.RHS;
+  }
+};
+
 /// What the prover knows where a block is reached: the operand each held cell
 /// of a non-escaped slot holds, the facts, the registers a null test shows
 /// non-null (c9), the registers whose first N bytes hold a 0 with no store
-/// or call since that was assumed, and the terms an assume read through a held
-/// cell gave bytes (null or that many, until NonNull shows them non-null).
+/// or call since that was assumed, the terms an assume read through a held
+/// cell gave bytes (null or that many, until NonNull shows them non-null),
+/// and the comparisons that hold where a guard is non-null.
 struct State {
   std::map<Place, Term> Cells;
   Facts Bounds;
   std::set<unsigned> NonNull;
   std::map<unsigned, llvm::APInt> ZeroWithin;
   std::map<unsigned, Term> SizedBy;
+  std::vector<GuardedLE> Guarded;
   bool operator==(const State &O) const {
     return Cells == O.Cells && Bounds == O.Bounds && NonNull == O.NonNull &&
-           ZeroWithin == O.ZeroWithin && SizedBy == O.SizedBy;
+           ZeroWithin == O.ZeroWithin && SizedBy == O.SizedBy &&
+           Guarded == O.Guarded;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -3359,6 +3384,10 @@ private:
       } else if (const auto *OrNull = std::get_if<InBoundsOrNull>(&C)) {
         U.push_back(&OrNull->Pointer);
         U.push_back(&OrNull->Size);
+      } else if (const auto *G = std::get_if<LeOrNull>(&C)) {
+        U.push_back(&G->Pointer);
+        U.push_back(&G->LHS);
+        U.push_back(&G->RHS);
       } else {
         U.push_back(&std::get<Terminated>(C).Pointer);
       }
@@ -3699,6 +3728,22 @@ private:
     Tracked.insert(VY);
     return addBound(St.Bounds, VX, VY, N);
   }
+  /// St with V tested non-null: V and, where V may be null or in bounds, its
+  /// guards join NonNull, and the comparisons guarded by any of them hold
+  /// (Cond.leOrNull_ne, Cond.leOrNull_bounds); false if they contradict St.
+  bool nonNull(State &St, unsigned V) {
+    llvm::SmallVector<unsigned, 2> Shown{V};
+    Value Before = valueOf(St, Term(V));
+    if (const auto *M = std::get_if<MaybeNull>(&Before);
+        M && M->nullOrInBounds())
+      Shown.append(M->Guards.begin(), M->Guards.end());
+    St.NonNull.insert(Shown.begin(), Shown.end());
+    for (const GuardedLE &G : St.Guarded)
+      if (llvm::is_contained(Shown, G.Guard) &&
+          !compare(St, Cmp::Le, G.LHS, G.RHS))
+        return false;
+    return true;
+  }
   bool compare(State &St, Cmp K, const Term &X, const Term &Y) {
     llvm::APInt Zero0(ProofBits, 0), MinusOne = -llvm::APInt(ProofBits, 1);
     switch (K) {
@@ -3749,6 +3794,9 @@ private:
     if (S) {
       S->NonNull.erase(Var);
       S->ZeroWithin.erase(Var);
+      llvm::erase_if(S->Guarded, [&](const GuardedLE &G) {
+        return G.Guard == Var || G.LHS == Term(Var) || G.RHS == Term(Var);
+      });
       for (auto It = S->SizedBy.begin(); It != S->SizedBy.end();)
         if (It->first == Var || It->second == Term(Var))
           It = S->SizedBy.erase(It);
@@ -4129,11 +4177,8 @@ private:
     if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
       std::optional<Term> T = term(B->Pointer);
       if (const auto *Var = T ? std::get_if<unsigned>(&*T) : nullptr; Var && S) {
-        Value Before = valueOf(*S, *T);
-        if (const auto *M = std::get_if<MaybeNull>(&Before);
-            M && M->nullOrInBounds())
-          S->NonNull.insert(M->Guards.begin(), M->Guards.end());
-        S->NonNull.insert(*Var);
+        if (!nonNull(*S, *Var))
+          S.reset();
       }
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
         Values[std::get<Reg>(B->Pointer).Id] = std::move(*P);
@@ -4151,6 +4196,19 @@ private:
           Values[R] = MaybeNull{std::move(*P), {R + 1}};
       } else
         sizeHeld(B->Pointer, B->Size);
+      return;
+    }
+    if (const auto *G = std::get_if<LeOrNull>(&I.Fact)) {
+      std::optional<Term> P = term(G->Pointer);
+      const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
+      std::optional<Term> X = term(G->LHS), Y = term(G->RHS);
+      if (!Var || !X || !Y || !S)
+        return;
+      GuardedLE Record{*Var, *X, *Y};
+      if (!llvm::is_contained(S->Guarded, Record))
+        S->Guarded.push_back(Record);
+      if (S->NonNull.count(*Var) && !compare(*S, Cmp::Le, *X, *Y))
+        S.reset();
       return;
     }
     const auto *C = std::get_if<Compare>(&I.Fact);
@@ -4309,13 +4367,8 @@ private:
           if (E && X && Y && C.Type->isPointerType() && Kind == Cmp::Ne &&
               !compare(*E, Kind, *X, *Y))
             E.reset();
-          if (E && Tested && Kind == Cmp::Ne) {
-            Value Before = valueOf(*E, Term(*Tested));
-            if (const auto *M = std::get_if<MaybeNull>(&Before);
-                M && M->nullOrInBounds())
-              E->NonNull.insert(M->Guards.begin(), M->Guards.end());
-            E->NonNull.insert(*Tested);
-          }
+          if (E && Tested && Kind == Cmp::Ne && !nonNull(*E, *Tested))
+            E.reset();
           for (const Shift &Sh : Pending)
             if (E)
               if (std::optional<bool> Added = shift(*E, Sh); Added && !*Added)
@@ -4517,6 +4570,12 @@ private:
             return It != A->SizedBy.end() && It->second == Entry.second;
           }))
         J.SizedBy.insert(Entry);
+    for (const GuardedLE &G : Arms[0]->Guarded)
+      if (!isNameOf(B, G.Guard) && !isNameOf(B, G.LHS) && !isNameOf(B, G.RHS) &&
+          llvm::all_of(Arms, [&](const State *A) {
+            return llvm::is_contained(A->Guarded, G);
+          }))
+        J.Guarded.push_back(G);
     return J;
   }
 
@@ -4669,6 +4728,9 @@ private:
         ++It;
       else
         It = New.SizedBy.erase(It);
+    llvm::erase_if(New.Guarded, [&](const GuardedLE &G) {
+      return !llvm::is_contained(Before.Guarded, G);
+    });
     return New;
   }
   /// N equals T in St, when N is not yet in St's facts.

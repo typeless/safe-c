@@ -306,7 +306,6 @@ int pass_tested(const char *_Nullable __counted_by_or_null(n) s,
 void zero_tested(char *_Nullable __counted_by_or_null(n) p, unsigned long n) {
   if (p) {
     for (unsigned long i = 0; i < n; i++)
-// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:7 'p[i]'
       p[i] = 0;
   }
 }
