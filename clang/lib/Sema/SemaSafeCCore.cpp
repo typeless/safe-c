@@ -1320,7 +1320,15 @@ private:
       return constant(E->getType(), CL->getValue());
     if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
       return lowerDeclRef(DRE);
-    if (isa<StringLiteral, PredefinedExpr>(E))
+    if (const auto *SL = dyn_cast<StringLiteral>(E)) {
+      Operand G = global(src(E));
+      const auto *AT = Ctx.getAsConstantArrayType(SL->getType());
+      if (SL->getCharByteWidth() == 1 && AT &&
+          AT->getZExtSize() > SL->getLength())
+        emit(Assume{Terminated{G}, AssumeSource::StringLiteral});
+      return G;
+    }
+    if (isa<PredefinedExpr>(E))
       return global(src(E));
     if (isa<FloatingLiteral>(E))
       return havoc(E->getType(), src(E));
@@ -1418,10 +1426,21 @@ private:
         emit(Assume{InBounds{R, std::move(*N)}, AssumeSource::Unsafe});
       return R;
     }
-    if (isa<TerminatedByFromIndexableExpr>(E)) {
-      Operand V = unknownChildren(E);
-      checkUnexpressed(CheckKind::TermFromIndexable, E);
-      return V;
+    if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(E)) {
+      llvm::SmallVector<Operand, 2> Args{lower(TFI->getPointer())};
+      if (const Expr *T = TFI->getPointerToTerminator())
+        Args.push_back(lower(T));
+      const auto *VTT = E->getType()->getAs<ValueTerminatedType>();
+      if (!TFI->getPointerToTerminator() && VTT &&
+          VTT->getTerminatorValue(Ctx) == 0 &&
+          Ctx.getTypeSize(E->getType()->getPointeeType()) ==
+              Ctx.getCharWidth())
+        check(Terminated{Args.front()}, CheckKind::TermFromIndexable, E);
+      else
+        checkUnexpressed(CheckKind::TermFromIndexable, E);
+      Reg R = newReg(src(E));
+      emit(Call{R, Unknown{E}, std::move(Args)});
+      return R;
     }
     if (const auto *BE = dyn_cast<BlockExpr>(E)) {
       llvm::SmallVector<Operand, 4> Args;
@@ -2787,7 +2806,7 @@ private:
     static const char *Names[] = {
         "type-range",       "count",          "pre-at-entry", "post-after-call",
         "struct-invariant", "loop-invariant", "library-fact", "unsafe",
-        "single"};
+        "single",           "string-literal"};
     return Names[static_cast<unsigned>(K)];
   }
   void cond(const Cond &C) {
@@ -2804,6 +2823,12 @@ private:
       operand(B->Pointer);
       OS << ", ";
       operand(B->Size);
+      OS << ")";
+      return;
+    }
+    if (const auto *T = std::get_if<Terminated>(&C)) {
+      OS << "terminated(";
+      operand(T->Pointer);
       OS << ")";
       return;
     }
@@ -3081,14 +3106,17 @@ static bool closeFacts(Facts &M) {
 }
 
 /// What the prover knows where a block is reached: the operand each held cell
-/// of a non-escaped slot holds, the facts, and the registers a null test
-/// shows non-null (c9).
+/// of a non-escaped slot holds, the facts, the registers a null test shows
+/// non-null (c9), and the registers whose first N bytes hold a 0 with no store
+/// or call since that was assumed.
 struct State {
   std::map<Cell, Term> Cells;
   Facts Bounds;
   std::set<unsigned> NonNull;
+  std::map<unsigned, llvm::APInt> ZeroWithin;
   bool operator==(const State &O) const {
-    return Cells == O.Cells && Bounds == O.Bounds && NonNull == O.NonNull;
+    return Cells == O.Cells && Bounds == O.Bounds && NonNull == O.NonNull &&
+           ZeroWithin == O.ZeroWithin;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -3211,10 +3239,11 @@ private:
       } else if (const auto *B = std::get_if<InBounds>(&C)) {
         U.push_back(&B->Pointer);
         U.push_back(&B->Size);
+      } else if (const auto *OrNull = std::get_if<InBoundsOrNull>(&C)) {
+        U.push_back(&OrNull->Pointer);
+        U.push_back(&OrNull->Size);
       } else {
-        const auto &OrNull = std::get<InBoundsOrNull>(C);
-        U.push_back(&OrNull.Pointer);
-        U.push_back(&OrNull.Size);
+        U.push_back(&std::get<Terminated>(C).Pointer);
       }
     };
     if (const auto *X = std::get_if<Op>(&I)) {
@@ -3596,8 +3625,10 @@ private:
 
   void define(Reg R, Value V) {
     unsigned Var = R.Id + 1;
-    if (S)
+    if (S) {
       S->NonNull.erase(Var);
+      S->ZeroWithin.erase(Var);
+    }
     if (S && Tracked.count(Var)) {
       llvm::SmallVector<uint64_t, 8> Gone;
       for (const auto &[K, C] : S->Bounds)
@@ -3833,6 +3864,7 @@ private:
     Reads[I.Result.Id] = std::move(Held);
   }
   void inst(const Store &I) {
+    S->ZeroWithin.clear();
     const auto *A = std::get_if<Reg>(&I.Address);
     if (!A)
       return;
@@ -3857,8 +3889,22 @@ private:
       dropCells(Sl);
   }
   void inst(const Havoc &I) { define(I.Result, {}); }
-  void inst(const Call &I) { define(I.Result, {}); }
+  void inst(const Call &I) {
+    S->ZeroWithin.clear();
+    define(I.Result, {});
+  }
   void inst(const Assume &I) {
+    if (const auto *T = std::get_if<Terminated>(&I.Fact)) {
+      std::optional<Term> P = term(T->Pointer);
+      const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
+      Value V = value(T->Pointer);
+      const auto *Ptr = std::get_if<PointerValue>(&V);
+      if (Var && Ptr && Ptr->Offset.Lo && Ptr->Offset.Hi &&
+          Ptr->Offset.Lo->isZero() && Ptr->Offset.Hi->isZero() &&
+          !Ptr->OffsetTerm)
+        S->ZeroWithin.insert_or_assign(*Var, Ptr->Size);
+      return;
+    }
     if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
         Values[std::get<Reg>(B->Pointer).Id] = std::move(*P);
@@ -4202,6 +4248,12 @@ private:
       if (!isNameOf(B, V) &&
           llvm::all_of(Arms, [&](const State *A) { return A->NonNull.count(V); }))
         J.NonNull.insert(V);
+    for (const auto &Entry : Arms[0]->ZeroWithin)
+      if (!isNameOf(B, Entry.first) && llvm::all_of(Arms, [&](const State *A) {
+            auto It = A->ZeroWithin.find(Entry.first);
+            return It != A->ZeroWithin.end() && It->second == Entry.second;
+          }))
+        J.ZeroWithin.insert(Entry);
     return J;
   }
 
@@ -4342,6 +4394,12 @@ private:
         ++It;
       else
         It = New.NonNull.erase(It);
+    for (auto It = New.ZeroWithin.begin(); It != New.ZeroWithin.end();)
+      if (auto B = Before.ZeroWithin.find(It->first);
+          B != Before.ZeroWithin.end() && B->second == It->second)
+        ++It;
+      else
+        It = New.ZeroWithin.erase(It);
     return New;
   }
   /// N equals T in St, when N is not yet in St's facts.
@@ -4440,6 +4498,19 @@ private:
       const auto *Ptr = std::get_if<PointerValue>(&P);
       std::optional<Term> N = term(B->Size);
       return Ptr && N && S && within(*S, *Ptr, *N);
+    }
+    if (const auto *T = std::get_if<Terminated>(&C)) {
+      std::optional<Term> P = term(T->Pointer);
+      const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
+      if (!Var || !S)
+        return false;
+      auto It = S->ZeroWithin.find(*Var);
+      Value V = value(T->Pointer);
+      const auto *Ptr = std::get_if<PointerValue>(&V);
+      return It != S->ZeroWithin.end() && Ptr && Ptr->Offset.Lo &&
+             Ptr->Offset.Hi && Ptr->Offset.Lo->isZero() &&
+             Ptr->Offset.Hi->isZero() && !Ptr->OffsetTerm &&
+             Ptr->Size.uge(It->second);
     }
     const Compare &Cm = std::get<Compare>(C);
     std::optional<Term> X = term(Cm.LHS), Y = term(Cm.RHS);

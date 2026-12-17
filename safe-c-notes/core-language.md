@@ -1262,6 +1262,37 @@ every `__single` null or a whole pointee (link 6), and only the
 non-null half needs the declaration; census, 27 lost keys gone, none
 new.
 
+A terminated conversion (`TerminatedByFromIndexableExpr`, terminator
+0, 1-byte pointee, no pointer-to-terminator) lowers to `check
+terminated(p)` before the conversion's call, and every other one stays
+`checkUnexpressed`. Lean's `terminated p` holds when some cell from p
+up to p's upper bound is `.int 0`. A string literal of 1-byte
+characters whose array has room past its length gets `assume
+terminated(g) string-literal` right after its `global`, and the prover
+keeps, per state, the registers so assumed with the size of the
+pointer's bounds at the assume (`ZeroWithin`); every store and every
+call drops all of them, so no fact about memory is kept across a
+write and Lean needs no premise that a literal is never written. A
+check is proven when its pointer's term is such a register and its
+value is at offset 0 with a size at least the recorded one
+(`Cond.terminated_mono`; BoundsCoreTerminated.lean accepts the full
+narrow and rejects the narrow one byte short). The invariant the types
+do not fence: the recorded size is the bounds' exact size, which holds
+because the one emission site follows the literal's `global`, whose
+value is exact. Design attorney (2026-12-17) cut the slot-cell half of
+the first design: the conversion's own call escapes the buffer's slot
+and a narrow carries no slot offset, so it cleared no buffer key;
+surface-compare picked the assume with a source over a prover rule on
+`global` because a shrinking narrow gets a fresh term, so a window
+that leaves the 0 out cannot reach the check. Census against
+ef8f8b0's run (tmp.7pyKXtWEEE): 696 lost term-from-indexable keys
+gone, none new; 1 new gained key (corpus b2_sv48.c,
+`(p[3]='x',"a")`: a comma yields the literal, which the old prover's
+strip loop does not look through). The 147 left are buffers (a ghost
+terminator position, a tested zero element, snprintf's result in the
+old prover), among them 2 `b + k` and cJSON's `deep_json` under the
+TEST_ASSERT macro's text.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -1439,7 +1470,9 @@ condition is false):
    in C), `_Pre` at entry of a function a caller outside the core calls,
    and `single`: a `T *__single` parameter, call result, loaded field,
    array element or pointee its declaration makes non-null points at a
-   whole T, and any other is null or does (`bounds_or_null`). Safe C's
+   whole T, and any other is null or does (`bounds_or_null`). And
+   `string-literal`: a string literal's last byte is 0 (C11 6.4.5p6);
+   the fact lasts until the next store or call. Safe C's
    nullability errors keep a null argument, return or store out, and
    its conversion rules keep a `__single` pointer null or at a whole T;
    a caller, callee or store outside the core or in `__unsafe`, and

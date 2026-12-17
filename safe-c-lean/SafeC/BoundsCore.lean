@@ -50,6 +50,8 @@ inductive Cond where
   | bounds (p n : Opd)
   /-- `p` is null (`.int 0`), whatever `n` is, or `bounds p n` holds. -/
   | boundsOrNull (p n : Opd)
+  /-- `p` is a pointer, and some cell from `p` up to `p`'s upper bound holds 0: a terminated string from `p`. -/
+  | terminated (p : Opd)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
@@ -132,6 +134,10 @@ def Cond.eval (st : St) : Cond → Bool
     | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
     | .int z, .int _ => decide (z = 0)
     | _, _ => false
+  | .terminated p =>
+    match p.eval st with
+    | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
+    | _ => false
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
@@ -416,5 +422,16 @@ theorem Cond.boundsOrNull_mono {st : St} {p n m : Opd} {k k' : Int} (hn : n.eval
 theorem Cond.boundsOrNull_null {st : St} {p n : Opd} {k : Int} (hp : p.eval st = .int 0)
     (hn : n.eval st = .int k) : (Cond.boundsOrNull p n).eval st = true := by
   simp [Cond.eval, hp, hn]
+
+/-- `terminated` holds for any pointer at the same address whose bounds reach as far: it reads the cells from
+the address up, so a window that starts at the address and ends at or past the first pointer's end holds the
+same 0. A full-size `narrow` and the prover's check of a literal's pointer are this case. -/
+theorem Cond.terminated_mono {st : St} {p q : Opd} {x lo hi lo' hi' : Int} (hp : p.eval st = .ptr x lo hi)
+    (hq : q.eval st = .ptr x lo' hi') (hlo : lo' ≤ x) (hhi : hi ≤ hi')
+    (ht : (Cond.terminated p).eval st = true) : (Cond.terminated q).eval st = true := by
+  simp only [Cond.eval, hp, hq, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.mem_range]
+    at ht ⊢
+  obtain ⟨_, i, hi_lt, h0⟩ := ht
+  exact ⟨hlo, i, by omega, h0⟩
 
 end SafeC.BoundsCore

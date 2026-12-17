@@ -39,6 +39,7 @@ import SafeC.BoundsCoreHoles
 import SafeC.BoundsCoreAlloc
 import SafeC.BoundsCoreKeep
 import SafeC.BoundsCoreCheck
+import SafeC.BoundsCoreTerminated
 import SafeC.BoundsCoreCells
 import SafeC.BoundsCoreMul
 import SafeC.TermStep

@@ -75,7 +75,13 @@ struct InBoundsOrNull {
   Operand Size;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull>;
+/// Some byte from Pointer up to its upper bound is 0: Pointer is a terminated
+/// string of 1-byte elements (Lean's Cond.terminated).
+struct Terminated {
+  Operand Pointer;
+};
+
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull, Terminated>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {
@@ -109,6 +115,7 @@ enum class AssumeSource {
   LibraryFact,
   Unsafe,
   Single,
+  StringLiteral,
 };
 
 /// What a register, a slot or a global lowers.
