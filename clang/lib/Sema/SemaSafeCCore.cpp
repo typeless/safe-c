@@ -638,23 +638,12 @@ private:
     return Bytes.ugt(LargestObjectBytes);
   }
 
-  /// Where a string length's operand comes from, which says why it is
-  /// non-null: a conversion's operand must be shown so, and a strlen argument
-  /// is, by the nullability error at a _Nonnull parameter.
-  enum class StringOperand { Converted, StrlenArgument };
-
   /// The length of the string P points to, which is less than the bytes of
-  /// the largest object, after P is checked or assumed non-null as From says.
-  Reg length(Operand P, StringOperand From, const Expr *E) {
-    Cond InBoundsAtP = InBounds{P, constant(Ctx.getSizeType(), 0)};
-    switch (From) {
-    case StringOperand::Converted:
-      check(std::move(InBoundsAtP), CheckKind::TermToIndexable, E);
-      break;
-    case StringOperand::StrlenArgument:
-      emit(Assume{std::move(InBoundsAtP), AssumeSource::StringLength});
-      break;
-    }
+  /// the largest object, after P is assumed non-null: a nullability error
+  /// keeps null out of a strlen argument and of a conversion's operand.
+  Reg length(Operand P, const Expr *E) {
+    emit(Assume{InBounds{P, constant(Ctx.getSizeType(), 0)},
+                AssumeSource::StringLength});
     Reg L = newReg(src(E));
     emit(Length{L, std::move(P)});
     QualType T = Ctx.getSizeType();
@@ -1460,11 +1449,11 @@ private:
     if (const auto *TIE = dyn_cast<TerminatedByToIndexableExpr>(E)) {
       QualType PT = TIE->getPointer()->getType();
       const auto *VTT = PT->getAs<ValueTerminatedType>();
-      if (!TIE->includesTerminator() && VTT &&
+      if (Nullability && !TIE->includesTerminator() && VTT &&
           VTT->getTerminatorValue(Ctx) == 0 &&
           Ctx.getTypeSize(PT->getPointeeType()) == Ctx.getCharWidth()) {
         Operand P = lower(TIE->getPointer());
-        Reg L = length(P, StringOperand::Converted, E);
+        Reg L = length(P, E);
         Operand Q = op(Arith::Add, E->getType(), P,
                        constant(Ctx.getPointerDiffType(), 0), src(E));
         emit(Assume{InBounds{Q, L}, AssumeSource::StringLength});
@@ -2595,7 +2584,7 @@ private:
         FD->isExternC() && Args.size() == 1 && FD->getNumParams() == 1 &&
         Nullability && isNonnullType(FD->getParamDecl(0)->getType()) &&
         safec::isWrittenByLibrary(Ctx, FD)) {
-      return length(Args.front(), StringOperand::StrlenArgument, CE);
+      return length(Args.front(), CE);
     }
     Reg R = newReg(src(CE));
     if (FD) {
@@ -4796,7 +4785,6 @@ StringRef clang::safec::core::name(CheckKind K) {
       "to-single",    "to-indexable", "indexable-arith",
       "bounds-check", "flex-count",   "ctype",
       "term-step",    "term-assign",  "term-from-indexable",
-      "term-to-indexable",
       "pre",          "post",         "inv-write",
       "inv-init",     "loop-inv"};
   return Names[static_cast<unsigned>(K)];

@@ -1431,11 +1431,10 @@ byte string ended by 0, the old prover's `strLenOf` pair, lower to it
 through one helper that puts `bounds(p, 0)` before it, the premise of
 Lean's `OkI.length` (`Cond.bounds_reg_ptr`): an `assume` with source
 `string-length` for a strlen argument, which the nullability error at
-a `_Nonnull` parameter keeps non-null (trusted link 6), and
-`check bounds(p, 0) term-to-indexable` for the conversion, whose
-operand no nullability error covers (NullabilitySafety.cpp:523-524
-holds the conversion null in, null out, while CodeGen,
-CGExprAgg.cpp:732-747, calls strlen on it with no null test). A gate
+a `_Nonnull` parameter keeps non-null, and for the conversion's
+operand, which the nullability error at the conversion of a pointer
+that may be null keeps non-null (trusted link 6; until 2026-12-17 a
+`check bounds(p, 0) term-to-indexable`, below). A gate
 in the lowering cannot decide the operand's nullness: one on the
 operand's type let a `const _Nullable` parameter and a local through,
 and one on the declaration let a default-nonnull parameter assigned a
@@ -1470,6 +1469,36 @@ the new prover emits no errors before cut-over. An `assume bounds(p,
 0)` on a register its block defines and nothing read gives it 0 bytes
 in place of its bounds (Increment 3's source rule); no lost key shows
 it.
+
+The conversion's operand is a nullability error, not a prover check
+(2026-12-17, the user's choice between the two). NullabilitySafety
+held the conversion null in, null out, while CodeGen
+(CGExprAgg.cpp:732-747) calls strlen on the operand with no null
+test, so a `_Nullable` operand assigned to a `_Nullable` view passed
+both analyses. The conversion now reports its operand as a
+dereference (`VisitTerminatedByToIndexableExpr`, through
+`checkPointerOperandDeref`, the path of `*p` and of an atomic's
+pointer), for every terminator, since CodeGen scans the memory for
+each; the core assumes `bounds(p, 0)` with source `string-length`, as
+for a strlen argument, and the kind `term-to-indexable` is gone. The
+prover check rejected correct code the nullability analysis accepts
+(an element of a const array of literals, a pointer after two `s++`);
+the nullability error rejects only an operand that may be null. Like
+strlen's, the lowering needs the analysis on (the driver refuses
+`-fno-nullability-safety` with `-fsafe-c`); with it off, the
+conversion is a call. The conversion's result still reads as
+nullable where its operand does, so a return of it or an argument to
+a `_Nonnull` parameter reports that too, in a program the conversion
+already rejects; an initialisation and an assignment get the one
+report. The new error reaches `-fbounds-safety -fnullability-safety`
+without `-fsafe-c`, as an atomic's pointer does. Census against the
+c12 commit: lost and gained keys unchanged (3328, 28098), one-sided
+unproven 37 to 17 (cJSON.c:1660 in 19 TUs, now trusted rather than
+proven, and the lit case safe-c-nullability-terminated-conversion.c:17,
+now a nullability error; jsmn testutil.h:59 was proven at the parent;
+the 17 left are deref and subscript keys); no program in the ports,
+holes or corpus gets a new nullable-dereference error, and none is
+newly rejected.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1664,8 +1693,16 @@ condition is false):
    is a pointer inside its bounds (`assume bounds(p, 0)`): strlen's
    parameter is `_Nonnull`, Safe C's nullability errors keep a null
    argument out, and p's bounds reach its terminator, as below. The
-   conversion's operand has no such error, so it gets
-   `check bounds(p, 0) term-to-indexable` instead. Lean's `strLen` reads only the cells
+   conversion's operand is non-null the same way: the conversion
+   reports an operand that may be null as a dereference. For both, and
+   for `*p`, an explicit cast to `_Nonnull` is trusted as well, and so
+   is the analysis's fact that a tested member path (`n->name`) or
+   `*pp` stays non-null across an unknown call and a store through an
+   alias (review round 90: `if (!n->name) return; wr(n);` then the
+   conversion of `n->name`, with `wr` storing null, has no error and
+   faults in strlen; cJSON.c:1660 has this shape). A null operand
+   there faults in the conversion's own read, before any access the
+   length proves runs. Lean's `strLen` reads only the cells
    inside p's bounds and is 0 when they hold no 0, so it is C's strlen
    only when p's Lean bounds reach its terminator: the link trusts
    that they do (the `single` assume gives a lower bound on them, not

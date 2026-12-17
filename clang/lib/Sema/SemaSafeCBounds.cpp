@@ -6362,8 +6362,6 @@ private:
              sizeOf(TFI->getType()->getPointeeType()) == 1 &&
              proveTerminated(evalPtr(TFI->getPointer()));
     }
-    case OblKind::TermToIndexable:
-      llvm_unreachable("only the core checks a to-indexable conversion");
     case OblKind::TermStep:
       return proveTermStep(E);
     case OblKind::FlexCount:
@@ -7506,8 +7504,6 @@ std::optional<SourceLocation> Analyzer::report(const Obligation &O,
   case OblKind::TermFromIndexable:
     S.SafeCDiag(Loc, "bounds-term-from");
     return Loc;
-  case OblKind::TermToIndexable:
-    llvm_unreachable("only the core checks a to-indexable conversion");
   case OblKind::Pre:
   case OblKind::Post:
   case OblKind::InvWrite:

@@ -2,8 +2,9 @@
 // string): '__null_terminated_to_indexable(p)' points at offset 0 of bounds of
 // p's length, and 'strlen(p)' reads the same length, until a store that may
 // write the string (any store but one to a cell of a slot that does not
-// escape), a call, or a new value of p. The conversion first checks that p is
-// not null.
+// escape), a call, or a new value of p. Its operand, as strlen's argument, is
+// not null: the nullability error at a conversion of a pointer that may be null
+// keeps null out.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
@@ -11,6 +12,9 @@
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s --check-prefix=CORE
+// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -include safec.h \
+// RUN:   -isystem %S/Inputs -mllvm -safe-c-print-core %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=NO-NULLABILITY
 
 #include "Inputs/safe-c-static-bounds-libc-types.h"
 
@@ -78,21 +82,18 @@ int slot_derived(void) {
   // COMPARE: safe-c-core-strlen.c:[[@LINE+1]]:18: error: Safe C cannot prove 'input[n - 1]'
   return n > 0 ? input[n - 1] : 0;
   // COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-strlen.c:[[@LINE-6]]:18 '__unsafe_null_terminated_from_indexable(text)'
-  // COMPARE: compare one-sided-new-unproven term-to-indexable {{.*}}safe-c-core-strlen.c:[[@LINE-6]]:23 '__null_terminated_to_indexable(p)'
 }
 
 void take_none(const char *_Nullable __counted_by(n) p, size_t n);
 
 void nullable_operand(const char *__null_terminated _Nullable s) {
-  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-strlen.c:[[@LINE+3]]:3 'take_none(q, 0)'
-  // COMPARE: compare one-sided-new-unproven term-to-indexable {{.*}}safe-c-core-strlen.c:[[@LINE+1]]:41 '__null_terminated_to_indexable(s)'
+  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-strlen.c:[[@LINE+2]]:3 'take_none(q, 0)'
   const char *__indexable _Nullable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
 
 void nullable_const_operand(const char *__null_terminated _Nullable const s) {
-  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-strlen.c:[[@LINE+3]]:3 'take_none(q, 0)'
-  // COMPARE: compare one-sided-new-unproven term-to-indexable {{.*}}safe-c-core-strlen.c:[[@LINE+1]]:41 '__null_terminated_to_indexable(s)'
+  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-strlen.c:[[@LINE+2]]:3 'take_none(q, 0)'
   const char *__indexable _Nullable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
@@ -101,18 +102,19 @@ const char *__null_terminated _Nullable maybe_string(void);
 
 void nullable_local_operand(void) {
   const char *__null_terminated s = maybe_string();
-  // COMPARE: compare one-sided-new-unproven term-to-indexable {{.*}}safe-c-core-strlen.c:[[@LINE+1]]:31 '__null_terminated_to_indexable(s)'
   const char *__indexable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
 
 // CORE-LABEL: core reassigned_parameter
 // CORE: [[P:%[0-9]+]] = load const char *__single __terminated_by(0)
-// CORE-NEXT: check bounds([[P]], 0) term-to-indexable '__null_terminated_to_indexable(s)'
+// CORE-NEXT: assume bounds([[P]], 0) string-length
 // CORE-NEXT: [[L:%[0-9]+]] = length [[P]]
+// NO-NULLABILITY-LABEL: core reassigned_parameter
+// NO-NULLABILITY-NOT: string-length
+// NO-NULLABILITY-LABEL: core element_length
 void reassigned_parameter(const char *__null_terminated s) {
   s = maybe_string();
-  // COMPARE: compare one-sided-new-unproven term-to-indexable {{.*}}safe-c-core-strlen.c:[[@LINE+1]]:31 '__null_terminated_to_indexable(s)'
   const char *__indexable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }

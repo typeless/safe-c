@@ -97,7 +97,6 @@ enum class CheckKind {
   TermStep,
   TermAssign,
   TermFromIndexable,
-  TermToIndexable,
   Pre,
   Post,
   InvWrite,

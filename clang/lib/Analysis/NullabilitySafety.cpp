@@ -1881,6 +1881,12 @@ public:
       checkPointerOperandDeref(AE, AE->getVal1());
   }
 
+  /// __null_terminated_to_indexable(p) reads *p onward to find the
+  /// terminator, without a '*' in the source.
+  void VisitTerminatedByToIndexableExpr(const TerminatedByToIndexableExpr *E) {
+    checkPointerOperandDeref(E, E->getPointer());
+  }
+
   /// Check the pointer operand of *p, or of f() through a function pointer,
   /// by its shape: a variable, a member path, or any other expression.
   void checkPointerOperandDeref(const Expr *DerefExpr, const Expr *Ptr) {
