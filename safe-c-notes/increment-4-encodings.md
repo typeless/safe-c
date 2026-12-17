@@ -412,3 +412,46 @@ prover gives the type range; a premise the facts do not show has no
 stated result; `unsigned x % 10` is negative in the one-width model
 for x ≥ 2^31, so a Lean slice would need unsigned ops. Parked: c11
 reaches 38 keys, and the loop fix (Ne prune) goes first.
+
+## c12, the count of a field read through a held cell (2026-12-17)
+
+Problem: the largest lost group after the strlen commit was text.h:72
+and :74 (str_trim, 40 keys each): `if (b < s.len) return s.p[b];` on
+a `struct str` passed by value. A load of a held cell is the held
+operand (core-language.md, "`load` of a held cell"), so the use's
+`assume bounds(load, len) count` named a term another block defines,
+which increment 3's source rule refuses.
+
+Candidates:
+- A: after the havoc of a record's leaves at entry and after a call,
+  each counted pointer field gets a fresh value, `assume bounds(v, n *
+  K) count`, and a store. Built and measured: 255 lost keys gone, none
+  new. Lost under A, accepted programs: a join of different values
+  (`r = s; if (c) r = trim(s); r.p[b]`) and a value reassigned on a
+  loop's back edge (tsort.c:91). Lost under A, programs rejected for
+  another reason: a copy from memory, a nested field, a global, an
+  uninitialised local.
+- B: the state records the term's bytes from the use's own assume,
+  kept until the term or its size is redefined, joined by
+  intersection as NonNull is.
+
+Verdict (surface-compare, 2026-12-17): B, for a domain that lists a
+struct value reassigned in a loop as valid; the totals tie, A's misses
+are lost keys the lowering cannot reach (a join), and B's are sites
+where a miss gives a wrong proof, each with a NonNull or ZeroWithin
+sibling. Design attorney rounds 3 to 5: a join name may be a key; the
+or-null assume is covered by reading the entry as null-or-bounds
+guarded by its own term; the term's own pointer value reads first,
+since an entry that won lost `w[i]` after `struct str c = {w, 4};
+c.p[0]` (8 bytes replaced by 4). Lean first: `Cond.bounds_frame`.
+
+Result: against the strlen commit, 277 lost keys gone (A: 255),
+none new, 0 crashes; one-sided unproven 38 to 37; 35 gained keys,
+all in rejected fuzz programs, from the C9 `single` assume on a
+call result's `_Nullable` field (core-language.md, increment 3; lit
+`last_value`). A first reduction of them kept only dead code where
+`d` holds null, which gains without this rule; reducing on the
+difference with the rule switched off found the field. A census on an
+intermediate build lost 4 keys in fz-16-19.c, a rejected program:
+`v.p` and `b` only ever hold null, and the entry read before the
+facts' exact 0; the facts now read first (lit `always_null`).

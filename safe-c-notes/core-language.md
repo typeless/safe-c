@@ -1324,6 +1324,40 @@ value. Census against db7fcd9's run: 45 lost keys gone, none new, no
 new gained key. `if (n < 100) arr[n]` after `q = p` with a signed n
 stays lost (the old prover accepts it on null runs, review round 71).
 
+The use's own assume now reaches a term it cannot replace (c12 in
+`increment-4-encodings.md`). An `assume bounds(p, n)` or
+`bounds_or_null(p, n)` whose p is not its own register (a load of a
+held cell, or an unchanged `narrow` of one) records in the state that
+p's term has n bytes from offset zero, null or not as the NonNull set
+says. The record lasts until the term or n's term is redefined (Lean
+`Cond.bounds_frame`: a store, a call or a set of another register keeps
+the condition), and a join or a loop head keeps it only where every
+arm has it. The term reads so only where it has no pointer or
+or-null value of its own and the facts do not show it exactly null:
+`const char *w = buf; struct str c = {w, 4}; c.p[0]` leaves w its 8
+bytes, and a loop whose `v.p` and `b` only ever hold null keeps `if
+(b) b->v` dead. Proven now: a counted field of a
+struct passed or returned by value (str_trim's `s.p[b]`, text.h:72
+and :74, 40 keys each), of a struct joined from arms holding different
+values, and of one reassigned on a loop's back edge (the subscript key at
+tsort.c:91:54; the ctype key at :91:31 has another cause). Still lost:
+an or-null counted field under `if (p && b < len)`; an or-null field
+of a joined value; a struct with a union or bit-field leaf beside the
+count, whose havoc is an unknown call; and text.h:56:18 (`{s.p + from,
+n}` in str_part). Census against the strlen commit: 277 lost keys gone
+(137 subscript, 131 bounds-check, 3 to-indexable, 3 member, 3
+to-single), none new, 0 crashes; 35 keys newly gained, all in three
+fuzz programs another check rejects (attack4/own/p/fz-13-25.c,
+fz-15-23.c, fz-16-23.c): `w = mkcv(...); e = w.p;` in a loop, then
+`if (e) e->v`. The load of the call result's `_Nullable` field is a
+held term, and its C9 `bounds_or_null(p, sizeof(T)) single` assume
+now gives it, and the loop-head value of `e`, a node's bytes (lit
+`last_value`). `Cond.bounds_frame` covers the registers an entry
+names; that an entry keyed by a join name survives a join and a loop
+head only where every arm has it rests, as for NonNull, on C10 and
+the review rounds. The fuzz grammars do not build this shape, so
+their unchanged counts are no evidence for it.
+
 A null test of an or-null value now marks each of its guards non-null,
 not only the tested term: `if (s == 0) return; valid(s, n);` tests one
 load's `narrow`, and the call's argument is another load's, whose

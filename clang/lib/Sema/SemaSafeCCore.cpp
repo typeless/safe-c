@@ -3211,16 +3211,18 @@ static bool closeFacts(Facts &M) {
 
 /// What the prover knows where a block is reached: the operand each held cell
 /// of a non-escaped slot holds, the facts, the registers a null test shows
-/// non-null (c9), and the registers whose first N bytes hold a 0 with no store
-/// or call since that was assumed.
+/// non-null (c9), the registers whose first N bytes hold a 0 with no store
+/// or call since that was assumed, and the terms an assume read through a held
+/// cell gave bytes (null or that many, until NonNull shows them non-null).
 struct State {
   std::map<Place, Term> Cells;
   Facts Bounds;
   std::set<unsigned> NonNull;
   std::map<unsigned, llvm::APInt> ZeroWithin;
+  std::map<unsigned, Term> SizedBy;
   bool operator==(const State &O) const {
     return Cells == O.Cells && Bounds == O.Bounds && NonNull == O.NonNull &&
-           ZeroWithin == O.ZeroWithin;
+           ZeroWithin == O.ZeroWithin && SizedBy == O.SizedBy;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -3618,6 +3620,13 @@ private:
         return *M;
       }
     std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
+    bool Null = L && H && L->isZero() && H->isZero();
+    if (auto It = St.SizedBy.find(V); It != St.SizedBy.end() && !Null)
+      if (std::optional<PointerValue> P = boundsOf(St, It->second)) {
+        if (St.NonNull.count(V))
+          return *P;
+        return MaybeNull{std::move(*P), {V}};
+      }
     if (!L && !H &&
         (isName(V) || !std::holds_alternative<Interval>(Values[V - 1])))
       return {};
@@ -3734,6 +3743,11 @@ private:
     if (S) {
       S->NonNull.erase(Var);
       S->ZeroWithin.erase(Var);
+      for (auto It = S->SizedBy.begin(); It != S->SizedBy.end();)
+        if (It->first == Var || It->second == Term(Var))
+          It = S->SizedBy.erase(It);
+        else
+          ++It;
       for (auto It = S->Cells.begin(); It != S->Cells.end();) {
         if (baseOf(It->first) == Var)
           It = S->Cells.erase(It);
@@ -4094,6 +4108,8 @@ private:
       }
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
         Values[std::get<Reg>(B->Pointer).Id] = std::move(*P);
+      else
+        sizeHeld(B->Pointer, B->Size);
       return;
     }
     if (const auto *B = std::get_if<InBoundsOrNull>(&I.Fact)) {
@@ -4104,7 +4120,8 @@ private:
           Values[R] = std::move(*P);
         else
           Values[R] = MaybeNull{std::move(*P), {R + 1}};
-      }
+      } else
+        sizeHeld(B->Pointer, B->Size);
       return;
     }
     const auto *C = std::get_if<Compare>(&I.Fact);
@@ -4126,17 +4143,36 @@ private:
     if (!R || DefinedIn[R->Id] != Cur || Reads[R->Id] ||
         std::holds_alternative<Interval>(Values[R->Id]))
       return std::nullopt;
-    Value N = value(Bytes);
+    std::optional<Term> Size = term(Bytes);
+    return S && Size ? boundsOf(*S, *Size) : std::nullopt;
+  }
+  /// The bytes from offset zero a pointer has when an assume gives it Size
+  /// bytes, read in St: none unless Size is known non-negative.
+  std::optional<PointerValue> boundsOf(const State &St, const Term &Size) const {
+    Value N = valueOf(St, Size);
     const auto *Count = std::get_if<Interval>(&N);
     if (!Count || !Count->Lo || Count->Lo->isNegative())
       return std::nullopt;
     if (Count->Hi && *Count->Lo == *Count->Hi)
       return PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
-    if (std::optional<Term> Size = term(Bytes);
-        Size && std::holds_alternative<unsigned>(*Size))
+    if (std::holds_alternative<unsigned>(Size))
       return PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo,
-                          std::nullopt, *Size};
+                          std::nullopt, Size};
     return std::nullopt;
+  }
+  /// The same rule for a pointer whose term is not its own register (a load
+  /// of a held cell, or an unchanged narrow of one): the state records that
+  /// its term has Bytes, until the term or Bytes is redefined
+  /// (Cond.bounds_frame), and the term reads so where it has no pointer value
+  /// of its own. Not for an integer or constant term.
+  void sizeHeld(const Operand &Pointer, const Operand &Bytes) {
+    std::optional<Term> T = term(Pointer), Size = term(Bytes);
+    const auto *R = std::get_if<Reg>(&Pointer);
+    const auto *Var = T ? std::get_if<unsigned>(&*T) : nullptr;
+    if (!S || !R || !Var || *Var == R->Id + 1 || !Size ||
+        (!isName(*Var) && std::holds_alternative<Interval>(Values[*Var - 1])))
+      return;
+    S->SizedBy.insert_or_assign(*Var, *Size);
   }
   /// Increment 1's rule: an assume comparing a register with a constant
   /// narrows the register's value within the block that defines it.
@@ -4448,6 +4484,13 @@ private:
             return It != A->ZeroWithin.end() && It->second == Entry.second;
           }))
         J.ZeroWithin.insert(Entry);
+    for (const auto &Entry : Arms[0]->SizedBy)
+      if (!isNameOf(B, Entry.first) && !isNameOf(B, Entry.second) &&
+          llvm::all_of(Arms, [&](const State *A) {
+            auto It = A->SizedBy.find(Entry.first);
+            return It != A->SizedBy.end() && It->second == Entry.second;
+          }))
+        J.SizedBy.insert(Entry);
     return J;
   }
 
@@ -4594,6 +4637,12 @@ private:
         ++It;
       else
         It = New.ZeroWithin.erase(It);
+    for (auto It = New.SizedBy.begin(); It != New.SizedBy.end();)
+      if (auto B = Before.SizedBy.find(It->first);
+          B != Before.SizedBy.end() && B->second == It->second)
+        ++It;
+      else
+        It = New.SizedBy.erase(It);
     return New;
   }
   /// N equals T in St, when N is not yet in St's facts.
