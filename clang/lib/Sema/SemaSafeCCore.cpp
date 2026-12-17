@@ -554,10 +554,11 @@ private:
   }
 
   /// A pointer of type T counted by its annotation: [P, P + count) lies in
-  /// its bounds.
+  /// its bounds, or, for an or-null count, P is null or it does; a null P
+  /// leaves the count unconstrained, so it gets no count range.
   void assumeCount(QualType T, Operand P, llvm::ArrayRef<Operand> Params) {
     const auto *CAT = T->getAs<CountAttributedType>();
-    if (!CAT || CAT->isOrNull() || !CAT->getCountExpr())
+    if (!CAT || !CAT->getCountExpr())
       return;
     std::optional<Operand> N =
         lowerPure(CAT->getCountExpr(), Names{Params, std::nullopt, std::nullopt,
@@ -571,13 +572,17 @@ private:
             : byteSize(T->getPointeeType(), src(CAT->getCountExpr()));
     if (exceedsLargestObject(CAT->getCountExpr(), ElementBytes))
       return;
-    assumeCountRange(*N, CT, ElementBytes);
+    if (!CAT->isOrNull())
+      assumeCountRange(*N, CT, ElementBytes);
     Operand Bytes =
         convert(*N, CT, Ctx.getSizeType(), src(CAT->getCountExpr()));
     if (!CAT->isCountInBytes())
       Bytes = op(Arith::Mul, Ctx.getSizeType(), Bytes, ElementBytes,
                  src(CAT->getCountExpr()));
-    emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
+    if (CAT->isOrNull())
+      emit(Assume{InBoundsOrNull{P, Bytes}, AssumeSource::CountAnnotation});
+    else
+      emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
   }
 
   /// Whether the nullability analysis holds a pointer non-null by its

@@ -59,6 +59,21 @@ void fill_nullable(int *_Nullable __counted_by_or_null(n) p, int n) {
   fill_or_null(p, n);
 }
 
+void fill_bytes_or_null(char *_Nullable __counted_by_or_null(n) b, unsigned long n);
+
+// CHECK-LABEL: core pass_bytes_or_null
+// CHECK: assume bounds_or_null(%0, {{%[0-9]+}}) count
+void pass_bytes_or_null(char *_Nullable __counted_by_or_null(n) p, unsigned long n) {
+  fill_bytes_or_null(p, n);
+}
+
+void fill_ints_or_null(int *_Nullable __counted_by_or_null(n) b, unsigned long n);
+
+void pass_ints_or_null(int *_Nullable __counted_by_or_null(n) p, unsigned long n) {
+  // COMPARE: compare lost bounds-check {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:3 'fill_ints_or_null(p, n)'
+  fill_ints_or_null(p, n);
+}
+
 void fill_wide(int *__counted_by(n) b, __int128 n);
 
 void fill_wide_count(void) {
@@ -93,4 +108,13 @@ int *field_of_nullable(struct tail *_Nullable t) {
 
 void copy_param(void *__sized_by(n) dst, const void *__sized_by(n) src, size_t n) {
   copy_bytes(dst, src, n);
+}
+
+int count_table[100];
+
+int count_after_copy(char *_Nullable __counted_by_or_null(n) p, long n) {
+  char *__bidi_indexable q = p;
+  // COMPARE: compare lost subscript {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:23 'count_table[n]'
+  if (n < 100) return count_table[n];
+  return 0;
 }

@@ -1293,6 +1293,20 @@ terminator position, a tested zero element, snprintf's result in the
 old prover), among them 2 `b + k` and cJSON's `deep_json` under the
 TEST_ASSERT macro's text.
 
+An or-null counted parameter (`__counted_by_or_null`, and a
+`_Nullable` `__counted_by` or `__sized_by` under
+`-fnullability-safety`) now gets `assume bounds_or_null(p, n * K)
+count` at entry, as a plain count gets `bounds`, with no count range,
+since a null p leaves n unconstrained. The use's own assume cannot
+stand in: it is on a load that reads the parameter's term, which
+assumedBounds refuses. Proven now: a count in bytes or a constant
+count. Still lost: an element wider than a byte with a variable count
+(`n * K` may wrap) and a signed count on the non-null arm (`0 <= n`);
+both need a count range under the same guard as the null-or-bounds
+value. Census against db7fcd9's run: 45 lost keys gone, none new, no
+new gained key. `if (n < 100) arr[n]` after `q = p` with a signed n
+stays lost (the old prover accepts it on null runs, review round 71).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
