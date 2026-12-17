@@ -3047,6 +3047,34 @@ struct Cell {
   }
 };
 
+/// A scalar place read through a pointer that no slot's address derives:
+/// the pointer's variable, a constant offset in bytes from it, and the type.
+struct FieldPlace {
+  unsigned Base;
+  int64_t Offset;
+  const Type *Ty;
+  bool operator<(const FieldPlace &O) const {
+    return std::tie(Base, Offset, Ty) < std::tie(O.Base, O.Offset, O.Ty);
+  }
+  bool operator==(const FieldPlace &O) const {
+    return Base == O.Base && Offset == O.Offset && Ty == O.Ty;
+  }
+};
+
+/// A place whose held value the prover keeps (F5's memory part).
+using Place = std::variant<Cell, FieldPlace>;
+
+/// The places a store or call may write (D4): the bytes of a kept cell, or
+/// any memory but a kept slot's that no listed slot's address derives.
+struct CellWrite {
+  Cell At;
+  int64_t End;
+};
+struct AnyWrite {
+  llvm::SmallVector<unsigned, 1> Slots;
+};
+using MayWrite = std::variant<CellWrite, AnyWrite>;
+
 /// Difference bounds: the entry for (x, y) is c when x - y <= c.
 using Facts = llvm::DenseMap<uint64_t, int64_t>;
 
@@ -3116,7 +3144,7 @@ static bool closeFacts(Facts &M) {
 /// non-null (c9), and the registers whose first N bytes hold a 0 with no store
 /// or call since that was assumed.
 struct State {
-  std::map<Cell, Term> Cells;
+  std::map<Place, Term> Cells;
   Facts Bounds;
   std::set<unsigned> NonNull;
   std::map<unsigned, llvm::APInt> ZeroWithin;
@@ -3146,7 +3174,7 @@ class Prover {
   std::vector<llvm::SmallVector<unsigned, 1>> SlotsOf;
   std::vector<bool> Escaped;
   llvm::DenseSet<unsigned> Tracked;
-  std::map<std::pair<unsigned, Cell>, unsigned> NameIds;
+  std::map<std::pair<unsigned, Place>, unsigned> NameIds;
   std::vector<unsigned> NameBlock;
   std::vector<bool> HasNames;
   /// c10: a join name's value, the hull of the values its join's arms
@@ -3449,7 +3477,7 @@ private:
     const auto *V = std::get_if<unsigned>(&T);
     return V && isName(*V) && NameBlock[*V - NumRegs - 1] == B;
   }
-  unsigned nameFor(unsigned B, const Cell &C) {
+  unsigned nameFor(unsigned B, const Place &C) {
     auto [It, New] = NameIds.try_emplace(
         {B, C}, unsigned(NumRegs + 1 + NameBlock.size()));
     if (New) {
@@ -3673,9 +3701,19 @@ private:
       return std::nullopt;
     return Cell{Sl, *SlotOffset[R->Id], T.getCanonicalType().getTypePtr()};
   }
-  void dropCells(unsigned Sl) {
+  bool writes(const MayWrite &W, const Place &P) const {
+    if (std::holds_alternative<FieldPlace>(P))
+      return std::holds_alternative<AnyWrite>(W);
+    const Cell &C = std::get<Cell>(P);
+    if (const auto *A = std::get_if<AnyWrite>(&W))
+      return llvm::is_contained(A->Slots, C.Slot);
+    const CellWrite &CW = std::get<CellWrite>(W);
+    int64_t End = C.Offset + int64_t(sizeOfFixed(Ctx, QualType(C.Ty, 0)));
+    return C.Slot == CW.At.Slot && C.Offset < CW.End && CW.At.Offset < End;
+  }
+  void dropWritten(const MayWrite &W) {
     for (auto It = S->Cells.begin(); It != S->Cells.end();)
-      if (It->first.Slot == Sl)
+      if (writes(W, It->first))
         It = S->Cells.erase(It);
       else
         ++It;
@@ -3872,18 +3910,13 @@ private:
   void inst(const Store &I) {
     S->ZeroWithin.clear();
     const auto *A = std::get_if<Reg>(&I.Address);
-    if (!A)
+    if (!A) {
+      dropWritten(AnyWrite{});
       return;
+    }
     if (std::optional<Cell> C = cellAt(I.Address, I.Type)) {
-      int64_t End = C->Offset + int64_t(sizeOfFixed(Ctx, I.Type));
-      for (auto It = S->Cells.begin(); It != S->Cells.end();) {
-        const Cell &O = It->first;
-        int64_t OEnd = O.Offset + int64_t(sizeOfFixed(Ctx, QualType(O.Ty, 0)));
-        if (O.Slot == C->Slot && O.Offset < End && C->Offset < OEnd)
-          It = S->Cells.erase(It);
-        else
-          ++It;
-      }
+      dropWritten(
+          CellWrite{*C, C->Offset + int64_t(sizeOfFixed(Ctx, I.Type))});
       if (std::optional<Term> V = term(I.Value)) {
         if (const auto *Var = std::get_if<unsigned>(&*V))
           Tracked.insert(*Var);
@@ -3891,12 +3924,12 @@ private:
       }
       return;
     }
-    for (unsigned Sl : SlotsOf[A->Id])
-      dropCells(Sl);
+    dropWritten(AnyWrite{SlotsOf[A->Id]});
   }
   void inst(const Havoc &I) { define(I.Result, {}); }
   void inst(const Call &I) {
     S->ZeroWithin.clear();
+    dropWritten(AnyWrite{});
     define(I.Result, {});
   }
   void inst(const Assume &I) {
