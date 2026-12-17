@@ -147,6 +147,15 @@ int sum_tested(struct point *_Nullable p) {
   return b[0].y;
 }
 
+int add_back_tested(struct point *_Nullable p) {
+  struct point *b = p;
+  struct point *q = b + 1;
+  struct point *r = q + -1;
+  if (!r)
+    return 0;
+  return b[0].y;
+}
+
 int tested_last_pass(int n) {
   int s = 0;
   int i = 0;
@@ -284,4 +293,20 @@ int wide_count_larger_than_any_object(
     int *__counted_by(((unsigned __int128)1 << 126) +
                       ((unsigned __int128)1 << 40)) p) {
   return p[1000];
+}
+
+int valid(const char *__counted_by(n) s, unsigned long n);
+int pass_tested(const char *_Nullable __counted_by_or_null(n) s,
+                unsigned long n) {
+  if (s == 0)
+    return 0;
+  return valid(s, n);
+}
+
+void zero_tested(char *_Nullable __counted_by_or_null(n) p, unsigned long n) {
+  if (p) {
+    for (unsigned long i = 0; i < n; i++)
+// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:7 'p[i]'
+      p[i] = 0;
+  }
 }

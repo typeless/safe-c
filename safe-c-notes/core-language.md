@@ -1314,6 +1314,22 @@ value. Census against db7fcd9's run: 45 lost keys gone, none new, no
 new gained key. `if (n < 100) arr[n]` after `q = p` with a signed n
 stays lost (the old prover accepts it on null runs, review round 71).
 
+A null test of an or-null value now marks each of its guards non-null,
+not only the tested term: `if (s == 0) return; valid(s, n);` tests one
+load's `narrow`, and the call's argument is another load's, whose
+guards include the parameter's. A guard is null exactly when the value
+at offset 0 is (Lean `step_narrow_toInt`: a `narrow` keeps its
+pointer's address), so the rule applies only to a value at offset 0;
+`q = b + 1; if (!q)` tells nothing of `b` (`sum_tested` stays lost).
+An `add` back to offset 0 keeps its value's guards (Lean
+`op_add_net_zero`; `add_back_tested`: `r = q + -1` after `q = b + 1`,
+proven; the prover gives a pointer `sub` no value, so `q - 1` gives
+nothing to test), and a join's only guard is its own name.
+Census against 1f7d97b's run: 11 lost keys gone (bounds-check: parson's
+`memcpy(copy, string, length)`, lz4's `_extDict` calls, jsmn, zlib),
+none new, no new gained key. A loop over the count on the tested arm
+(`zero_tested`) still needs the count range under the guard.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

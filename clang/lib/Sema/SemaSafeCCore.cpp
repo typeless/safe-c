@@ -2953,9 +2953,10 @@ struct Product {
 };
 
 /// c9: a pointer that has Bounds where the state shows one of the Guards
-/// non-null, each a term that is null only when the pointer is; elsewhere it
-/// is null moved by Bounds' offset, so only at offset 0 is it null or in
-/// Bounds.
+/// non-null, each a term that is null exactly when the pointer at offset 0
+/// is (a `narrow` keeps its pointer's address); elsewhere it is null moved by
+/// Bounds' offset, so only at offset 0 is it null or in Bounds, and only
+/// there does its null test tell its Guards.
 struct MaybeNull {
   PointerValue Bounds;
   llvm::SmallVector<unsigned, 2> Guards;
@@ -4063,8 +4064,13 @@ private:
           if (E && X && Y && C.Type->isPointerType() && Kind == Cmp::Ne &&
               !compare(*E, Kind, *X, *Y))
             E.reset();
-          if (E && Tested && Kind == Cmp::Ne)
+          if (E && Tested && Kind == Cmp::Ne) {
+            Value Before = valueOf(*E, Term(*Tested));
+            if (const auto *M = std::get_if<MaybeNull>(&Before);
+                M && M->nullOrInBounds())
+              E->NonNull.insert(M->Guards.begin(), M->Guards.end());
             E->NonNull.insert(*Tested);
+          }
           for (const Shift &Sh : Pending)
             if (E)
               if (std::optional<bool> Added = shift(*E, Sh); Added && !*Added)

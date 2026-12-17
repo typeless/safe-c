@@ -423,6 +423,33 @@ theorem Cond.boundsOrNull_null {st : St} {p n : Opd} {k : Int} (hp : p.eval st =
     (hn : n.eval st = .int k) : (Cond.boundsOrNull p n).eval st = true := by
   simp [Cond.eval, hp, hn]
 
+/-- A `narrow` keeps its pointer's address, so its result is null exactly when its pointer is: the guards of a
+null-or-bounds value are its `narrow` sources and results, and a null test of one at offset 0 tells all. -/
+theorem step_narrow_toInt {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → St → Out} {st st' : St} {r p : Nat}
+    {n : Opd} (h : step P ω fn run st (.narrow r p n) = .ok st') : (st'.reg r).toInt = (st.reg p).toInt := by
+  simp only [step] at h
+  split at h
+  · split at h <;> simp_all [St.set, Val.toInt] <;> (subst h; simp [upd])
+  · split at h <;> simp_all [St.set, Val.toInt] <;> (subst h; simp [upd])
+  · simp at h
+
+/-- A `wrap` inside a sum leaves the sum's `wrap` as it is. -/
+theorem wrap_wrap_add (y z : Int) : wrap (wrap y + z) = wrap (y + z) := by
+  simp only [wrap, M]; omega
+
+/-- Two `add`s whose amounts sum to 0 bring a null or a pointer back to its address, so the result is null exactly
+when the first value is: an `add` at net offset 0 keeps its value's guards. -/
+theorem op_add_net_zero {v w u : Val} {y z : Int} (hv : v = .int 0 ∨ ∃ a lo hi, v = .ptr a lo hi)
+    (hyz : y + z = 0) (h1 : Op.apply .add v (.int y) = some w) (h2 : Op.apply .add w (.int z) = some u) :
+    u.toInt = v.toInt := by
+  rcases hv with rfl | ⟨a, lo, hi, rfl⟩
+  · simp only [Op.apply, Option.some.injEq] at h1; subst h1
+    simp only [Op.apply, Option.some.injEq] at h2; subst h2
+    simp only [Val.toInt]; rw [wrap_wrap_add, show 0 + y + z = 0 by omega]; simp [wrap, M]
+  · simp only [Op.apply, Option.some.injEq] at h1; subst h1
+    simp only [Op.apply, Option.some.injEq] at h2; subst h2
+    simp only [Val.toInt]; omega
+
 /-- `terminated` holds for any pointer at the same address whose bounds reach as far: it reads the cells from
 the address up, so a window that starts at the address and ends at or past the first pointer's end holds the
 same 0. A full-size `narrow` and the prover's check of a literal's pointer are this case. -/
