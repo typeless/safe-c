@@ -1792,6 +1792,61 @@ n` is kept around the loop). Gained in probes, true facts in programs
 the old prover rejects: `c.p[0]` after `n == 0` returns (w8), and sums
 of two operands at most SIZE_MAX / 2 (p_edge, p_edge2).
 
+Linear facts (design 13, 2026-12-18): facts over three or more terms, as
+`from + n <= len` from `n <= len - from` and `from <= len`, which a
+difference bound cannot hold (text.h:56, :165, :166, :187-189: 49 lost
+lines in accepted programs at cbfda01). Elements, each disposed by the
+design attorney on a key or, for E2 and the search control, on a surface
+comparison under Decisions: E1, an integer `add` or `sub` register of
+two variable terms is stated equal, in the state, to one numbered term
+per (kind, type, operand term, operand term), an operand register
+entering as its own numbered term while the state holds both of its
+equality facts, so equal definitions share the facts on that term; E2,
+the facts on a numbered term are dropped when an operand's variable is
+redefined or a join name is re-bound, transitively, as `define` already
+erases every other kind of fact on a redefined variable; E3, a numbered
+term is exact (no wrap) by two linear proofs that its mathematical
+result lies in its type's range; E4, at `r = x + y` with a fact `y - D
+<= d`, D a numbered `z - x`, the fact `r - z <= d` is stored when the
+linear prover shows it (both operand orders), and design 12's sum rule
+also fires where E3's two proofs show the `add` exact; E5, a linear
+prover over forms with coefficients (a `mul` by a constant through
+Products): constant bounds, pairing of two terms through a difference
+fact, expansion of an exact numbered term into its operands, of an exact
+product into its factor, and substitution of a numbered term through an
+upper bound `v - W <= d` for a term of positive coefficient or a lower
+bound `W - v <= d` for one of negative coefficient, called where
+provesLE fails and in `within`; E7, a pointer's offset is a list of
+addend terms, started where design 12's one term starts (a variable step
+from an offset exactly 0), appended by a variable step and kept by a
+step exactly 0 only; it lives in the pointer register's value and no
+join keeps it; E8, the range premise of a Shift (`x + c`, a conversion
+being `c = 0`) is shown by E3's two linear proofs where its intervals do
+not show it. Limit: one budget, 11, which an expansion, an exactness
+question and a substitution each spend; the search deepens its step
+limit from 1 to 11 (the search controls' surface comparison under
+Decisions); a form at the limit still closes by constant bounds and
+pairing. Known defect: a form with no proof costs the whole depth-11
+tree, so v_double_b.c's shape with its guard removed, a program Safe C
+must reject, runs past 60 s from 6 doublings on. A cap of 16384 forms
+with a memo of the failed forms was measured (0.08 s at 40 doublings,
+every key kept) and not built: no requirement at a location bounds the
+check's time (design attorney, round 13). Lean: `op_sub_exact`,
+`op_add_exact` (E3, E8: the range as hypotheses), `op_apply_same`,
+`sum_le_of_le_sub`, `op_add_ptr_twice`; `op_apply_same` assumes equal
+operand values, which E2 supplies, and Lean does not model E2. Encoding:
+the surface comparisons under Decisions. Prior art: Miné's symbolic
+constant propagation and linearization (Astrée, arXiv cs/0703076);
+octagons hold two variables only. Results, ownership on: lost lines 2040
+-> 1949, gained 28222 -> 28249, each new gained line sound by bisection
+to its checked operand; census time 119-121 s. Still lost: text.h:188
+and :189, where the `memmove` and the `memcpy` before each, writing
+through a `char` buffer, drop the fields' facts (an alias question, not
+a linear one: each proves with the call removed); products whose
+exactness needs a relational bound (v_scaled); a lower bound through a
+subtraction (v_lower_sub), which needs a contraction step. Lit
+safe-c-core-linear.c holds the keys and the negatives.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -2170,3 +2225,135 @@ each lvalue operand of an unclassified construct by address. Round 6
 keeps a program from being accepted, with the cohort's three more
 switches; the call rule for every call; what the contract switches
 turn off; the reason for `_Pre` at entry.
+
+Surface comparison, 2026-12-18 (design 13, triggers (a) and (c): how
+the core prover names `x + y` and `x - y` over variable terms, and a
+pointer offset built by more than one `add`; judged on the design
+sketch at v6, by reading, with no build). Candidates: A, numbered
+terms, one variable per (kind, operand term, operand term) in the name
+id range with its operands kept, read through `Reads`, its facts
+dropped when an operand is redefined or a join name is re-bound, and
+the offset of `p + a + b` a numbered offset-sum term; B, a table from
+(kind, operand terms) to the first register with that definition,
+later registers reading that register's variable, a per-register
+operand record, and a second offset term field in `PointerValue`.
+Verdict: A, by rule 1; the raw totals do not separate them (A six
+items over nine sites, B eight items over nine sites). Under A two
+registers that share a term hold the same value by the term's
+construction: the term has no definition site and no `Values` entry,
+and its facts are per state. Under B the same holds only where the
+first register's definition dominates the second, because `hi` and
+`lo` read `Values` of the first register (SemaSafeCCore.cpp:3614-3616)
+in a state that may never have run it, and where the table entry is
+still current across sweeps; B's sketch stated neither guard, the
+dominator tree is local to `dominanceHolds` (:3491), and a miss
+accepts an unsafe program. B's operand record also stays set after an
+operand is re-bound until the register is redefined; its two offset
+fields have a junk state and a cap of two addends. A's costs: the kill
+in `define` (:3804, :3807, :3821, :3826) and `isNameOf` (:3596) must
+reach terms over the variable; a numbered term needs a row in the name
+id space (:3598, :3602); its interval must reach the term
+(:3676-3678); every two-variable add or sub register changes its term,
+an equivalence the census discharges; and an offset sum must expand
+with no exactness test and an add or sub only where exactness holds
+(`n_ptrwrap_u.c`). The comparison's third candidate, C, A with the
+offset kept as a list of addend terms in `PointerValue`, beats A on
+the offset by the same rule: no variable denotes an unwrapped sum, so
+no offset kind and no dispatch, and the offset costs no expansion
+level; its one item is that `OffsetTerm` becomes a list, with a list
+path in `within` and an append at the pointer `add`. Taken: C. The
+numbered term's key also carries the op's type, which both candidates
+had left out. Residual: no state names a term over a re-bound operand
+(laws); the census and the linear prover against the old prover's
+proveLin on the 49 lines (equivalences); the wrap edges, the budget
+and the fuel (boundaries). Commuted operands do not share a term: the
+key keeps the operand order, and the linear prover's expansion meets
+both orders.
+
+Surface comparison, 2026-12-18 (design 13, trigger (c): how a register
+reaches its numbered term, the earlier winner A against A′; by
+reading, with no build). Candidates: A, an integer `add` or `sub`
+register of two variable terms reads as its numbered term through
+`Reads`; A′, the same numbered term and table, but the register keeps
+its own variable and the prover adds `r - N <= 0` and `N - r <= 0` to
+the state after the definition, so facts pass between the register,
+the term and any other register with that definition through the
+store's closure. Verdict: A′, by ledger totals (A′ six items, A
+eleven); rule 1 splits, since A′ makes "a numbered term is held only
+in Bounds" structural and A makes "one definition, one set of facts"
+structural. Under A′ `term()` never returns a numbered term
+(SemaSafeCCore.cpp:3639-3644), so E2's kill reaches Bounds only
+(:3821, :4560, :4571) and not Guarded, SizedBy or Cells at `define`
+and `join`; the register's interval, `narrowDefinition` (:4337) and
+the sum rule (:4060) are untouched; the interval reaches the term
+because `le` seeds the register (:3728) and `addBound` composes it.
+A′'s costs: sharing is two facts in the state and not an identity, so
+two arms that store registers of one definition get a join name that
+equals the term only through the hull; as first stated a nested
+definition keys on the intermediate register, so `(old - n) + wn`
+through two registers gives two terms, and the linear prover needs one
+more substitution for each register operand inside an expanded term;
+the linear prover must go from a register to its term through the two
+facts; the bind can contradict the state and must reset it; up to six
+facts per defined register against two. Shared by both: `define`'s
+kill of Bounds facts sits behind `Tracked` (:3818), so the kill of a
+term over an operand that holds no fact must sit outside that gate.
+Taken (after an addendum on those two findings): A′ with operand
+normalization, where a key takes an operand register's numbered term
+when the state holds the register's two equality facts, else the
+register's variable; one per-register field holds that term, reset at
+`define`; the kill is then transitive, as under A. Totals: A′ six
+items, A ten. A form whose own term is an add or sub register reaches
+its term by the linear prover's bound substitution through the stored
+`r - N <= 0` (design attorney, round 9). Residual: every fact on a
+register has its mirror on the term while both facts are present, no
+state holds a fact on a term over a re-bound operand, and an added
+fact never unproves a check (laws); the census with the two facts
+added, the linear prover against the old prover's proveLin on the 49
+lines, and E2 against Lean, which does not model it (equivalences);
+the budget with the register step, and MaxSweeps (boundaries); one
+case of two arms storing the same definition (cases).
+
+Surface comparison, 2026-12-18 (design 13, trigger (c): the search
+control of the linear prover; by reading, and by runs of the built
+binary on scratch probes). Candidates: A, iterative deepening, one
+pass for each step limit 1 to 11, the steps left a parameter of the
+search and of the exactness question; B, one pass at depth 11 with the
+substitutions collected and partitioned so that a numbered term that
+reaches a variable of the form goes first. Both find v_double_b.c's
+proof (40 nested `y = y + y`, about 3 steps deep), which a plain
+depth-11 pass does not finish in 900 s. Verdict: A, by rule 4: A's
+cost for a provable form depends on the depth of its proof alone, B's
+on the shape of the state; B's ledger has three items (two order
+classes with no bound, a form with a register and an operand of its
+term in the first class, every expansion before every substitution),
+A's none. Residual: a form with no proof costs the whole tree under
+both; a cap that visits at most 16384 forms and keeps each form it
+failed for with the steps it had left was not built, as no requirement
+bounds the check's time. Measured: without fuel or memo,
+v_double_b.c's shape with its guard removed, a program Safe C must
+reject, runs past 60 s from 6 doublings on; with the memo and no fuel,
+its 40-doubling form takes 67 s, against 0.08 s with both; with the
+fuel and no memo, v_k4dsti.c is lost at fuel 16384, 65536 and 262144
+(boundaries); a proof at depth 11 found and at 12 not, `exact`
+spending the same steps (boundaries).
+
+Surface comparison, 2026-12-18 (design 13, trigger (c): how facts on a
+numbered term over a re-bound operand are excluded, E2; by reading).
+Candidates: A, the kill at the event: `define` erases every Bounds key
+on a term that reaches the redefined variable through `NumberedOver`,
+and the join filters its arms and `Targets` by `boundToNameOf`; B, no
+kill, and the invariant recorded on the argument that a loop header's
+hull keeps a key only when every arm holds it and the entry arm cannot
+hold a key on a term over a register or name of the cycle. No probe,
+lit line or census line separates them. Verdict: A, by rule 1: each
+transition (define, join, the add) keeps A's invariant on its own, and
+`define` already erases six other kinds of fact on a redefined
+variable at the event; B's invariant is a theorem about the fixpoint
+with no checker (five sites must cooperate: the hull, the arm skip and
+the one-arm return, `Targets`, `widenAt`, dominance), and a miss
+accepts an unsafe program with no failing line. Residual: no state
+holds a fact on a term over a re-bound operand, checked on states
+(laws); `NumberedOver` is the inverse of the numbered terms' operands
+(laws); E2 against Lean's `op_apply_same`, not modelled
+(equivalences); the nine `n_stale` negatives (cases).

@@ -554,6 +554,37 @@ theorem op_add_exact {x y : Int} {v : Val} (hlo : -M ≤ x + y) (hhi : x + y < M
   congr 1
   omega
 
+/-- A `sub` of two values whose difference does not wrap is their difference: a numbered term for it stands for
+the mathematical difference. -/
+theorem op_sub_exact {x y : Int} {v : Val} (hlo : -M ≤ x - y) (hhi : x - y < M)
+    (h : Op.apply .sub (.int x) (.int y) = some v) : v = .int (x - y) := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  generalize x - y = z at hlo hhi ⊢
+  simp only [wrap, M] at hlo hhi ⊢
+  congr 1
+  omega
+
+/-- Two operations of one kind on equal operands give equal results: one numbered term serves both registers. -/
+theorem op_apply_same {o : Op} {a b v w : Val} (hv : Op.apply o a b = some v) (hw : Op.apply o a b = some w) :
+    v = w := by
+  rw [hv] at hw
+  exact Option.some.inj hw
+
+/-- The linear proof's substitution: a bound on `y` by an exact difference `z - x` bounds the sum `x + y` by `z`. -/
+theorem sum_le_of_le_sub {x y z d : Int} (h : y - (z - x) ≤ d) : x + y - z ≤ d := by
+  omega
+
+/-- Two steps of a pointer by integers are one step by their mathematical sum: a pointer's offset term is the sum
+of its addends, with no wrap, unlike an integer `add`. -/
+theorem op_add_ptr_twice {a lo hi x y : Int} {q v : Val} (hq : Op.apply .add (.ptr a lo hi) (.int x) = some q)
+    (hv : Op.apply .add q (.int y) = some v) : v = .ptr (a + (x + y)) lo hi := by
+  simp only [Op.apply, Option.some.injEq] at hq
+  subst hq
+  simp only [Op.apply, Option.some.injEq] at hv
+  subst hv
+  rw [Int.add_assoc]
+
 /-- On the edge where two integers differ, an order between them that holds is strict: the prover's fact
 that `x - y ≤ -1` on a `ne` edge where `x - y ≤ 0`. -/
 theorem ne_le_lt {x y : Int} (hne : x ≠ y) (hle : x - y ≤ 0) : x - y ≤ -1 := by
