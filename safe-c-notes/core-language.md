@@ -1330,6 +1330,23 @@ Census against 1f7d97b's run: 11 lost keys gone (bounds-check: parson's
 none new, no new gained key. A loop over the count on the tested arm
 (`zero_tested`) still needs the count range under the guard.
 
+The count range under the guard is parked (2026-12-17) after two
+throwaway ceilings measured against c06be24's run (tmp.jSgY9817Pi),
+neither committed. Assuming the range unconditionally for an or-null
+count, which is unsound on null runs, takes 124 lost keys at 32 sites
+(cJSON's `numbers[i]` and `strings[i]` in the `Create*Array`s and
+`print_into`, 22 lz4 calls, parson.c:578, jsmn, lz4's test.c) and
+gains 46 keys: the most any guarded range can take. Two other causes
+stand between a guarded range and the parameter rows (design
+attorney, round 1): a `narrow` at the null test whose size term is the
+entry's `n * K` written again fails `within` before the edge, so the
+edge has no value to release; and a signed count's conversion to
+`size_t` at entry is a different register from the one at the use.
+Taking two such terms as one value (same product factor and K, or
+conversions of the same source) takes 28 keys at 10 sites and gains 21
+keys at parson's allocator macros, which are not checked. Next:
+`within-fails` subscripts (776 keys at db7fcd9).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
