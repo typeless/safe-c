@@ -638,6 +638,32 @@ private:
     return Bytes.ugt(LargestObjectBytes);
   }
 
+  /// Where a string length's operand comes from, which says why it is
+  /// non-null: a conversion's operand must be shown so, and a strlen argument
+  /// is, by the nullability error at a _Nonnull parameter.
+  enum class StringOperand { Converted, StrlenArgument };
+
+  /// The length of the string P points to, which is less than the bytes of
+  /// the largest object, after P is checked or assumed non-null as From says.
+  Reg length(Operand P, StringOperand From, const Expr *E) {
+    Cond InBoundsAtP = InBounds{P, constant(Ctx.getSizeType(), 0)};
+    switch (From) {
+    case StringOperand::Converted:
+      check(std::move(InBoundsAtP), CheckKind::TermToIndexable, E);
+      break;
+    case StringOperand::StrlenArgument:
+      emit(Assume{std::move(InBoundsAtP), AssumeSource::StringLength});
+      break;
+    }
+    Reg L = newReg(src(E));
+    emit(Length{L, std::move(P)});
+    QualType T = Ctx.getSizeType();
+    assumeTypeRange(L, T);
+    emit(Assume{Compare{Cmp::Lt, T, L, constant(T, int64_t(LargestObjectBytes))},
+                AssumeSource::StringLength});
+    return L;
+  }
+
   void assumeCountRange(const Operand &N, QualType CT,
                         const Operand &ElementBytes) {
     if (std::holds_alternative<llvm::APSInt>(N) ||
@@ -1430,6 +1456,20 @@ private:
       if (N)
         emit(Assume{InBounds{R, std::move(*N)}, AssumeSource::Unsafe});
       return R;
+    }
+    if (const auto *TIE = dyn_cast<TerminatedByToIndexableExpr>(E)) {
+      QualType PT = TIE->getPointer()->getType();
+      const auto *VTT = PT->getAs<ValueTerminatedType>();
+      if (!TIE->includesTerminator() && VTT &&
+          VTT->getTerminatorValue(Ctx) == 0 &&
+          Ctx.getTypeSize(PT->getPointeeType()) == Ctx.getCharWidth()) {
+        Operand P = lower(TIE->getPointer());
+        Reg L = length(P, StringOperand::Converted, E);
+        Operand Q = op(Arith::Add, E->getType(), P,
+                       constant(Ctx.getPointerDiffType(), 0), src(E));
+        emit(Assume{InBounds{Q, L}, AssumeSource::StringLength});
+        return Q;
+      }
     }
     if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(E)) {
       llvm::SmallVector<Operand, 2> Args{lower(TFI->getPointer())};
@@ -2551,6 +2591,12 @@ private:
               Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
               Polarity::Check))
         checkTrue(*C, CheckKind::Pre, CE);
+    if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
+        FD->isExternC() && Args.size() == 1 && FD->getNumParams() == 1 &&
+        Nullability && isNonnullType(FD->getParamDecl(0)->getType()) &&
+        safec::isWrittenByLibrary(Ctx, FD)) {
+      return length(Args.front(), StringOperand::StrlenArgument, CE);
+    }
     Reg R = newReg(src(CE));
     if (FD) {
       emit(Call{R, Direct{FD}, Args});
@@ -2811,7 +2857,7 @@ private:
     static const char *Names[] = {
         "type-range",       "count",          "pre-at-entry", "post-after-call",
         "struct-invariant", "loop-invariant", "library-fact", "unsafe",
-        "single",           "string-literal"};
+        "single",           "string-literal", "string-length"};
     return Names[static_cast<unsigned>(K)];
   }
   void cond(const Cond &C) {
@@ -2876,6 +2922,10 @@ private:
   }
   void inst(const Havoc &I) {
     OS << "%" << I.Result.Id << " = havoc " << I.Type.getAsString();
+  }
+  void inst(const Length &I) {
+    OS << "%" << I.Result.Id << " = length ";
+    operand(I.Pointer);
   }
   void inst(const Call &I) {
     OS << "%" << I.Result.Id << " = call ";
@@ -3061,8 +3111,16 @@ struct FieldPlace {
   }
 };
 
+/// The length of the null-terminated byte string a pointer variable that no
+/// slot's address derives points to.
+struct LengthPlace {
+  unsigned Base;
+  bool operator<(const LengthPlace &O) const { return Base < O.Base; }
+  bool operator==(const LengthPlace &O) const { return Base == O.Base; }
+};
+
 /// A place whose held value the prover keeps (F5's memory part).
-using Place = std::variant<Cell, FieldPlace>;
+using Place = std::variant<Cell, FieldPlace, LengthPlace>;
 
 /// The places a store or call may write (D4): the bytes of a kept cell, or
 /// any memory but a kept slot's that no listed slot's address derives.
@@ -3300,6 +3358,8 @@ private:
       U.push_back(&X->Size);
     } else if (const auto *X = std::get_if<Load>(&I)) {
       U.push_back(&X->Address);
+    } else if (const auto *X = std::get_if<Length>(&I)) {
+      U.push_back(&X->Pointer);
     } else if (const auto *X = std::get_if<Store>(&I)) {
       U.push_back(&X->Address);
       U.push_back(&X->Value);
@@ -3675,8 +3735,7 @@ private:
       S->NonNull.erase(Var);
       S->ZeroWithin.erase(Var);
       for (auto It = S->Cells.begin(); It != S->Cells.end();) {
-        const auto *P = std::get_if<FieldPlace>(&It->first);
-        if (P && P->Base == Var)
+        if (baseOf(It->first) == Var)
           It = S->Cells.erase(It);
         else
           ++It;
@@ -3738,8 +3797,15 @@ private:
       return std::nullopt;
     return FieldPlace{*Var, 0, Ty};
   }
+  static std::optional<unsigned> baseOf(const Place &P) {
+    if (const auto *F = std::get_if<FieldPlace>(&P))
+      return F->Base;
+    if (const auto *L = std::get_if<LengthPlace>(&P))
+      return L->Base;
+    return std::nullopt;
+  }
   bool writes(const MayWrite &W, const Place &P) const {
-    if (std::holds_alternative<FieldPlace>(P))
+    if (!std::holds_alternative<Cell>(P))
       return std::holds_alternative<AnyWrite>(W);
     const Cell &C = std::get<Cell>(P);
     if (const auto *A = std::get_if<AnyWrite>(&W))
@@ -3982,6 +4048,24 @@ private:
     dropWritten(AnyWrite{SlotsOf[A->Id]});
   }
   void inst(const Havoc &I) { define(I.Result, {}); }
+  void inst(const Length &I) {
+    std::optional<Place> P;
+    if (const auto *R = std::get_if<Reg>(&I.Pointer);
+        R && SlotsOf[R->Id].empty())
+      if (std::optional<Term> Base = term(*R))
+        if (const auto *Var = std::get_if<unsigned>(&*Base))
+          P = LengthPlace{*Var};
+    std::optional<Term> Held;
+    if (P)
+      if (auto It = S->Cells.find(*P); It != S->Cells.end())
+        Held = It->second;
+    define(I.Result, {});
+    Reads[I.Result.Id] = Held;
+    if (P && !Held) {
+      Tracked.insert(I.Result.Id + 1);
+      S->Cells[*P] = I.Result.Id + 1;
+    }
+  }
   void inst(const Call &I) {
     S->ZeroWithin.clear();
     dropWritten(AnyWrite{});
@@ -4000,6 +4084,14 @@ private:
       return;
     }
     if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
+      std::optional<Term> T = term(B->Pointer);
+      if (const auto *Var = T ? std::get_if<unsigned>(&*T) : nullptr; Var && S) {
+        Value Before = valueOf(*S, *T);
+        if (const auto *M = std::get_if<MaybeNull>(&Before);
+            M && M->nullOrInBounds())
+          S->NonNull.insert(M->Guards.begin(), M->Guards.end());
+        S->NonNull.insert(*Var);
+      }
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
         Values[std::get<Reg>(B->Pointer).Id] = std::move(*P);
       return;
@@ -4261,8 +4353,8 @@ private:
       }
       if (Held.size() != Arms.size())
         continue;
-      if (const auto *P = std::get_if<FieldPlace>(&C);
-          P && isNameOf(B, Term(P->Base)))
+      if (std::optional<unsigned> Base = baseOf(C);
+          Base && isNameOf(B, Term(*Base)))
         continue;
       if (Same && !isNameOf(B, First)) {
         J.Cells[C] = First;
@@ -4655,6 +4747,7 @@ StringRef clang::safec::core::name(CheckKind K) {
       "to-single",    "to-indexable", "indexable-arith",
       "bounds-check", "flex-count",   "ctype",
       "term-step",    "term-assign",  "term-from-indexable",
+      "term-to-indexable",
       "pre",          "post",         "inv-write",
       "inv-init",     "loop-inv"};
   return Names[static_cast<unsigned>(K)];

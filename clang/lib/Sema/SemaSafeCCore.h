@@ -97,6 +97,7 @@ enum class CheckKind {
   TermStep,
   TermAssign,
   TermFromIndexable,
+  TermToIndexable,
   Pre,
   Post,
   InvWrite,
@@ -116,6 +117,7 @@ enum class AssumeSource {
   Unsafe,
   Single,
   StringLiteral,
+  StringLength,
 };
 
 /// What a register, a slot or a global lowers.
@@ -170,6 +172,13 @@ struct Havoc {
   QualType Type;
 };
 
+/// r := length p: the number of bytes before the terminator of the
+/// null-terminated byte string p points to.
+struct Length {
+  Reg Result;
+  Operand Pointer;
+};
+
 /// A function with a body in the translation unit, or one with none.
 struct Direct {
   const FunctionDecl *Callee;
@@ -212,7 +221,7 @@ struct Check {
 };
 
 using Instruction = std::variant<GlobalAddr, Op, Narrow, Load, Store, SlotAddr,
-                                 Havoc, Call, Assume, Check>;
+                                 Havoc, Length, Call, Assume, Check>;
 
 struct Br {
   unsigned Target;

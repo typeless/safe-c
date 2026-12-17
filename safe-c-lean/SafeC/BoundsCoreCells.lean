@@ -97,6 +97,85 @@ theorem OkI.loadReadsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn}
     OkI R P fn e (fun st => A st ∧ FieldHolds y r st) (.load r' a) (fun st => st.reg r' = st.reg r) :=
   .load fun st ⟨hA, hy⟩ _ => ⟨y, hx st hA, by simp [St.set, upd]; exact fun _ => hy⟩
 
+/-- A string's length reads only cells inside its bounds: memory that agrees there gives the same length. -/
+theorem strLen_frame {m m' : Int → Val} {x lo hi : Int} (h : ∀ y, lo ≤ y → y < hi → m y = m' y) :
+    strLen m x lo hi = strLen m' x lo hi := by
+  have hp : ∀ i ∈ List.range (hi - x).toNat,
+      (decide (lo ≤ x + (i : Int)) && decide (m (x + i) = .int 0)) =
+        (decide (lo ≤ x + (i : Int)) && decide (m' (x + i) = .int 0)) := by
+    intro i hi'
+    have hlt : x + (i : Int) < hi := by
+      have := List.mem_range.mp hi'; omega
+    by_cases hl : lo ≤ x + (i : Int)
+    · rw [h _ hl hlt]
+    · simp [hl]
+  have hfind : ∀ l : List Nat, (∀ i ∈ l,
+      (decide (lo ≤ x + (i : Int)) && decide (m (x + i) = .int 0)) =
+        (decide (lo ≤ x + (i : Int)) && decide (m' (x + i) = .int 0))) →
+      l.find? (fun i : Nat => decide (lo ≤ x + i) && decide (m (x + i) = .int 0)) =
+        l.find? (fun i : Nat => decide (lo ≤ x + i) && decide (m' (x + i) = .int 0)) := by
+    intro l
+    induction l with
+    | nil => intro _; rfl
+    | cons i l ih =>
+      intro hl
+      simp only [List.find?_cons, hl i (List.mem_cons_self ..),
+        ih fun j hj => hl j (List.mem_cons_of_mem _ hj)]
+  unfold strLen
+  rw [hfind _ hp]
+
+/-- A `bounds p n` that holds makes `p` a pointer: a `check bounds(p, 0)` proven from the facts before `length p`
+gives `OkI.length` its premise from the same facts, since a `check` keeps them. -/
+theorem Cond.bounds_reg_ptr {st : St} {p : Nat} {n : Opd} (h : (Cond.bounds (.reg p) n).eval st = true) :
+    ∃ x lo hi, st.reg p = .ptr x lo hi := by
+  simp only [Cond.eval, Opd.eval] at h
+  split at h
+  · exact ⟨_, _, _, ‹_›⟩
+  · exact absurd h (by decide)
+
+/-- Register `r` holds the length of the string register `b` points to. -/
+def LengthHolds (b r : Nat) : Assn := fun st =>
+  ∃ x lo hi, st.reg b = .ptr x lo hi ∧ st.reg r = .int (strLen st.mem x lo hi)
+
+/-- The `length` rule that records a length place. -/
+theorem OkI.lengthRecords {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {r p : Nat} (hne : r ≠ p)
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x lo hi, st.reg p = .ptr x lo hi ∧
+      Q (st.set r (.int (strLen st.mem x lo hi)))) :
+    OkI R P fn e A (.length r p) (fun st => Q st ∧ LengthHolds p r st) :=
+  .length fun st hA hF => by
+    obtain ⟨x, lo, hi, hp, hQ⟩ := h st hA hF
+    exact ⟨x, lo, hi, hp, hQ, x, lo, hi, by simp [St.set, upd, Ne.symm hne, hp], by simp [St.set, upd]⟩
+
+/-- The store rule with a length place: a store to a cell of a kept slot `s` keeps the length of a string
+reached through a register the escape set does not derive from `s`. -/
+theorem OkI.storeKeepsLength {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {s a b r : Nat}
+    {v : Opd} (hk : R.escapeAsked = false ∨ ¬ e.E s) (hD : ¬ e.D b s)
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, fn.Cell s x ∧ st.access a = some x ∧
+      Q (st.store x (v.eval st))) :
+    OkI R P fn e (fun st => A st ∧ LengthHolds b r st) (.store a v) (fun st => Q st ∧ LengthHolds b r st) :=
+  .store fun st ⟨hA, ⟨y, lo, hi, hb, hr⟩⟩ hF => by
+    obtain ⟨x, hc, hx, hQ⟩ := h st hA hF
+    refine ⟨x, hx, hQ, y, lo, hi, hb, ?_⟩
+    have hout : ¬ (lo ≤ x ∧ x < hi) := by
+      have := (hF s x hc hk).2 b hD; rw [hb] at this; exact this
+    show st.reg r = .int (strLen (st.store x (v.eval st)).mem y lo hi)
+    rw [hr, strLen_frame (m := st.mem) (m' := (st.store x (v.eval st)).mem) fun z h1 h2 => ?_]
+    simp only [St.store, updI]
+    split
+    · subst_vars; exact absurd ⟨h1, h2⟩ hout
+    · rfl
+
+/-- The `length` rule from a length place: the length of a string that register `p` points to, where `p`
+holds the value the place's base held, is the place's value. -/
+theorem OkI.lengthReads {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} {r r' p b : Nat}
+    (hp : ∀ st, A st → st.reg p = st.reg b) :
+    OkI R P fn e (fun st => A st ∧ LengthHolds b r st) (.length r' p) (fun st => st.reg r' = st.reg r) :=
+  .length fun st ⟨hA, ⟨x, lo, hi, hb, hr⟩⟩ _ => by
+    refine ⟨x, lo, hi, (hp st hA).trans hb, ?_⟩
+    by_cases h : r = r'
+    · subst h; rfl
+    · simp [St.set, upd, hr]
+
 /-- The join: an arm's interval implies the hull of both arms'. -/
 theorem CellIn.hullLeft {y lo₁ hi₁ lo₂ hi₂ : Int} {st : St} (h : CellIn y lo₁ hi₁ st) :
     CellIn y (min lo₁ lo₂) (max hi₁ hi₂) st := by

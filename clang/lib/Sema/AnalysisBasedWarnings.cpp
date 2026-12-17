@@ -4410,7 +4410,9 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
                    Twine(At.getColumn()) + " " + Place)
                       .str();
         StringRef Difference = !R.New.Present   ? "one-sided-old"
-                               : !R.Old.Present ? "one-sided-new"
+                               : !R.Old.Present && R.New.Proven
+                                   ? "one-sided-new"
+                               : !R.Old.Present ? "one-sided-new-unproven"
                                : R.Old.Proven && !R.New.Proven ? "lost"
                                : R.New.Proven && !R.Old.Proven ? "gained"
                                                                : "";

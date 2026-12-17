@@ -62,6 +62,8 @@ inductive Inst where
   | slot (r s : Nat)
   | global (r g : Nat)
   | havoc (r : Nat)
+  /-- `r := length(p)`: the length of the null-terminated string `p` points to. -/
+  | length (r p : Nat)
   | call (r f : Nat) (args : List Opd)
   | assume (c : Cond)
   | check (c : Cond)
@@ -147,6 +149,13 @@ def Op.apply : Op → Val → Val → Option Val
   | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
   | _, _, _ => none
 
+/-- The length of the string at `x` inside `[lo, hi)`: the least `n` with a 0 at `x + n` in `[lo, hi)`, or 0
+when there is none. -/
+def strLen (m : Int → Val) (x lo hi : Int) : Int :=
+  match (List.range (hi - x).toNat).find? (fun i : Nat => decide (lo ≤ x + i) && decide (m (x + i) = .int 0)) with
+  | some n => (n : Int)
+  | none => 0
+
 /-- The cell a `load` or `store` through register `a` reaches, when it lies inside the pointer's bounds. -/
 def St.access (st : St) (a : Nat) : Option Int :=
   match st.reg a with
@@ -195,6 +204,10 @@ def step (P : Prog) (ω : Nat → Int) (fn : Fn) (run : Fn → St → Out) (st :
   | .slot r s => .ok (st.set r (fn.slotPtr s))
   | .global r g => .ok (st.set r (P.globalPtr g))
   | .havoc r => .ok { st.set r (.int (ω st.t)) with t := st.t + 1 }
+  | .length r p =>
+    match st.reg p with
+    | .ptr x lo hi => .ok (st.set r (.int (strLen st.mem x lo hi)))
+    | .int _ => .ub
   | .call r f args =>
     match P.fns f with
     | .code g =>
@@ -318,6 +331,9 @@ inductive OkI (R : Rules) (P : Prog) (fn : Fn) (e : Esc) : Assn → Inst → Ass
   | slot : s < fn.nslots → OkI R P fn e (fun st => B (st.set r (fn.slotPtr s))) (.slot r s) B
   | global : OkI R P fn e (fun st => B (st.set r (P.globalPtr g))) (.global r g) B
   | havoc : OkI R P fn e (fun st => ∀ z, B { st.set r (.int z) with t := st.t + 1 }) (.havoc r) B
+  | length : (∀ st, A st → Fence fn e R.escapeAsked st →
+        ∃ x lo hi, st.reg p = .ptr x lo hi ∧ B (st.set r (.int (strLen st.mem x lo hi)))) →
+      OkI R P fn e A (.length r p) B
   | call : (R.callProvesPre = true → ∀ st, A st → Fence fn e R.escapeAsked st →
         (P.fns f).pre (args.map (·.eval st))) →
       (∀ st m t v, A st → Fence fn e R.escapeAsked st → (P.fns f).post (args.map (·.eval st)) v →

@@ -454,7 +454,9 @@ its counter-design taken; round 2: MINIMAL once one clause was cut):
 - Output: one line per key whose sides differ: lost (old proven, new
   not), gained (new proven, old not), one-sided (a key on one side
   only; after removal an old-only key is CodeGen's "unproven bounds
-  check reached code generation" error). The lowering's parity run
+  check reached code generation" error, and a new-only key the new
+  prover does not prove, printed `one-sided-new-unproven`, is a new
+  error). The lowering's parity run
   (2026-12-16, lit, by the agent that built the lowering, no artifact
   kept) found 24 such keys, core checks with no old verdict,
   all in expressions of a VLA type. A gained key is read against the
@@ -1102,7 +1104,8 @@ the unknown call. The prover holds such a register as null-or-bounds
 under a guard term: a pointer `op` keeps the source's guards, and a
 narrow gives the same kind with its own term added. The state holds
 the terms shown non-null, added on the `ne` edge of a `cond_br` of a
-pointer against 0, intersected at joins, killed when the term is
+pointer against 0, and by an `assume bounds(p, n)` (String length,
+below), intersected at joins, killed when the term is
 redefined; a null-or-bounds value has its bounds only where the set
 holds one of its guards (`Cond.boundsOrNull_ne`). `!e` in branch
 position lowers as `cond_br eq e, 0`, so `if (!p)` gives the same
@@ -1385,6 +1388,55 @@ pointer to a slot makes the slot escape, so no program found reaches
 it), `define`'s drop of the places on a redefined base, and the join's
 drop of a place whose base is the block's own name.
 
+String length (F5's memory part, 2026-12-17): `length r p` (Lean
+`Inst.length`, `strLen`) is the length of the null-terminated byte
+string p points to. A call of the C library's `strlen` (name, extern
+C, declared by a system header, one `_Nonnull` parameter, the
+nullability analysis on) and `__null_terminated_to_indexable(p)` of a
+byte string ended by 0, the old prover's `strLenOf` pair, lower to it
+through one helper that puts `bounds(p, 0)` before it, the premise of
+Lean's `OkI.length` (`Cond.bounds_reg_ptr`): an `assume` with source
+`string-length` for a strlen argument, which the nullability error at
+a `_Nonnull` parameter keeps non-null (trusted link 6), and
+`check bounds(p, 0) term-to-indexable` for the conversion, whose
+operand no nullability error covers (NullabilitySafety.cpp:523-524
+holds the conversion null in, null out, while CodeGen,
+CGExprAgg.cpp:732-747, calls strlen on it with no null test). A gate
+in the lowering cannot decide the operand's nullness: one on the
+operand's type let a `const _Nullable` parameter and a local through,
+and one on the declaration let a default-nonnull parameter assigned a
+`_Nullable` value through (attorney probes s21, s24). The conversion
+then gives `q = add p, 0` and `assume bounds(q, L) string-length`,
+and every length gets `assume lt L, 2^61 string-length` (trusted
+link 6), without which `i < L` does not keep `i * 1` from wrapping in
+`ptrdiff_t`. The prover keys a length by the pointer's variable when
+no slot's address derives the pointer, as a field place, and drops it
+the same way (Lean `strLen_frame`, `OkI.storeKeepsLength`,
+`OkI.lengthReads`). An `assume bounds(p, n)` adds p, and a null-or-
+bounds value's guards, to the non-null set, a second producer beside
+C9's `ne` edge, so a strlen of a value shows it non-null for a later
+conversion. Census against 495154b's run: 209 lost keys gone (152
+subscript, 57 bounds-check), 0 new lost; 128 new gained, each read:
+a size `strlen(x) + k` that the cap keeps from wrapping (cJSON.c:260-
+262 and :1660-1661, parse_examples.c:68-69, parson.c:1529-1532), and
+subscripts and copies of the converted view under the length
+(cJSON.c:586-589). New-only keys: every conversion's check, 20
+unproven in the ports, each a new error at cut-over: cJSON.c:1660 in
+19 TUs (`item->valuestring` after the call `ensure`, which may write
+the field; the gained copy and subscript at :1660-1661 are its
+destination, `output`, and do not read the conversion) and jsmn
+testutil.h:59 (a local from `__unsafe_forge_null_terminated`, an
+unknown call with no count, so there are no bounds to place p in);
+non-null operands the prover cannot place also stay unproven outside
+the ports (an element of a const array of literals, a pointer after
+two `s++`, attorney probes s28, s29, s32); in lit, safe-c-nullability-terminated-conversion.c:17, a
+`_Nullable` operand with no test, which nullability already rejects.
+The kind has no error text yet: the old prover never makes it, and
+the new prover emits no errors before cut-over. An `assume bounds(p,
+0)` on a register its block defines and nothing read gives it 0 bytes
+in place of its bounds (Increment 3's source rule); no lost key shows
+it.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -1571,7 +1623,21 @@ condition is false):
    zeroed or uninitialised memory read as a non-null pointer (a struct
    field, an element of `T *_Nonnull a[2] = {0}`, calloc'd memory, an
    uninitialised local), are trusted (review round 74: the nullability
-   analysis checks none of these).
+   analysis checks none of these). And `string-length`: `length p`
+   is C's strlen of the string at p, `__null_terminated_to_indexable(p)`
+   has the bounds [p, p + strlen(p)), a string's length is less
+   than 2^61, the largest object, and the argument of a `strlen` call
+   is a pointer inside its bounds (`assume bounds(p, 0)`): strlen's
+   parameter is `_Nonnull`, Safe C's nullability errors keep a null
+   argument out, and p's bounds reach its terminator, as below. The
+   conversion's operand has no such error, so it gets
+   `check bounds(p, 0) term-to-indexable` instead. Lean's `strLen` reads only the cells
+   inside p's bounds and is 0 when they hold no 0, so it is C's strlen
+   only when p's Lean bounds reach its terminator: the link trusts
+   that they do (the `single` assume gives a lower bound on them, not
+   their end). Where they stop short, Lean's length is not C's strlen
+   and `assume bounds` still holds, so the Lean run says nothing about
+   the C run.
    The list of such
    `assume`s in a function is its trust inventory.
 

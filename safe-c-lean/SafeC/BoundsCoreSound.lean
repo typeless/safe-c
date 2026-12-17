@@ -201,6 +201,11 @@ theorem sound_step (hW : Described P) (hL : Layout P) (hN : NoRec P rank) (ω : 
   | havoc =>
     intro hi st hA hm hr
     exact ⟨hA _, hm, hr.setClean fun _ _ _ _ hmv => hmv, Frame.refl⟩
+  | length hB =>
+    intro hi st hA hm hr
+    obtain ⟨x, lo, hi', hp, hBv⟩ := hB st hA (fence hf hm hr)
+    simp only [step, hp]
+    exact ⟨hBv, hm, hr.setClean fun _ _ _ _ hmv => hmv, Frame.refl⟩
   | call hpre hpost =>
     rename_i g _ r args
     intro hi st hA hm hr

@@ -84,7 +84,7 @@ int optional_zero(void) {
   return use_optional(&o);
 }
 
-// CHECK: compare one-sided-new deref {{.*}}safe-c-core-compare.c:[[@LINE+5]]:17 '*(i = 9, vl)'
+// CHECK: compare one-sided-new-unproven deref {{.*}}safe-c-core-compare.c:[[@LINE+5]]:17 '*(i = 9, vl)'
 // CHECK-NEXT: compare kinds {{.*}}safe-c-core-compare.c:[[@LINE+4]]:17 '*(i = 9, vl)' old=- new=deref
 unsigned long kinds_one_sided(int n) {
   int i = 0;
