@@ -471,7 +471,14 @@ its counter-design taken; round 2: MINIMAL once one clause was cut):
   ownership on, each gained key checked against its Lean rule. A lost
   key left with ownership on blocks the removal; removing the old
   prover anyway is the user's decision. Approved by the user 2026-12-16
-  ("your reading is approved").
+  ("your reading is approved"). Exception, decided by the user
+  2026-12-17 ("exclude them then"): a lost key in a program another
+  Safe C check rejects does not count. The first such keys were 74,
+  all from the nullability check, such as `&p->x` with `p`
+  `_Nullable`. Such a program never reaches code generation; if a later
+  change lets it build, the core's unproven check stops it there
+  ("unproven bounds check reached code generation"), so the exception
+  can reject a program but never lets an access through unchecked.
 - Order: the harness with the prover that proves nothing (every
   old-proven key prints lost: the count to close); then the fact
   domain, after the design attorney and a surface comparison with the
