@@ -1,6 +1,7 @@
-// A call's row: the library's free writes only its block, the allocator's
-// state and errno, so a place kept across it stays unless it may be errno's
-// bytes (a place whose base has no known bounds wider than an int).
+// A call's row: the library's free, calloc, abs and the rest of the old
+// prover's list write at most a block they allocate or free, their own state
+// and errno, so a place kept across one stays unless it may be errno's bytes
+// (a place whose base has no known bounds wider than an int).
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -117,4 +118,68 @@ int one_word_param(int *__counted_by(8) a, struct one *p,
   free(q);
   // COMPARE: compare lost subscript {{.*}}safe-c-core-call-row.c:[[@LINE+1]]:10 'a[p->used]'
   return a[p->used];
+}
+
+// CHECK-LABEL: core grow
+// CHECK: call calloc({{%[0-9]+}}, 4) writes errno library-fact
+int grow(struct vec *v) {
+  if (v->len > 1000)
+    return 0;
+  size_t cap = v->len * 2 + 8;
+  int *_Owned _Nullable bigger = calloc(cap, sizeof(int));
+  if (!bigger)
+    return 0;
+  size_t len = v->len;
+  v->len = 0;
+  free(_Take(v->p));
+  _Set(v->p, v->cap, bigger, cap);
+  v->len = len;
+  return 1;
+}
+
+int grow_unbounded(struct vec *v) {
+  size_t cap = v->len * 2 + 8;
+  int *_Owned _Nullable bigger = calloc(cap, sizeof(int));
+  if (!bigger)
+    return 0;
+  size_t len = v->len;
+  v->len = 0;
+  free(_Take(v->p));
+  _Set(v->p, v->cap, bigger, cap);
+  // COMPARE: safe-c-core-call-row.c:[[@LINE+1]]:10: error: Safe C cannot prove 'len <= v->cap'
+  v->len = len;
+  return 1;
+}
+
+// CHECK-LABEL: core across_abs
+// CHECK: call abs({{%[0-9]+}}) writes errno library-fact
+int across_abs(struct pair *s, int *__counted_by(8) a, int c) {
+  if (c < -100 || c > 100)
+    return 0;
+  s->a = 3;
+  int d = abs(c);
+  return a[s->a] + d;
+}
+
+int left_factor(struct vec *v) {
+  if (v->len > 1000)
+    return 0;
+  size_t len = v->len;
+  size_t cap = 2 * len + 8;
+  int *_Owned _Nullable bigger = calloc(cap, sizeof(int));
+  if (!bigger)
+    return 0;
+  bigger[len] = 1;
+  free(bigger);
+  return 1;
+}
+
+int negative_factor(int *__counted_by(n) a, long n, long x) {
+  if (x < -1000 || x > -1)
+    return 0;
+  long r = x * 2;
+  if (r >= x)
+    return 0;
+  // COMPARE: safe-c-core-call-row.c:[[@LINE+1]]:10: error: Safe C cannot prove
+  return a[n + 5];
 }

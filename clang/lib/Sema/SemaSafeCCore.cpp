@@ -2604,9 +2604,7 @@ private:
     Reg R = newReg(src(CE));
     if (FD) {
       emit(Call{R, Direct{FD}, Args,
-                FD->getIdentifier() && FD->isExternC() &&
-                        FD->getName() == "free" &&
-                        safec::isWrittenByLibrary(Ctx, FD)
+                safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing
                     ? CallWrites::Errno
                     : CallWrites::Any});
     } else {
@@ -4032,6 +4030,18 @@ private:
       if (Factor && std::holds_alternative<unsigned>(*Factor) && Scale &&
           Scale->isStrictlyPositive())
         Products[I.Result.Id] = Product{*Factor, *Scale, I.Type};
+      if (S && Factor && std::holds_alternative<unsigned>(*Factor) && Scale &&
+          Scale->sge(1)) {
+        unsigned F = std::get<unsigned>(*Factor);
+        std::optional<Interval> Range = typeRange(Ctx, I.Type);
+        std::optional<llvm::APInt> L = lo(*S, F), H = hi(*S, F);
+        bool Overflow = false;
+        llvm::APInt Top = H ? H->smul_ov(*Scale, Overflow) : llvm::APInt();
+        if (Range && L && H && !L->isNegative() && !Overflow &&
+            Top.sle(*Range->Hi) &&
+            !le(*S, Term(F), Term(I.Result.Id + 1), llvm::APInt(ProofBits, 0)))
+          S.reset();
+      }
     }
     if (!Source || !S)
       return;

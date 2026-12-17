@@ -401,7 +401,7 @@ Step 2 as built (decisions taken while building; each can be reversed):
 Found while planning step 3 (attorney round 7 confirmed it, narrower):
 with `-safe-c-ownership=true` the old prover does not escape a pointer
 argument of a call whose writes it does not know (`LibcWrites::Unknown`,
-SemaSafeCBounds.cpp:2641-2646); the Lean call rule escapes every derived
+SemaSafeCBounds.cpp:2581-2586); the Lean call rule escapes every derived
 argument of every call (`Esc.Closed`). The old escape set feeds only
 terminator facts and the restrict-overlap error (:5499-5509, :5580);
 integer path facts use `privatePath` (:1831-1834), which reads no
@@ -1689,41 +1689,78 @@ accepted programs 275 → 262. safe-c-core-bounds-check.c's pinned lost
 keys at `fill_nullable` and `pass_ints_or_null` are proven now.
 
 Call rows (design 10, 2026-12-17): a `call` carries a row, what it
-writes besides the callee's own state: `Any`, every call until now,
-or `Errno`, printed `writes errno library-fact`, which the lowering
-gives a direct call of the library's `free` (`FD->getName()` and
-`isWrittenByLibrary`, as the old prover's `libcWrites` asks). An
-`Errno` call clears ZeroWithin and keeps every frame slot and every
-field place but one whose base has no known bounds wider than an
-`int` (trusted link 6, the call row; link 3a). Lean
-`step_call_frame`: a call of a function with no body that writes only
-W keeps every register but its result and every cell outside W. This
-is option 1 of the CBPV exploration (user, 2026-12-17: "option 1 is
-agreed per your recommendation"); `_Take` lowers to a load and two
-stores, so it needs no row. Rejected (surface comparison of
-2026-12-17 under Decisions): erasing every place that fits in an
+writes besides the callee's own state: `Any`, every call until now, or
+`Errno`, printed `writes errno library-fact`, which the lowering gives
+a direct call of the library's `free` (design 11: of every function
+`safeCLibcWrites` calls `Nothing`). An `Errno` call clears ZeroWithin
+and keeps every frame slot and every field place but one whose base
+has no known bounds wider than an `int` (trusted link 6, the call row;
+link 3a). Lean `step_call_frame`: a call of a function with no body
+that writes only W keeps every register but its result and every cell
+outside W. This is option 1 of the CBPV exploration (user, 2026-12-17:
+"option 1 is agreed per your recommendation"); `_Take` lowers to a
+load and two stores, so it needs no row. Rejected (surface comparison
+of 2026-12-17 under Decisions): erasing every place that fits in an
 `int` (misses pool.h's `uint32_t` fields, 20 keys), and the old
-prover's `*p`/`p->f` rule (unsound, with ownership off, for a
-struct cast from `__error()`); before the comparison, erasing by offset (`Offset +
-size <= sizeof(int)`: a base term before errno with a larger offset
-reaches it). Cut after the comparison (design attorney, 2026-12-17):
-keeping a place wider than an `int` whatever its base (it kept `*w`
-for `long *w = (long *)__error()`), and reading an or-null base's
-bounds; with both cut the census is unchanged (tmp.rJO1kKCVC6 →
+prover's `*p`/`p->f` rule (unsound, with ownership off, for a struct
+cast from `__error()`); before the comparison, erasing by offset
+(`Offset + size <= sizeof(int)`: a base term before errno with a
+larger offset reaches it). Cut after the comparison (design attorney,
+2026-12-17): keeping a place wider than an `int` whatever its base (it
+kept `*w` for `long *w = (long *)__error()`), and reading an or-null
+base's bounds; with both cut the census is unchanged (tmp.rJO1kKCVC6 →
 tmp.RkNN5EQChh, equal key sets). Census against 9261733's run
 (tmp.pFQxmk3per → tmp.rJO1kKCVC6): 52 lost keys gone (inv-write 50,
-subscript 2: vec.h:67 in 17 TUs, text.h:157 in 10, pool.c:6 and
-vec.h:128 in 2 each, nine pool programs in attack4 in 2 each, three
-lit programs), 0 new lost, 0 new gained, unproven 17; lost keys in
-accepted programs 262 → 238. It equals a throwaway that keeps every
-field place across `free` (tmp.xeb2Ao5pAH). "0 new gained" is the
-census's: the design attorney's probes show keys the row gains, each
-in a program another check rejects or with its place outside the row
-under links 3a and 6 (y5, y7, m5, m15). Open: a field of a 4-byte
+subscript 2: vec.h:67 17 times in 10 programs, text.h:157 10 times,
+pool.c:6 and vec.h:128 in 2 each, nine pool programs in attack4 in 2
+each, three lit programs), 0 new lost, 0 new gained, unproven 17; lost
+keys in accepted programs 262 → 238. It equals a throwaway that keeps
+every field place across `free` (tmp.xeb2Ao5pAH). "0 new gained" is
+the census's: the design attorney's probes show keys the row gains,
+each in a program another check rejects or with its place outside the
+row under links 3a and 6 (y5, y7, m5, m15). Open: a field of a 4-byte
 struct reached through a parameter (`struct one { unsigned used; }`,
 `p->used`) is erased across `free`, a lost key in a correct program
 the old prover proves; the base's bounds are one `int`, as errno's
 are. Not in the census; it gets a fix before cut-over.
+
+Scaled factors and library rows (design 11, 2026-12-18): `r = mul x,
+k` with a constant `k >= 1` on either side, `x` at least 0 and `hi(x)
+* k` within r's type adds `x - r <= 0` (Lean `op_mul_scaled_ge`,
+either operand order), so vec.h's `v->len <= v->len * 2 + 8` holds
+under its `v->len <= SIZE_MAX / 32 / sizeof(T)` guard. And every
+function the old prover's list calls `Nothing` gets free's row
+(trusted link 6), so a field read before such a call is the same term
+after it; the lowering asks `safeCLibcWrites`, the old prover's
+`libcWrites` exported from SemaSafeCBounds.h as `safeCLibraryPost` is,
+so one definition serves both. A row for `free`, `calloc` and `malloc`
+alone reaches the same census keys (tmp.YjpKfLOS8r; all 35 names,
+tmp.o5s9bmA6XU, are equal), but loses a field across `abs`, `memcmp`
+and the other functions of the list in correct programs the old prover
+proves (one probe per function with ownership on; lit `across_abs`).
+Lit `left_factor` pins the constant on the left and `negative_factor`
+the sign guard: a build without both loses the first and proves the
+second's out-of-bounds `a[n + 5]`. `aligned_alloc` has no ownership
+contract, so no checked program reaches its row. `realloc` is not in
+the list and gets no row. Census against f817c3b's run (tmp.RkNN5EQChh
+→ tmp.QfqKo5OrI5, the shared definition; equal key sets to
+tmp.YjpKfLOS8r, tmp.o5s9bmA6XU and tmp.iFrTJ9mEQh): 20 lost lines gone
+in each mode, 13 distinct program and site keys (vec.h:62's memcpy 17
+times in 10 programs, once per instantiation,
+safe-c-static-bounds-accept.c:217, safe-c-void-over-pointers.c:28,
+b9_mr31.c:9), 0 new lost, lost keys in accepted programs 238 → 225; 4
+gained keys new (`h[h[0].n-1]` in b12_ix3.c and b12_ix4.c, rejected
+programs: `h[0].n = 1` is kept across `calloc(3, 4)`, which cannot
+write h's block) and 6 gone (`h[0].f[2]` in six b13_ix6 programs, all
+rejected, now agreeing with the old prover). Gained in probes, correct
+programs the old prover rejects: `bigger[len]` and `v->len = len`
+after `cap = len * 2 + 8` (design attorney's k5-k7), each a
+consequence of `op_mul_scaled_ge` and the row. Open: vec.h:68 stays
+lost, as `memcpy(bigger, v->p, ...)` erases `v->len`, and a row for it
+needs to know that a place whose base predates `bigger`'s allocation
+is not in `bigger`'s block; and `r = x * 2; a[r - x]` under `x <= 3`
+is lost in a correct program (the rule gives `x <= r`, not `r - x <=
+3`).
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1846,6 +1883,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row |
+| `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 
@@ -1965,7 +2003,17 @@ itself is the `term-assign` check's.
    `assume`s in a function is its trust inventory.
    And a call's row (design 10): `call free(p) writes errno` says
    free writes only p's block, the allocator's own state and errno;
-   free may set errno (Gnulib: Mac OS X; glibc before 2.33). The
+   free may set errno (Gnulib: Mac OS X; glibc before 2.33). Design 11
+   gives the row to every function `safeCLibcWrites` (SemaSafeCBounds.h,
+   the old prover's list, now shared) calls `Nothing`: each reads,
+   allocates or frees, and calls no code of the program's (not stdio:
+   funopen streams call the program back), on glibc, musl, picolibc and
+   Apple's libc. `malloc`, `calloc` and `aligned_alloc` write only the
+   block they return, disjoint from every object live before the call
+   (N1570 7.22.3p1), the allocator's state and errno; `fopen` writes
+   the `FILE` it returns, which lies in the library's state, and errno;
+   `rename` and `remove` write files and errno; the rest write at most
+   errno. The
    prover keeps every frame slot, and every field place but one whose
    base has no known bounds wider than an `int`. p's block is never
    read again (link 3a). The allocator's state is outside each block
@@ -2007,7 +2055,7 @@ mode): Sema accepts `(struct word *)__error()` for a 4-byte struct,
 and the old prover keeps `s->v` across `free` (`same_size_struct` in
 safe-c-core-call-row.c pins the key the old prover proves; with
 ownership on the cast is rejected, "a pointer cast has no ownership
-rule", unless an `__unsafe` function makes it; SemaSafeCBounds.cpp:2595-2602 applies the
+rule", unless an `__unsafe` function makes it; SemaSafeCBounds.cpp:2535-2542 applies the
 same rule after every `libcWrites` function but `Unknown`, including
 the `strto*` family, which is not probed). S is sound but erases
 narrow places through a wide base (pool.h's `uint32_t` fields, 20

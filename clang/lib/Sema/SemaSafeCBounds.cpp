@@ -2513,66 +2513,6 @@ private:
                : nullptr;
   }
 
-  enum class LibcWrites { Unknown, Nothing, Args };
-  /// What a C library function writes besides errno and its own state.
-  /// Nothing: it reads or allocates or frees (free ends the object's life,
-  /// so nothing reads it after). Args: only what its pointer arguments
-  /// point to. Each calls no code of the program's (not stdio: funopen
-  /// streams call the program back), on glibc, musl, picolibc and Apple's
-  /// libc.
-  LibcWrites libcWrites(const FunctionDecl *FD) const {
-    if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
-        !safec::isWrittenByLibrary(Ctx, FD))
-      return LibcWrites::Unknown;
-    StringRef N = FD->getName();
-    if (llvm::is_contained({"strlen",
-                            "strnlen",
-                            "strcmp",
-                            "strncmp",
-                            "memcmp",
-                            "memchr",
-                            "strchr",
-                            "strrchr",
-                            "strstr",
-                            "malloc",
-                            "calloc",
-                            "aligned_alloc",
-                            "free",
-                            "abs",
-                            "labs",
-                            "llabs",
-                            "fopen",
-                            "rename",
-                            "remove",
-                            "isalnum",
-                            "isalpha",
-                            "isblank",
-                            "iscntrl",
-                            "isdigit",
-                            "isgraph",
-                            "islower",
-                            "isprint",
-                            "ispunct",
-                            "isspace",
-                            "isupper",
-                            "isxdigit",
-                            "tolower",
-                            "toupper",
-                            "__error",
-                            "__errno_location"},
-                           N))
-      return LibcWrites::Nothing;
-    if (llvm::is_contained(
-            {"fwrite", "fread", "fclose", "fflush", "fputs", "fputc", "putc"},
-            N))
-      return LibcWrites::Args;
-    if (llvm::is_contained({"memcpy", "memmove", "memset", "snprintf", "strtol",
-                            "strtoul", "strtoll", "strtoull", "strtod",
-                            "strtof", "strtold"},
-                           N))
-      return LibcWrites::Args;
-    return LibcWrites::Unknown;
-  }
   /// What a call writes, for the facts on paths. Every call may write errno
   /// or a C library buffer a local pointer points into, so '*p' paths die.
   void callEffect(const CallExpr *CE) {
@@ -2580,19 +2520,19 @@ private:
     if (FD && FD->getBuiltinID() == Builtin::BI__builtin_safec_take &&
         CE->getNumArgs() == 1)
       return takeEffect(CE->getArg(0));
-    LibcWrites W = libcWrites(FD);
+    SafeCLibcWrites W = safeCLibcWrites(Ctx, FD);
     // A local struct whose address is never taken is out of every callee's
     // reach.
     if (InUnsafeCode) {
       killNuls();
-    } else if (W == LibcWrites::Unknown) {
+    } else if (W == SafeCLibcWrites::Unknown) {
       killNulsMeeting(callWrites(CE, calleeContractDecl(CE)));
       if (!ownershipChecked())
         for (const Expr *Arg : CE->arguments())
           if (Arg->getType()->isPointerType())
             escape(objsOf(Arg));
     }
-    if (W == LibcWrites::Unknown || InUnsafeCode)
+    if (W == SafeCLibcWrites::Unknown || InUnsafeCode)
       return killPaths(
           [&](const VarInfo &I) {
             return InUnsafeCode || !privatePath(I);
@@ -2600,7 +2540,7 @@ private:
           KillCause::CallOrStore);
     killPaths([](const VarInfo &I) { return I.Deref; },
               KillCause::CallOrStore);
-    if (W == LibcWrites::Nothing)
+    if (W == SafeCLibcWrites::Nothing)
       return;
     for (const Expr *Arg : CE->arguments()) {
       const Expr *A = asWritten(Arg);
@@ -3763,11 +3703,13 @@ private:
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
       const FunctionDecl *FD = CE->getDirectCallee();
       if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
-          CE->getNumArgs() == 1 && libcWrites(FD) == LibcWrites::Nothing)
+          CE->getNumArgs() == 1 &&
+          safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing)
         if (auto L = strLenOf(CE->getArg(0)))
           return Term::var(*L);
       if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
-          CE->getNumArgs() == 1 && libcWrites(FD) == LibcWrites::Nothing) {
+          CE->getNumArgs() == 1 &&
+          safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing) {
         const Expr *A = stripOpaque(CE->getArg(0));
         if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(A)) {
           PtrVal P = evalPtr(TFI->getPointer());
@@ -4916,7 +4858,8 @@ private:
     const auto *CE = dyn_cast<CallExpr>(S);
     const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
     if (!FD || !FD->getIdentifier() || FD->getName() != "snprintf" ||
-        CE->getNumArgs() < 3 || libcWrites(FD) != LibcWrites::Args ||
+        CE->getNumArgs() < 3 ||
+        safeCLibcWrites(Ctx, FD) != SafeCLibcWrites::Args ||
         !CE->getType()->isSpecificBuiltinType(BuiltinType::Int))
       return;
     const VarDecl *VD = arrayOf(CE->getArg(0));
@@ -4986,12 +4929,13 @@ private:
     if (!CE)
       return;
     const FunctionDecl *FD = CE->getDirectCallee();
-    LibcWrites W = FD && FD->getBuiltinID() != Builtin::BI__builtin_safec_take
-                       ? libcWrites(FD)
-                       : LibcWrites::Unknown;
-    if (W == LibcWrites::Nothing)
+    SafeCLibcWrites W =
+        FD && FD->getBuiltinID() != Builtin::BI__builtin_safec_take
+            ? safeCLibcWrites(Ctx, FD)
+            : SafeCLibcWrites::Unknown;
+    if (W == SafeCLibcWrites::Nothing)
       return;
-    bool Arrays = W == LibcWrites::Unknown;
+    bool Arrays = W == SafeCLibcWrites::Unknown;
     for (const Expr *Arg : CE->arguments()) {
       QualType T = asWritten(Arg)->getType();
       if (!T->isPointerType() && !T->isArrayType())
@@ -5612,7 +5556,8 @@ private:
         unsigned BuiltinID = CE->getBuiltinCallee();
         bool CompilerBuiltin =
             BuiltinID && !Ctx.BuiltinInfo.isPredefinedLibFunction(BuiltinID);
-        if (libcWrites(Callee) != LibcWrites::Nothing && !CompilerBuiltin) {
+        if (safeCLibcWrites(Ctx, Callee) != SafeCLibcWrites::Nothing &&
+            !CompilerBuiltin) {
           const FnContracts &CC = contracts(Callee);
           if (!CC.HasWrites) {
             Bad = CE;
@@ -9054,6 +8999,60 @@ bool clang::checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T) {
   if (Bad && Bad->Src)
     S.SafeCDiag(Bad->Src->getExprLoc(), "invariant-note");
   return false;
+}
+
+SafeCLibcWrites clang::safeCLibcWrites(const ASTContext &Ctx,
+                                       const FunctionDecl *FD) {
+  if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
+      !safec::isWrittenByLibrary(Ctx, FD))
+    return SafeCLibcWrites::Unknown;
+  StringRef N = FD->getName();
+  if (llvm::is_contained({"strlen",
+                          "strnlen",
+                          "strcmp",
+                          "strncmp",
+                          "memcmp",
+                          "memchr",
+                          "strchr",
+                          "strrchr",
+                          "strstr",
+                          "malloc",
+                          "calloc",
+                          "aligned_alloc",
+                          "free",
+                          "abs",
+                          "labs",
+                          "llabs",
+                          "fopen",
+                          "rename",
+                          "remove",
+                          "isalnum",
+                          "isalpha",
+                          "isblank",
+                          "iscntrl",
+                          "isdigit",
+                          "isgraph",
+                          "islower",
+                          "isprint",
+                          "ispunct",
+                          "isspace",
+                          "isupper",
+                          "isxdigit",
+                          "tolower",
+                          "toupper",
+                          "__error",
+                          "__errno_location"},
+                         N))
+    return SafeCLibcWrites::Nothing;
+  if (llvm::is_contained(
+          {"fwrite", "fread", "fclose", "fflush", "fputs", "fputc", "putc"}, N))
+    return SafeCLibcWrites::Args;
+  if (llvm::is_contained({"memcpy", "memmove", "memset", "snprintf", "strtol",
+                          "strtoul", "strtoll", "strtoull", "strtod", "strtof",
+                          "strtold"},
+                         N))
+    return SafeCLibcWrites::Args;
+  return SafeCLibcWrites::Unknown;
 }
 
 std::optional<SafeCLibraryPost>

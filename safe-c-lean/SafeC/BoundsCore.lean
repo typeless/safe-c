@@ -524,6 +524,25 @@ theorem op_add_net_zero {v w u : Val} {y z : Int} (hv : v = .int 0 ∨ ∃ a lo 
     simp only [Op.apply, Option.some.injEq] at h2; subst h2
     simp only [Val.toInt]; omega
 
+/-- A `mul` of a value at least 0 by a constant at least 1, in either order, whose product does not wrap is at
+least the value: the prover's fact that a scaled factor is at most its product. -/
+theorem op_mul_scaled_ge {x k : Int} {v : Val} (hx : 0 ≤ x) (hk : 1 ≤ k) (hfit : x * k < M)
+    (h : Op.apply .mul (.int x) (.int k) = some v ∨ Op.apply .mul (.int k) (.int x) = some v) :
+    ∃ r, v = .int r ∧ x ≤ r := by
+  have hv : v = .int (wrap (x * k)) := by
+    rcases h with h | h <;> simp only [Op.apply, Option.some.injEq] at h <;> subst h
+    · rfl
+    · rw [Int.mul_comm]
+  subst hv
+  have hxk : x ≤ x * k := by
+    have := Int.mul_nonneg hx (show 0 ≤ k - 1 by omega)
+    rw [Int.mul_sub, Int.mul_one] at this
+    omega
+  refine ⟨_, rfl, ?_⟩
+  generalize x * k = y at hxk hfit ⊢
+  simp only [wrap, M] at hfit ⊢
+  omega
+
 /-- `terminated` holds for any pointer at the same address whose bounds reach as far: it reads the cells from
 the address up, so a window that starts at the address and ends at or past the first pointer's end holds the
 same 0. A full-size `narrow` and the prover's check of a literal's pointer are this case. -/
