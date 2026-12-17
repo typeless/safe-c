@@ -55,7 +55,6 @@ void fill_counted(int *__counted_by(n) p, int n) {
 // CHECK: check le int 0, {{%[0-9]+}} bounds-check 'fill_or_null(p, n)'
 // CHECK-NEXT: br [[JOIN]]
 void fill_nullable(int *_Nullable __counted_by_or_null(n) p, int n) {
-  // COMPARE: compare lost bounds-check {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:3 'fill_or_null(p, n)'
   fill_or_null(p, n);
 }
 
@@ -70,7 +69,6 @@ void pass_bytes_or_null(char *_Nullable __counted_by_or_null(n) p, unsigned long
 void fill_ints_or_null(int *_Nullable __counted_by_or_null(n) b, unsigned long n);
 
 void pass_ints_or_null(int *_Nullable __counted_by_or_null(n) p, unsigned long n) {
-  // COMPARE: compare lost bounds-check {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:3 'fill_ints_or_null(p, n)'
   fill_ints_or_null(p, n);
 }
 

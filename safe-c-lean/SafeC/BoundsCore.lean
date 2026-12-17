@@ -470,6 +470,21 @@ theorem step_narrow_toInt {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → 
   · split at h <;> simp_all [St.set, Val.toInt] <;> (subst h; simp [upd])
   · simp at h
 
+/-- A `narrow` of a pointer that is null or in bounds for the narrow's own size does not fault, and its result is
+null or in bounds for that size: the prover's held size, recorded from `assume bounds_or_null(p, n)`, passes a
+`narrow p, n` that the pointer's own value cannot. -/
+theorem step_narrow_boundsOrNull {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → St → Out} {st : St} {r p : Nat}
+    {n : Opd} (h : (Cond.boundsOrNull (.reg p) n).eval st = true) (hn : ∀ q, n = .reg q → q ≠ r) :
+    ∃ st', step P ω fn run st (.narrow r p n) = .ok st' ∧ (Cond.boundsOrNull (.reg r) n).eval st' = true := by
+  have hn' : n.eval (st.set r (.int 0)) = n.eval st ∧ ∀ v, n.eval (st.set r v) = n.eval st := by
+    constructor <;> (try intro v) <;> cases n with
+    | reg q => simp [Opd.eval, St.set, upd, hn q rfl]
+    | lit z => simp [Opd.eval]
+  simp only [Cond.eval, Opd.eval] at h
+  simp only [step]
+  revert h
+  cases hp : st.reg p <;> cases hk : n.eval st <;> simp_all [Cond.eval, Opd.eval, St.set, upd]
+
 /-- A `wrap` inside a sum leaves the sum's `wrap` as it is. -/
 theorem wrap_wrap_add (y z : Int) : wrap (wrap y + z) = wrap (y + z) := by
   simp only [wrap, M]; omega

@@ -4054,7 +4054,13 @@ private:
     std::optional<Term> Size = term(I.Size);
     if (Count && Count->Lo && Count->Hi && *Count->Lo == *Count->Hi)
       Size = *Count->Lo;
-    if (!Ptr || !Count || !Count->Lo || !Size || !within(*S, *Ptr, *Size)) {
+    std::optional<Term> Source = term(I.Pointer);
+    const auto *Var = Source ? std::get_if<unsigned>(&*Source) : nullptr;
+    auto Held = Var && Size ? S->SizedBy.find(*Var) : S->SizedBy.end();
+    bool HeldSize = Held != S->SizedBy.end() && Held->second == *Size &&
+                    Count && Count->Lo && !Count->Lo->isNegative();
+    if (!Ptr || !Count || !Count->Lo || !Size ||
+        !(HeldSize || within(*S, *Ptr, *Size))) {
       define(I.Result, {});
       return;
     }
@@ -4064,7 +4070,6 @@ private:
                      (K ? Ptr->Size == *K && !Ptr->SizeTerm
                         : Ptr->Size == *Count->Lo && Ptr->SizeTerm == Size);
     if (Unchanged) {
-      std::optional<Term> Source = term(I.Pointer);
       define(I.Result, {});
       Reads[I.Result.Id] = std::move(Source);
       return;

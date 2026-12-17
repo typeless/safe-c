@@ -1392,7 +1392,10 @@ Taking two such terms as one value (same product factor and K, or
 conversions of the same source) takes 28 keys at 10 sites and gains 21
 keys at parson's allocator macros, which are not checked. Next:
 `within-fails` subscripts (776 keys at db7fcd9). The range at a use is
-built (Guarded count ranges, below); the parameter rows stay parked.
+built (Guarded count ranges, below), and a narrow to a term's held size
+(Held-size narrows, below) takes the narrow written again at the null
+test, the parameter rows with a signed count included
+(`param_signed` in safe-c-core-held-narrow.c).
 
 Field places (F5's memory part, strict tier, 2026-12-17): a scalar
 load through a pointer that no slot's address derives keys its value
@@ -1633,7 +1636,55 @@ stays after its release; the census does not change with it. Still
 lost in vec.h: :102 and :103 (a `ne 0` edge gives no lower bound), :67
 and :68 (P3), and :75 and the rest of :62 (a second read of the field
 whose `narrow` fails `within`, so the null test shows only its own
-register: the "same product" cause above).
+register: the "same product" cause above; :75 is taken by the
+held-size narrow below, and :62's memcpy stays lost).
+
+Held-size narrows (design 9, 2026-12-17): a `narrow p, n` passes
+where p's own value does not show `[p, p + n)` within its bounds but
+SizedBy holds n itself for p's term and n's lower bound is not
+negative: the count annotation's `assume bounds_or_null(p, n)` on a
+held read recorded it, and `define`, the join and `widenAt` erase the
+record once p's term or n is redefined (SizedBy's bookkeeping, not in
+Lean). Lean `step_narrow_boundsOrNull` covers the step: from
+`bounds_or_null(p, n)` at the narrow, it does not fault and its result
+is null or in bounds for n; the result's guards have no Lean
+counterpart. The result is the one a
+narrow that passes `within` gets: n bytes from offset 0, null or in
+bounds under p's guards and its own term where p's value is or-null.
+The pointer's own value still reads first, as
+increment-4-encodings.md:444-446 decided (`own_bytes_first`). No test
+reaches either conjunct of the held-size test: with the size match
+replaced by true, or the lower-bound test dropped, the 127 safe-c lit
+tests and 2,000 probes (the attorney's, round 96's fuzz) print no new
+gained line. The lowering emits each count narrow right after its own
+`assume bounds_or_null(p, n)` with the same size register. Its other
+narrows are of an array's address, which is never a held term, and of
+a single pointer converted to one with bounds, to its pointee's
+`sizeof`, which passes only where the held size is that constant. A
+negative lower bound gives a result whose size proves nothing. The size match keeps
+the rule's premise the Lean theorem's if the lowering changes.
+Three shapes reach it: a second read of an or-null counted field
+before its null test (the test is of the second narrow, which failed
+`within` because the count's range is guarded until the test); a read
+after a join whose arms hold different buffers (the name's value is
+the hull of the arms' pointers, with no size term); and a parameter
+read at a use that computes its count again (a signed `int` count
+converted at each use, `length + 1`), where the use's assume names the
+use's register and the parameter's entry value names the entry's.
+Keys read: vec.h:75 (join), cJSON.c:239, :1549, :2928 and lz4.c:1669
+(parameter), safe-c-core-held-narrow.c's functions; the other
+cJSON.c and lz4.c keys are not read one by one. Rejected: two
+`mul`s of the same factor and K taken as equal, and SizedBy read before
+a known pointer value (design attorney, round 1: the first is a second
+rule for a subset of the keys, the second loses `w[i]` in
+`own_bytes_first`); result arms of its own for the held size (round 2:
+the narrow's existing result is the same value). Census against
+df44027's run (tmp.4vBs25EyCX → tmp.pFQxmk3per): 156 lost keys gone (per TU: subscript 97, bounds-check
+36, to-indexable 22, member 1; cJSON.c:239, :1549, :2928, :2969,
+:3010, :3058 in 19 TUs each, vec.h:75 in 17, 13 lz4.c sites, parson.c,
+jsmn.h, puff.c), 0 new lost, 0 new gained, unproven 17; lost keys in
+accepted programs 275 → 262. safe-c-core-bounds-check.c's pinned lost
+keys at `fill_nullable` and `pass_ints_or_null` are proven now.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1754,6 +1805,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume bounds_or_null(p, n)` | `.boundsOrNull p n` | `assume`; `Cond.boundsOrNull_ne` gives `.bounds p n` where `p` is not `.int 0` | `check bounds_or_null` is never proven; the non-null fact is the `ne` edge of a `cond_br` of the guard term against 0 |
 | `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NonNull holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
+| `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 
