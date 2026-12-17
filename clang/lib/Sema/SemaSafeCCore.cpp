@@ -3075,6 +3075,18 @@ struct AnyWrite {
 };
 using MayWrite = std::variant<CellWrite, AnyWrite>;
 
+/// Where an address register points, as a constant offset in bytes from a
+/// place's root: a slot's start, or a pointer variable that no slot's
+/// address derives.
+struct SlotAt {
+  int64_t Offset;
+};
+struct FieldAt {
+  unsigned Base;
+  int64_t Offset;
+};
+using AddressOf = std::variant<std::monostate, SlotAt, FieldAt>;
+
 /// Difference bounds: the entry for (x, y) is c when x - y <= c.
 using Facts = llvm::DenseMap<uint64_t, int64_t>;
 
@@ -3170,7 +3182,7 @@ class Prover {
   std::vector<std::optional<Term>> Reads;
   std::vector<std::optional<Term>> Converted;
   std::vector<std::optional<Product>> Products;
-  std::vector<std::optional<int64_t>> SlotOffset;
+  std::vector<AddressOf> Address;
   std::vector<llvm::SmallVector<unsigned, 1>> SlotsOf;
   std::vector<bool> Escaped;
   llvm::DenseSet<unsigned> Tracked;
@@ -3203,7 +3215,7 @@ public:
   explicit Prover(const Function &F)
       : F(F), Ctx(F.D->getASTContext()), NumRegs(F.Regs.size()),
         Values(NumRegs), DefinedIn(NumRegs), Reads(NumRegs),
-        Converted(NumRegs), Products(NumRegs), SlotOffset(NumRegs), SlotsOf(NumRegs),
+        Converted(NumRegs), Products(NumRegs), Address(NumRegs), SlotsOf(NumRegs),
         Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
         In(F.Blocks.size()), Changes(F.Blocks.size()),
         Preds(F.Blocks.size()), LoopHead(F.Blocks.size()) {
@@ -3662,6 +3674,13 @@ private:
     if (S) {
       S->NonNull.erase(Var);
       S->ZeroWithin.erase(Var);
+      for (auto It = S->Cells.begin(); It != S->Cells.end();) {
+        const auto *P = std::get_if<FieldPlace>(&It->first);
+        if (P && P->Base == Var)
+          It = S->Cells.erase(It);
+        else
+          ++It;
+      }
     }
     if (S && Tracked.count(Var)) {
       llvm::SmallVector<uint64_t, 8> Gone;
@@ -3681,7 +3700,7 @@ private:
     Reads[R.Id].reset();
     Converted[R.Id].reset();
     Products[R.Id].reset();
-    SlotOffset[R.Id].reset();
+    Address[R.Id] = std::monostate();
   }
   Value object(uint64_t Bytes) const {
     if (Bytes == 0)
@@ -3694,12 +3713,30 @@ private:
   /// non-escaped slot of a fixed size at a constant offset from its start.
   std::optional<Cell> cellAt(const Operand &A, QualType T) const {
     const auto *R = std::get_if<Reg>(&A);
-    if (!R || SlotsOf[R->Id].size() != 1 || !SlotOffset[R->Id])
+    const auto *At = R ? std::get_if<SlotAt>(&Address[R->Id]) : nullptr;
+    if (!At || SlotsOf[R->Id].size() != 1)
       return std::nullopt;
     unsigned Sl = SlotsOf[R->Id][0];
     if (Escaped[Sl] || !std::holds_alternative<FixedSize>(F.Slots[Sl].Size))
       return std::nullopt;
-    return Cell{Sl, *SlotOffset[R->Id], T.getCanonicalType().getTypePtr()};
+    return Cell{Sl, At->Offset, T.getCanonicalType().getTypePtr()};
+  }
+  /// The place a scalar access of type T at A reaches: a cell, or a field
+  /// place when no slot's address derives A.
+  std::optional<Place> placeAt(const Operand &A, QualType T) const {
+    if (std::optional<Cell> C = cellAt(A, T))
+      return *C;
+    const auto *R = std::get_if<Reg>(&A);
+    if (!R || !SlotsOf[R->Id].empty())
+      return std::nullopt;
+    const Type *Ty = T.getCanonicalType().getTypePtr();
+    if (const auto *At = std::get_if<FieldAt>(&Address[R->Id]))
+      return FieldPlace{At->Base, At->Offset, Ty};
+    std::optional<Term> Base = term(*R);
+    const auto *Var = Base ? std::get_if<unsigned>(&*Base) : nullptr;
+    if (!Var)
+      return std::nullopt;
+    return FieldPlace{*Var, 0, Ty};
   }
   bool writes(const MayWrite &W, const Place &P) const {
     if (std::holds_alternative<FieldPlace>(P))
@@ -3734,7 +3771,7 @@ private:
   void inst(const SlotAddr &I) {
     const auto *Size = std::get_if<FixedSize>(&F.Slots[I.Slot].Size);
     define(I.Result, Size ? object(Size->Bytes) : Value());
-    SlotOffset[I.Result.Id] = 0;
+    Address[I.Result.Id] = SlotAt{0};
   }
   void inst(const Op &I) {
     const auto *K = std::get_if<Arith>(&I.Kind);
@@ -3743,14 +3780,24 @@ private:
     const auto *B = std::get_if<Interval>(&R);
     const auto *M = std::get_if<MaybeNull>(&L);
     const auto *P = M ? &M->Bounds : std::get_if<PointerValue>(&L);
-    std::optional<int64_t> Offset;
+    AddressOf At;
     if (const auto *Base = std::get_if<Reg>(&I.LHS);
-        K && (*K == Arith::Add || *K == Arith::Sub) && Base &&
-        SlotOffset[Base->Id] && SlotsOf[I.Result.Id].size() == 1 && B &&
-        B->Lo && B->Hi && *B->Lo == *B->Hi && B->Lo->sge(-FactBound) &&
-        B->Lo->sle(FactBound))
-      Offset = *SlotOffset[Base->Id] + (*K == Arith::Add ? 1 : -1) *
-                                           B->Lo->getSExtValue();
+        K && (*K == Arith::Add || *K == Arith::Sub) && Base && B && B->Lo &&
+        B->Hi && *B->Lo == *B->Hi && B->Lo->sge(-FactBound) &&
+        B->Lo->sle(FactBound)) {
+      int64_t Step = (*K == Arith::Add ? 1 : -1) * B->Lo->getSExtValue();
+      if (const auto *Sa = std::get_if<SlotAt>(&Address[Base->Id]);
+          Sa && SlotsOf[I.Result.Id].size() == 1) {
+        At = SlotAt{Sa->Offset + Step};
+      } else if (SlotsOf[I.Result.Id].empty() && I.Type->isPointerType()) {
+        std::optional<Term> Root = term(*Base);
+        const auto *RootVar = Root ? std::get_if<unsigned>(&*Root) : nullptr;
+        if (const auto *Fa = std::get_if<FieldAt>(&Address[Base->Id]))
+          At = FieldAt{Fa->Base, Fa->Offset + Step};
+        else if (RootVar)
+          At = FieldAt{*RootVar, Step};
+      }
+    }
     std::optional<Term> Source;
     llvm::APInt Step(ProofBits, 0);
     if (K && (*K == Arith::Add || *K == Arith::Sub)) {
@@ -3775,6 +3822,8 @@ private:
     Value V;
     if (K && *K == Arith::Add && P && B) {
       PointerValue Sum{add(P->Offset, *B), P->Size, std::nullopt, P->SizeTerm};
+      if (B->Lo && B->Hi && B->Lo->isZero() && B->Hi->isZero())
+        Sum.OffsetTerm = P->OffsetTerm;
       if (P->Offset.Lo && P->Offset.Hi && P->Offset.Lo->isZero() &&
           P->Offset.Hi->isZero())
         if (std::optional<Term> T = term(I.RHS);
@@ -3814,7 +3863,7 @@ private:
       V = Fits ? Exact : *Range;
     }
     define(I.Result, std::move(V));
-    SlotOffset[I.Result.Id] = Offset;
+    Address[I.Result.Id] = At;
     Converted[I.Result.Id] = Through;
     if (K && *K == Arith::Mul) {
       const auto *CL = std::get_if<llvm::APSInt>(&I.LHS);
@@ -3901,11 +3950,17 @@ private:
   }
   void inst(const Load &I) {
     std::optional<Term> Held;
-    if (std::optional<Cell> C = cellAt(I.Address, I.Type))
-      if (auto It = S->Cells.find(*C); It != S->Cells.end())
+    std::optional<Place> P = placeAt(I.Address, I.Type);
+    if (P) {
+      if (auto It = S->Cells.find(*P); It != S->Cells.end())
         Held = It->second;
+    }
     define(I.Result, {});
-    Reads[I.Result.Id] = std::move(Held);
+    Reads[I.Result.Id] = Held;
+    if (P && !Held && std::holds_alternative<FieldPlace>(*P)) {
+      Tracked.insert(I.Result.Id + 1);
+      S->Cells[*P] = I.Result.Id + 1;
+    }
   }
   void inst(const Store &I) {
     S->ZeroWithin.clear();
@@ -4205,6 +4260,9 @@ private:
         Same = Same && It->second == First;
       }
       if (Held.size() != Arms.size())
+        continue;
+      if (const auto *P = std::get_if<FieldPlace>(&C);
+          P && isNameOf(B, Term(P->Base)))
         continue;
       if (Same && !isNameOf(B, First)) {
         J.Cells[C] = First;

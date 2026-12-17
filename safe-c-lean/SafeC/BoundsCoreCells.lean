@@ -24,6 +24,14 @@ theorem store_misses_kept {fn : Fn} {e : Esc} {asked : Bool} {st : St} {s a : Na
   have hne : x ≠ y := fun h => (hF s y hc hk).2 a hD (h ▸ St.access_meets hx)
   simp [St.store, updI, Ne.symm hne]
 
+/-- A store to a cell of a kept slot `s` writes no cell reached through a register the escape set does not
+derive from `s`: a field place whose base is derived from no slot keeps its value across a slot store. -/
+theorem slot_store_misses_field {fn : Fn} {e : Esc} {asked : Bool} {st : St} {s b : Nat} {x y : Int} {v : Val}
+    (hF : Fence fn e asked st) (hc : fn.Cell s x) (hk : asked = false ∨ ¬ e.E s) (hD : ¬ e.D b s)
+    (hy : st.access b = some y) : (st.store x v).mem y = st.mem y := by
+  have hne : x ≠ y := fun h => (hF s x hc hk).2 b hD (h ▸ St.access_meets hy)
+  simp [St.store, updI, Ne.symm hne]
+
 /-- The store rule with a kept cell: the cell's fact survives the store. -/
 theorem OkI.storeKeepsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {s a : Nat} {v : Opd}
     {y : Int} {q : Val → Prop} (hc : fn.Cell s y) (hk : R.escapeAsked = false ∨ ¬ e.E s) (hD : ¬ e.D a s)
@@ -57,6 +65,37 @@ theorem OkI.loadReadsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} 
     {q : Val → Prop} (hx : ∀ st, A st → st.access a = some y) :
     OkI R P fn e (fun st => A st ∧ CellHolds y q st) (.load r a) (fun st => q (st.reg r)) :=
   .load fun st ⟨hA, hq⟩ _ => ⟨y, hx st hA, by simp [St.set, upd]; exact hq⟩
+
+/-- A field place holds register `r`'s value: memory at `y` equals `r`. -/
+def FieldHolds (y : Int) (r : Nat) : Assn := fun st => st.mem y = st.reg r
+
+/-- The load rule that records a field place: after `r := load a`, the cell `a` reached holds `r`'s value. -/
+theorem OkI.loadRecordsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {r a : Nat} {y : Int}
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → st.access a = some y ∧ Q (st.set r (st.mem y))) :
+    OkI R P fn e A (.load r a) (fun st => Q st ∧ FieldHolds y r st) :=
+  .load fun st hA hF => by
+    obtain ⟨hx, hQ⟩ := h st hA hF
+    exact ⟨y, hx, hQ, by simp [FieldHolds, St.set, upd]⟩
+
+/-- The store rule with a field place: a store to a cell of a kept slot `s`, through a register the escape set
+derives from `s`, keeps a field place reached through a register it does not derive from `s`. -/
+theorem OkI.storeKeepsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {s a b r : Nat} {v : Opd}
+    {y : Int} (hk : R.escapeAsked = false ∨ ¬ e.E s) (hD : ¬ e.D b s)
+    (h : ∀ st, A st → Fence fn e R.escapeAsked st → ∃ x, fn.Cell s x ∧ st.access a = some x ∧
+      st.access b = some y ∧ Q (st.store x (v.eval st))) :
+    OkI R P fn e (fun st => A st ∧ FieldHolds y r st) (.store a v) (fun st => Q st ∧ FieldHolds y r st) :=
+  .store fun st ⟨hA, hy⟩ hF => by
+    obtain ⟨x, hc, hx, hb, hQ⟩ := h st hA hF
+    refine ⟨x, hx, hQ, ?_⟩
+    simp only [FieldHolds] at hy ⊢
+    rw [slot_store_misses_field hF hc hk hD hb]
+    exact hy
+
+/-- The load rule from a field place: a second load of the place reads the value the first load recorded. -/
+theorem OkI.loadReadsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} {r r' a : Nat} {y : Int}
+    (hx : ∀ st, A st → st.access a = some y) :
+    OkI R P fn e (fun st => A st ∧ FieldHolds y r st) (.load r' a) (fun st => st.reg r' = st.reg r) :=
+  .load fun st ⟨hA, hy⟩ _ => ⟨y, hx st hA, by simp [St.set, upd]; exact fun _ => hy⟩
 
 /-- The join: an arm's interval implies the hull of both arms'. -/
 theorem CellIn.hullLeft {y lo₁ hi₁ lo₂ hi₂ : Int} {st : St} (h : CellIn y lo₁ hi₁ st) :

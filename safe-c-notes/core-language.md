@@ -1354,6 +1354,37 @@ conversions of the same source) takes 28 keys at 10 sites and gains 21
 keys at parson's allocator macros, which are not checked. Next:
 `within-fails` subscripts (776 keys at db7fcd9).
 
+Field places (F5's memory part, strict tier, 2026-12-17): a scalar
+load through a pointer that no slot's address derives keys its value
+by the pointer's variable, a constant offset (a chain of `add`/`sub`
+of constants, `AddressOf`) and the type, and a second load of the key
+reads that value. One test drops a place against each instruction's
+may-write value (D4): a store to a kept slot's cell writes no field
+place (Lean `slot_store_misses_field`, `OkI.storeKeepsField`); every
+other store, a store to a non-register address and every call drop
+them all; a new value of the base drops the places on it; the join
+names a place like a cell and drops one whose base is the block's own
+name. An `add` of 0 keeps the pointer's offset term (Lean
+`op_add_ptr_zero`), which `(p + off)[0]` needs. Each write the
+lowering does not make a plain store is a call or stores (atomic and
+bit-field stores, asm and `va_arg` are calls; aggregate assignment is
+a store or a call; a float store through a union is a store), so it
+drops the places; a bit-field store between a test and a
+use (`bitfield_between`) stays lost where the old prover keeps the
+other field. Census against c06be24's run: 434 lost keys gone at 120
+sites (280 subscript, the cJSON `buffer_at_offset(buffer)[0]` group
+among them; 84 bounds-check; 63 term-step; 6 member; 1 deref); 13 new
+gained keys, each a test and a use reading the same place with no
+store or call between (jsmn.h:126-131, zlib inflate.c:690-765,
+parson.c:1195, safe-c-term-step-field.c:99 where the old prover's path
+takes one arrow). A throwaway prototype that never drops a place
+(unsound) took 456: about 22
+keys wait on finer may-write sets. Three fences have no test that fails
+without them: a field place's base derived from no slot (a kept
+pointer to a slot makes the slot escape, so no program found reaches
+it), `define`'s drop of the places on a redefined base, and the join's
+drop of a place whose base is the block's own name.
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.

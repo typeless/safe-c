@@ -437,6 +437,10 @@ theorem step_narrow_toInt {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → 
 theorem wrap_wrap_add (y z : Int) : wrap (wrap y + z) = wrap (y + z) := by
   simp only [wrap, M]; omega
 
+/-- An `add` of 0 to a pointer gives the same pointer, so the sum keeps the pointer's offset term. -/
+theorem op_add_ptr_zero {a lo hi : Int} : Op.apply .add (.ptr a lo hi) (.int 0) = some (.ptr a lo hi) := by
+  simp [Op.apply]
+
 /-- Two `add`s whose amounts sum to 0 bring a null or a pointer back to its address, so the result is null exactly
 when the first value is: an `add` at net offset 0 keeps its value's guards. -/
 theorem op_add_net_zero {v w u : Val} {y z : Int} (hv : v = .int 0 ∨ ∃ a lo hi, v = .ptr a lo hi)

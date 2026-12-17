@@ -152,6 +152,21 @@ which is K1's shape. Regions are symbolic, so the prover's keep of
 store arm: "Another field of the same object is other bytes") is in the
 model and proven.
 
+## Surface comparison: the place key (2026-12-17)
+
+Trigger (a) and (c), for field places (F5's memory part). Candidates:
+K1', one `Cells` map keyed by `variant<Cell, FieldPlace>`; K2, a second
+`FieldCells` map. Verdict: K1'. With the join naming a disagreeing
+place, K2 restates `State::operator==`, `define`'s erase by held value,
+the join and widen for the second map (an omitted restatement compiles
+and is unsound or silently empty), where K1' covers both kinds at each
+site. The per-register address is one sum (`SlotAt` or `FieldAt`), as
+a slot offset and a field offset exclude each other. The drop rule
+keeps D4's shape: one test of a place against the may-write value
+(`CellWrite`, `AnyWrite`). The design attorney cut the
+volatile/atomic exclusion: the lowering never emits a `load` of such a
+type.
+
 Left unproven by the model: that the prover drops at least what the
 model drops at each statement, that its escape set covers the model's
 (the prover also keeps a set per state, `State::Escaped`), and that each
