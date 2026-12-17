@@ -1634,7 +1634,9 @@ so its range gives `length <= 2^61`, `length + 1` does not wrap, and
 `copy[length]` lies inside `new_bytes(length + 1)`'s count. A record
 stays after its release; the census does not change with it. Still
 lost in vec.h: :102 and :103 (a `ne 0` edge gives no lower bound), :67
-and :68 (P3), and :75 and the rest of :62 (a second read of the field
+and :68 (the call to `free` erased `v->len`; :67 is taken by the call
+row below, and :68 stays lost: `calloc` erases the place between the
+two reads of `v->len`, and `len <= len * 2 + 8` is not proven), and :75 and the rest of :62 (a second read of the field
 whose `narrow` fails `within`, so the null test shows only its own
 register: the "same product" cause above; :75 is taken by the
 held-size narrow below, and :62's memcpy stays lost).
@@ -1685,6 +1687,43 @@ df44027's run (tmp.4vBs25EyCX → tmp.pFQxmk3per): 156 lost keys gone (per TU: s
 jsmn.h, puff.c), 0 new lost, 0 new gained, unproven 17; lost keys in
 accepted programs 275 → 262. safe-c-core-bounds-check.c's pinned lost
 keys at `fill_nullable` and `pass_ints_or_null` are proven now.
+
+Call rows (design 10, 2026-12-17): a `call` carries a row, what it
+writes besides the callee's own state: `Any`, every call until now,
+or `Errno`, printed `writes errno library-fact`, which the lowering
+gives a direct call of the library's `free` (`FD->getName()` and
+`isWrittenByLibrary`, as the old prover's `libcWrites` asks). An
+`Errno` call clears ZeroWithin and keeps every frame slot and every
+field place but one whose base has no known bounds wider than an
+`int` (trusted link 6, the call row; link 3a). Lean
+`step_call_frame`: a call of a function with no body that writes only
+W keeps every register but its result and every cell outside W. This
+is option 1 of the CBPV exploration (user, 2026-12-17: "option 1 is
+agreed per your recommendation"); `_Take` lowers to a load and two
+stores, so it needs no row. Rejected (surface comparison of
+2026-12-17 under Decisions): erasing every place that fits in an
+`int` (misses pool.h's `uint32_t` fields, 20 keys), and the old
+prover's `*p`/`p->f` rule (unsound, with ownership off, for a
+struct cast from `__error()`); before the comparison, erasing by offset (`Offset +
+size <= sizeof(int)`: a base term before errno with a larger offset
+reaches it). Cut after the comparison (design attorney, 2026-12-17):
+keeping a place wider than an `int` whatever its base (it kept `*w`
+for `long *w = (long *)__error()`), and reading an or-null base's
+bounds; with both cut the census is unchanged (tmp.rJO1kKCVC6 →
+tmp.RkNN5EQChh, equal key sets). Census against 9261733's run
+(tmp.pFQxmk3per → tmp.rJO1kKCVC6): 52 lost keys gone (inv-write 50,
+subscript 2: vec.h:67 in 17 TUs, text.h:157 in 10, pool.c:6 and
+vec.h:128 in 2 each, nine pool programs in attack4 in 2 each, three
+lit programs), 0 new lost, 0 new gained, unproven 17; lost keys in
+accepted programs 262 → 238. It equals a throwaway that keeps every
+field place across `free` (tmp.xeb2Ao5pAH). "0 new gained" is the
+census's: the design attorney's probes show keys the row gains, each
+in a program another check rejects or with its place outside the row
+under links 3a and 6 (y5, y7, m5, m15). Open: a field of a 4-byte
+struct reached through a parameter (`struct one { unsigned used; }`,
+`p->used`) is erased across `free`, a lost key in a correct program
+the old prover proves; the base's bounds are one `int`, as errno's
+are. Not in the census; it gets a fix before cut-over.
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -1806,6 +1845,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NonNull holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
+| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 
@@ -1852,6 +1892,23 @@ itself is the `term-assign` check's.
    -fbounds-safety -fnullability-safety -fnullability-default=nonnull
    -include safec.h -I clang/lib/Headers`). So this premise holds only with ownership on: a
    static-bounds verdict from a build with ownership off is not sound.
+3a. No access through a pointer into a block passed to `free`: the
+   allocator reuses and writes a freed block (C3), so a fact on a place
+   kept across a `call ... writes errno` needs it, as link 3's facts
+   kept across an unknown write need theirs. It is a premise of the
+   main theorem; Safe C's ownership rules are meant to keep it.
+   Sampled 2026-12-17 (safe-c-notes/probe-free-row-dangling.c, run
+   with `clang -fsafe-c -fsyntax-only -mllvm -safe-c-ownership=true`
+   and `=false`): with ownership on, a read through an alias of a
+   freed pointer ("'q' is read after it was freed"), a callee given an
+   owner and an alias of its block ("'n' is passed to 'free_owner'
+   after it was passed"), and a callee given a struct and a pointer
+   into the block it frees ("two arguments of 'drop' reach the same
+   owner") are rejected; with ownership off all three are accepted.
+   The design attorney's probes add a use of a struct after its block
+   is freed and a use after `_Take`, both rejected with ownership on.
+   Samples, not a class proof; like link 3, the premise holds only
+   with ownership on.
 4. Sema's punning ban: no integer load reads the bytes of a stored
    pointer, and no pointer store overlaps bytes an integer fact reads.
    It is a premise of the theorem for the rule of static-bounds.md:500-502
@@ -1906,8 +1963,70 @@ itself is the `term-assign` check's.
    the C run.
    The list of such
    `assume`s in a function is its trust inventory.
+   And a call's row (design 10): `call free(p) writes errno` says
+   free writes only p's block, the allocator's own state and errno;
+   free may set errno (Gnulib: Mac OS X; glibc before 2.33). The
+   prover keeps every frame slot, and every field place but one whose
+   base has no known bounds wider than an `int`. p's block is never
+   read again (link 3a). The allocator's state is outside each block
+   it hands out (N1570 7.22.3p1: "a pointer to an object disjoint from
+   any other object"), so no place read in bounds of a program object
+   is in it. macOS's `malloc_default_zone()` hands checked code the
+   allocator's zone; with ownership on that program stops at an
+   unimplemented CIR lowering (block pointers), not at an ownership
+   rule, and with ownership off the core keeps no fact on `z->version`
+   across `free` (design attorney's mz.c, 2026-12-18), so the route is
+   open, not fenced. Checked code reaches errno's bytes through an errno
+   function's result (`safec::errnoFunction`), a pointer whose bounds
+   are one `int`, and the prover keeps no place through such a base;
+   a place read in bounds of a wider base is not errno, but for one
+   trusted route. On macOS errno lies inside the thread's `pthread`
+   struct, in its `__opaque` bytes, and a fact on
+   `(&t->__opaque[156])[0]` is kept across `free` through the array's
+   8176-byte bounds (safe-c-notes/probe-free-row-pthread.c: `pick` is
+   a gained key, over errno's byte). Checked code gets a `pthread_t`
+   only from an `__unsafe` function: `pthread_self` has no ownership
+   contract, so `checked_caller` is rejected (with `pick` returning
+   `c[0]`, which hides no ownership error behind a bounds error), and
+   `unsafe_caller` passes the result of an `__unsafe` wrapper, trusted
+   as every `__unsafe` result is. So the premise is that no fact is
+   held on libc's private thread state reached through an `__unsafe`
+   result. Samples, not a class proof (design attorney's p5, p12 and
+   p13, 2026-12-17).
 
 ## Decisions
+
+Surface comparison, 2026-12-17 (design 10, trigger (c): which kept
+places a `call ... writes errno` erases). Candidates: S, erase a field
+place no wider than an `int`; O, the old prover's rule, erase `*p`
+places and keep `p->f` places (a mark the core does not carry, set at
+the lowering's loads and stores); B, erase a field place no wider than
+an `int` whose base has no known bounds wider than an `int`. Verdict:
+B, then S, then O. O is unsound with ownership off (the `-cc1` lit
+mode): Sema accepts `(struct word *)__error()` for a 4-byte struct,
+and the old prover keeps `s->v` across `free` (`same_size_struct` in
+safe-c-core-call-row.c pins the key the old prover proves; with
+ownership on the cast is rejected, "a pointer cast has no ownership
+rule", unless an `__unsafe` function makes it; SemaSafeCBounds.cpp:2595-2602 applies the
+same rule after every `libcWrites` function but `Unknown`, including
+the `strto*` family, which is not probed). S is sound but erases
+narrow places through a wide base (pool.h's `uint32_t` fields, 20
+census keys). B's condition reads bounds the prover already keeps and
+whose overstatement the bounds proofs already exclude; it costs one
+read of prover state in `writes` and one boundary. Its residual: an
+honest 4-byte struct (`struct word *s` from a parameter) is erased as
+the cast one is, and the boundaries (place size and base size at
+`sizeof(int)`), the or-null base, the base with no known value and
+`LengthPlace` are not each pinned by a test. After the verdict the
+design attorney charged two arms of B: keeping a place wider than an
+`int` whatever its base, and reading an or-null base's bounds; both
+were cut with no census change (design 10 under Slices), so the place
+size boundary is gone and an or-null base is erased. Later evidence
+the comparison did not have: B keeps a `char` place over errno's byte
+in a thread's `pthread` struct, which S erases (one byte); a
+`pthread_t` reaches checked code only through an `__unsafe` result, so
+B stays, with that route stated as trusted in link 6 (the session's
+decision, 2026-12-18, not a second comparison).
 
 Surface comparison, 2026-12-16 (D1 and D2 from the dispatch on
 core-language.md at 40cb91f; D3 from the second, on e409781):

@@ -485,6 +485,24 @@ theorem step_narrow_boundsOrNull {P : Prog} {ω : Nat → Int} {fn : Fn} {run : 
   revert h
   cases hp : st.reg p <;> cases hk : n.eval st <;> simp_all [Cond.eval, Opd.eval, St.set, upd]
 
+/-- A `call` of a function with no body whose `impl` writes only the cells `W` names for its arguments and memory
+(its row) keeps every register but its result and every cell outside `W`: a fact on such a place holds after the
+call. -/
+theorem step_call_frame {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → St → Out} {st st' : St} {r f : Nat}
+    {args : List Opd} {impl pre post} {W : List Val → (Int → Val) → Int → Prop}
+    (hf : P.fns f = .ext impl pre post)
+    (hw : ∀ vs m v m', impl vs m = some (v, m') → ∀ y, ¬ W vs m y → m' y = m y)
+    (h : step P ω fn run st (.call r f args) = .ok st') :
+    (∀ q, q ≠ r → st'.reg q = st.reg q) ∧
+      ∀ y, ¬ W (args.map (·.eval st)) st.mem y → st'.mem y = st.mem y := by
+  simp only [step, hf] at h
+  split at h
+  · rename_i v m hi
+    simp only [Out.ok.injEq] at h
+    subst h
+    exact ⟨fun q hq => by simp [St.set, upd, hq], fun y hy => by simp [St.set]; exact hw _ _ _ _ hi y hy⟩
+  · simp at h
+
 /-- A `wrap` inside a sum leaves the sum's `wrap` as it is. -/
 theorem wrap_wrap_add (y z : Int) : wrap (wrap y + z) = wrap (y + z) := by
   simp only [wrap, M]; omega

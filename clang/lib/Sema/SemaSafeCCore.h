@@ -207,11 +207,16 @@ struct Unknown {
 
 using Callee = std::variant<Direct, Indirect, Unknown>;
 
+/// What a call writes besides the callee's own state, a library fact:
+/// any memory, or only errno.
+enum class CallWrites { Any, Errno };
+
 /// r := call f(args).
 struct Call {
   Reg Result;
   Callee Target;
   llvm::SmallVector<Operand, 4> Args;
+  CallWrites Writes = CallWrites::Any;
 };
 
 /// The condition holds here, believed for Why.

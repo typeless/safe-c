@@ -2603,7 +2603,12 @@ private:
     }
     Reg R = newReg(src(CE));
     if (FD) {
-      emit(Call{R, Direct{FD}, Args});
+      emit(Call{R, Direct{FD}, Args,
+                FD->getIdentifier() && FD->isExternC() &&
+                        FD->getName() == "free" &&
+                        safec::isWrittenByLibrary(Ctx, FD)
+                    ? CallWrites::Errno
+                    : CallWrites::Any});
     } else {
       llvm::SmallVector<Operand, 4> WithPointer{*Pointer};
       WithPointer.append(Args.begin(), Args.end());
@@ -2963,6 +2968,8 @@ private:
       operand(I.Args[K]);
     }
     OS << ")";
+    if (I.Writes == CallWrites::Errno)
+      OS << " writes errno library-fact";
   }
   void inst(const Assume &I) {
     OS << "assume ";
@@ -3148,7 +3155,8 @@ struct CellWrite {
 struct AnyWrite {
   llvm::SmallVector<unsigned, 1> Slots;
 };
-using MayWrite = std::variant<CellWrite, AnyWrite>;
+struct ErrnoWrite {};
+using MayWrite = std::variant<CellWrite, AnyWrite, ErrnoWrite>;
 
 /// Where an address register points, as a constant offset in bytes from a
 /// place's root: a slot's start, or a pointer variable that no slot's
@@ -3873,6 +3881,17 @@ private:
     return std::nullopt;
   }
   bool writes(const MayWrite &W, const Place &P) const {
+    if (std::holds_alternative<ErrnoWrite>(W)) {
+      if (std::holds_alternative<Cell>(P))
+        return false;
+      const auto *F = std::get_if<FieldPlace>(&P);
+      if (!F)
+        return true;
+      int64_t IntBytes = Ctx.getTypeSizeInChars(Ctx.IntTy).getQuantity();
+      Value Base = valueOf(*S, F->Base);
+      const PointerValue *Bounds = std::get_if<PointerValue>(&Base);
+      return !Bounds || Bounds->Size.sle(IntBytes);
+    }
     if (!std::holds_alternative<Cell>(P))
       return std::holds_alternative<AnyWrite>(W);
     const Cell &C = std::get<Cell>(P);
@@ -4164,7 +4183,10 @@ private:
   }
   void inst(const Call &I) {
     S->ZeroWithin.clear();
-    dropWritten(AnyWrite{});
+    if (I.Writes == CallWrites::Errno)
+      dropWritten(ErrnoWrite{});
+    else
+      dropWritten(AnyWrite{});
     define(I.Result, {});
   }
   void inst(const Assume &I) {
