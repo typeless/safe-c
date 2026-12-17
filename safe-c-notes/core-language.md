@@ -479,6 +479,13 @@ its counter-design taken; round 2: MINIMAL once one clause was cut):
   change lets it build, the core's unproven check stops it there
   ("unproven bounds check reached code generation"), so the exception
   can reject a program but never lets an access through unchecked.
+  Second exception, decided by the user 2026-12-17 ("option 1 (a lost
+  key where the old prover's proof is wrong does not count) agreed"):
+  a lost key where the old prover's proof is wrong does not count; each
+  such key is listed with its cause. The
+  first is `count_or_null_unranged` (safe-c-core-nullable.c, review
+  round 71): `if (n < 100) return table[n];` with a null p and a
+  negative n reads outside `table`.
 - Order: the harness with the prover that proves nothing (every
   old-proven key prints lost: the count to close); then the fact
   domain, after the design attorney and a surface comparison with the
