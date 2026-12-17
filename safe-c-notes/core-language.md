@@ -1762,6 +1762,36 @@ is not in `bigger`'s block; and `r = x * 2; a[r - x]` under `x <= 3`
 is lost in a correct program (the rule gives `x <= r`, not `r - x <=
 3`).
 
+Sums and differing edges (design 12, 2026-12-18): `r = add x, y` with
+both operands registers, whose least and greatest sums (from lo and hi
+in the state) stay within r's type, adds `r - x` within y's bounds and
+`r - y` within x's (Lean `op_add_exact`: such an `add` does not wrap),
+so text.h's `t->len <= need` holds for `need = t->len + n`. And on the
+`ne` edge of an integral comparison, an order between the operands
+that the state already proves becomes strict (Lean `ne_le_lt`), so `n
+!= 0` with n unsigned is `n >= 1` and vec.h's `v->p[v->len - 1]` after
+`v->len == 0` is proven; a pointer comparison gets no such fact. Lit
+safe-c-core-sum.c and safe-c-core-ne-edge.c: a build without the `ne`
+rule loses `last` and `below`; one without the sum's wrap guard proves
+`may_wrap`'s out-of-bounds `a[x]`; one without the two upper bounds
+loses `sum_below` and `sum_below_right`, and one without any loses
+`sum_right` (each an accepted program the old prover proves; design
+attorney's p_a, p_c, p_d). Census against design 11's run
+(tmp.QfqKo5OrI5 → tmp.xAJfcdqWFx, the sum rule; → tmp.UJk9u6k2yc,
+both): 12 lost lines gone (text.h:152 10 times,
+safe-c-static-bounds-accept.c:288, lz4.c:1525), then 86 (vec.h:102 17
+times and :103 16, ini.c:131 17, parson.c, puff.c, stb_image.h and lit
+programs), 0 new lost, census gained keys unchanged; lost lines in
+accepted programs 225 → 218 → 186. Open: text.h:56, :165, :166 and
+:187-189 need, by reading, a fact over three terms (`from + n <=
+s.len` from `n <= s.len - from`), which a difference bound cannot
+hold; text.h:158 is vec.h:68's memcpy; heatshrink_decoder.c:314:33
+`hsd->buffers[hsd->input_index++]`; and a loop `for (i = 0; i != n;
+i++) a[i]` (by reading, its `ne` edge proves `i < n` only where `i <=
+n` is kept around the loop). Gained in probes, true facts in programs
+the old prover rejects: `c.p[0]` after `n == 0` returns (w8), and sums
+of two operands at most SIZE_MAX / 2 (p_edge, p_edge2).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -1884,6 +1914,8 @@ covers it, or with the gap stated beside the verdict it gives.
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
+| `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
+| `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 

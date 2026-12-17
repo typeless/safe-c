@@ -4043,6 +4043,29 @@ private:
           S.reset();
       }
     }
+    if (S && K && *K == Arith::Add && std::holds_alternative<Reg>(I.LHS) &&
+        std::holds_alternative<Reg>(I.RHS)) {
+      std::optional<Term> X = term(I.LHS), Y = term(I.RHS);
+      std::optional<Interval> Range = typeRange(Ctx, I.Type);
+      if (X && Y && std::holds_alternative<unsigned>(*X) &&
+          std::holds_alternative<unsigned>(*Y) && Range && Range->Lo &&
+          Range->Hi) {
+        unsigned XV = std::get<unsigned>(*X), YV = std::get<unsigned>(*Y);
+        std::optional<llvm::APInt> LX = lo(*S, XV), HX = hi(*S, XV),
+                                   LY = lo(*S, YV), HY = hi(*S, YV);
+        bool LoOverflow = false, HiOverflow = false;
+        if (LX && HX && LY && HY) {
+          llvm::APInt Least = LX->sadd_ov(*LY, LoOverflow);
+          llvm::APInt Greatest = HX->sadd_ov(*HY, HiOverflow);
+          Term Sum(I.Result.Id + 1);
+          if (!LoOverflow && !HiOverflow && Range->Lo->sle(Least) &&
+              Greatest.sle(*Range->Hi) &&
+              (!le(*S, Sum, Term(XV), *HY) || !le(*S, Term(XV), Sum, -*LY) ||
+               !le(*S, Sum, Term(YV), *HX) || !le(*S, Term(YV), Sum, -*LX)))
+            S.reset();
+        }
+      }
+    }
     if (!Source || !S)
       return;
     Shift Sh{I.Result.Id + 1, std::get<unsigned>(*Source), Step, I.Type};
@@ -4400,6 +4423,12 @@ private:
                                     std::pair(Branch->Else, negation(C.Kind))}) {
           std::optional<State> E = S;
           if (E && Facts && !compare(*E, Kind, *X, *Y))
+            E.reset();
+          llvm::APInt Zero0(ProofBits, 0),
+              MinusOne = -llvm::APInt(ProofBits, 1);
+          if (E && Facts && Kind == Cmp::Ne &&
+              ((provesLE(*E, *X, *Y, Zero0) && !le(*E, *X, *Y, MinusOne)) ||
+               (provesLE(*E, *Y, *X, Zero0) && !le(*E, *Y, *X, MinusOne))))
             E.reset();
           if (E && X && Y && C.Type->isPointerType() && Kind == Cmp::Ne &&
               !compare(*E, Kind, *X, *Y))

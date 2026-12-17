@@ -543,6 +543,22 @@ theorem op_mul_scaled_ge {x k : Int} {v : Val} (hx : 0 ≤ x) (hk : 1 ≤ k) (hf
   simp only [wrap, M] at hfit ⊢
   omega
 
+/-- An `add` of two values whose sum does not wrap is their sum: the prover's fact that the sum less one
+operand lies within the other operand's bounds. -/
+theorem op_add_exact {x y : Int} {v : Val} (hlo : -M ≤ x + y) (hhi : x + y < M)
+    (h : Op.apply .add (.int x) (.int y) = some v) : v = .int (x + y) := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  generalize x + y = z at hlo hhi ⊢
+  simp only [wrap, M] at hlo hhi ⊢
+  congr 1
+  omega
+
+/-- On the edge where two integers differ, an order between them that holds is strict: the prover's fact
+that `x - y ≤ -1` on a `ne` edge where `x - y ≤ 0`. -/
+theorem ne_le_lt {x y : Int} (hne : x ≠ y) (hle : x - y ≤ 0) : x - y ≤ -1 := by
+  omega
+
 /-- `terminated` holds for any pointer at the same address whose bounds reach as far: it reads the cells from
 the address up, so a window that starts at the address and ends at or past the first pointer's end holds the
 same 0. A full-size `narrow` and the prover's check of a literal's pointer are this case. -/
