@@ -725,7 +725,24 @@ counter-design taken), on top of increment 1:
   it; `add` and `sub` with a constant add the equality when the facts
   show no wrap (:84-90).
 - Loops: widening at a loop head to the bounds the function's
-  comparisons state, then dropped (:64-78).
+  comparisons state, then dropped (:64-78); a fact keeps the old
+  bound where the new one is as tight or tighter, so the widened state
+  is implied by both and each fact can only rise or go. Before the
+  sweeps, each loop reaches its own fixpoint before the blocks after
+  it run: a visit starts the head from its entry arms alone, runs the
+  loop's blocks in reverse postorder with each inner loop visited the
+  same way, joins all arms, widens once this visit changed the head
+  twice, and ends when the head's state and the name values stay the
+  same. A back arm left from an earlier visit is never joined with a
+  new entry: in a sweep an inner head joined the back arm computed
+  under the outer index's previous value, and the hull dropped the
+  index's bound (wc.c `argv[i]`). Visits stop after as many block runs
+  as 64 sweeps; the sweeps then run as before, and the states are
+  final only after a sweep that changes nothing. Each outer pass
+  visits its inner loops again, so the visits' cost grows with nesting
+  depth (fz-14-3.c `main` reaches the cap and is left to the sweeps).
+  A function where a walk back from a loop's back arm reaches a block
+  before the head (irreducible control flow) gets the sweeps alone.
 - Pointers: increment 1's value and verdict stay: an offset interval
   taken at the register's definition from the facts in force there,
   and a constant size (the old prover also needs the offset provable

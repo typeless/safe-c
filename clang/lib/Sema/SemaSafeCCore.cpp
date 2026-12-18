@@ -3134,7 +3134,8 @@ static_assert(65 - __builtin_clzll(LargestObjectBytes) <= FactBits,
               "a count source's range must be a fact the prover keeps");
 
 /// The most passes over the blocks before the prover gives the function no
-/// proven verdict.
+/// proven verdict; also the most block runs, counted in passes, that the loop
+/// visits take before the passes start.
 constexpr unsigned MaxSweeps = 64;
 
 /// The most nested steps of design 13's linear proof (an expansion, a
@@ -3471,7 +3472,7 @@ public:
             LoopHead[Sc] = true;
         }
     findEscapes();
-    bool Ok = dominanceHolds(Order, Rank) && fixpoint(Order);
+    bool Ok = dominanceHolds(Order, Rank) && fixpoint(Order, Rank);
     std::vector<Verdict> Verdicts;
     for (const Block &B : F.Blocks)
       for (const Instruction &I : B.Insts)
@@ -3677,14 +3678,88 @@ private:
     return true;
   }
 
-  bool fixpoint(const std::vector<unsigned> &Order) {
+  bool fixpoint(const std::vector<unsigned> &Order,
+                const std::vector<unsigned> &Rank) {
+    const unsigned Budget = MaxSweeps * Order.size();
+    unsigned Runs = 0;
+    std::vector<unsigned> Enclosing(F.Blocks.size(), ~0u);
+    bool Reducible = true;
+    for (auto H = Order.rbegin(); Reducible && H != Order.rend(); ++H) {
+      if (!LoopHead[*H])
+        continue;
+      llvm::SmallVector<unsigned, 8> Work;
+      for (unsigned P : Preds[*H])
+        if (Rank[P] >= Rank[*H] && P != *H)
+          Work.push_back(P);
+      while (Reducible && !Work.empty()) {
+        unsigned X = Work.pop_back_val();
+        while (Enclosing[X] != ~0u && Enclosing[X] != *H)
+          X = Enclosing[X];
+        if (X == *H || Enclosing[X] == *H)
+          continue;
+        if (Rank[X] < Rank[*H]) {
+          Reducible = false;
+          break;
+        }
+        Enclosing[X] = *H;
+        llvm::append_range(Work, Preds[X]);
+      }
+    }
+    std::vector<llvm::SmallVector<unsigned, 4>> Body(F.Blocks.size());
+    llvm::SmallVector<unsigned, 4> Outermost;
+    for (unsigned B : Order)
+      (Enclosing[B] == ~0u ? Outermost : Body[Enclosing[B]]).push_back(B);
+    auto Settle = [&](auto &Self, unsigned B) -> bool {
+      if (!LoopHead[B]) {
+        std::optional<State> I =
+            B == Order[0] ? std::optional<State>(State{}) : join(B, Preds[B]);
+        if (I != In[B]) {
+          In[B] = std::move(I);
+          ++Changes[B];
+        }
+        runBlock(B);
+        return ++Runs <= Budget;
+      }
+      llvm::SmallVector<unsigned, 2> Entry;
+      for (unsigned P : Preds[B])
+        if (Rank[P] < Rank[B])
+          Entry.push_back(P);
+      std::optional<State> I = join(B, Entry);
+      bool NamesMoved = false;
+      for (unsigned VisitChanges = 0;;) {
+        if (I != In[B]) {
+          In[B] = std::move(I);
+          ++Changes[B];
+          ++VisitChanges;
+        }
+        runBlock(B);
+        if (++Runs > Budget)
+          return false;
+        for (unsigned M : Body[B])
+          if (!Self(Self, M))
+            return false;
+        I = join(B, Preds[B]);
+        if (I && In[B] && VisitChanges >= 2)
+          I = widenAt(B, *In[B], std::move(*I));
+        bool Moved = std::exchange(NameValuesChanged, false);
+        NamesMoved |= Moved;
+        if (!Moved && I == In[B]) {
+          NameValuesChanged = NamesMoved;
+          return true;
+        }
+      }
+    };
+    if (Reducible)
+      for (unsigned B : Outermost)
+        if (!Settle(Settle, B))
+          break;
     for (unsigned Sweep = 0;; ++Sweep) {
       if (Sweep == MaxSweeps)
         return false;
       bool Changed = false;
       for (unsigned B : Order) {
         std::optional<State> I =
-            B == Order[0] ? std::optional<State>(State{}) : join(B);
+            B == Order[0] ? std::optional<State>(State{}) : join(B, Preds[B]);
         if (I && LoopHead[B] && In[B] && Changes[B] >= 2)
           I = widenAt(B, *In[B], std::move(*I));
         if (I != In[B]) {
@@ -4870,10 +4945,10 @@ private:
   /// same operand keeps it; any other cell held on every arm holds B's name
   /// for it, which takes each arm's operand there. Facts on B's names from an
   /// earlier visit are dropped before the hull, unless the arm's cell still
-  /// holds the name.
-  std::optional<State> join(unsigned B) {
+  /// holds the name. The edges joined are those from the blocks in From.
+  std::optional<State> join(unsigned B, llvm::ArrayRef<unsigned> From) {
     llvm::SmallVector<const State *, 4> Arms;
-    for (unsigned P : Preds[B])
+    for (unsigned P : From)
       if (auto It = Out.find({P, B}); It != Out.end() && It->second)
         Arms.push_back(&*It->second);
     if (Arms.empty())
@@ -5150,8 +5225,9 @@ private:
   }
 
   /// New widened against Old at loop head B: a cell keeps its operand only
-  /// where both hold it, else B's name; a fact that weakened rises to the next
-  /// threshold for its two variables, or is dropped.
+  /// where both hold it, else B's name; a fact keeps Old's bound where New's is
+  /// as tight or tighter, and a fact that weakened rises to the next threshold
+  /// for its two variables, or is dropped.
   State widenAt(unsigned B, const State &Old, State New) {
     State Before = Old;
     for (auto It = New.Cells.begin(); It != New.Cells.end();) {
@@ -5175,8 +5251,10 @@ private:
       for (auto &[K, C] : Now) {
         std::optional<llvm::APInt> Bound =
             boundOf(Was, factLeft(K), factRight(K));
-        if (Bound && C.sle(*Bound))
+        if (Bound && C.sle(*Bound)) {
+          C = *Bound;
           continue;
+        }
         std::optional<llvm::APInt> Next;
         if (Bound)
           if (auto T = Thresholds.find(K); T != Thresholds.end())
