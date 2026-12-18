@@ -633,6 +633,11 @@ theorem guarded_kept {v w : Val} {G G' : Prop} (hg : v.toInt ≠ 0 → G) (hvw :
     w.toInt ≠ 0 → G' :=
   fun h => hG (hg (hvw ▸ h))
 
+/-- A set stores only the facts the state does not give: a fact `P` the state gives holds on every path, so
+wherever the key's value is not 0, and reading the set with the state's facts loses nothing sound. -/
+theorem guarded_given {v : Val} {P : Prop} (hP : P) : v.toInt ≠ 0 → P :=
+  fun _ => hP
+
 /-- Two operations of one kind on equal operands give equal results: one numbered term serves both registers. -/
 theorem op_apply_same {o : Op} {a b v w : Val} (hv : Op.apply o a b = some v) (hw : Op.apply o a b = some w) :
     v = w := by

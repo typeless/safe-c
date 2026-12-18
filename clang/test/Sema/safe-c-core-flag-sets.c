@@ -1,7 +1,8 @@
 // A register or a name keeps the facts that hold wherever its value is not 0:
 // a stored comparison's value has the state with the comparison, and a join
 // gives a flag's name the hull of its arms, an arm that sets it to 0 giving
-// none. A branch where the value is not 0 adds its facts.
+// none. A branch where the value is not 0 adds its facts. A join closes each
+// arm's facts with the key's set, and keeps a key only where every arm has it.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
@@ -128,5 +129,35 @@ int stored_false_on_its_only_path(const unsigned char *__counted_by(n) p,
     f = (i < n);
   if (f)
     return p[i];
+  return 0;
+}
+
+int bound_closed_from_an_arm_and_the_set(const char *__counted_by(n) p,
+                                         size_t n, size_t a, size_t b, int x) {
+  int f = (a < b);
+  if (x) {
+    if (b >= n)
+      return 0;
+  } else {
+    if (a >= n)
+      return 0;
+  }
+  if (!f)
+    return 0;
+  return p[a];
+}
+
+int loop_reentered_by_a_goto(unsigned k) {
+  int a[4] = {0};
+  unsigned i = 0;
+again:
+  while (k--) {
+    _Invariant(i <= 3);
+    a[i] = 1;
+    if (k == 5) {
+      i = 2;
+      goto again;
+    }
+  }
   return 0;
 }

@@ -72,6 +72,12 @@ assumption and each obligation a statement.
   per rule, a main theorem, an accepted program, a hole, no `sorry`.
 - C9 (R-class, cir-prover.md:94-116): a correction that must be
   repeated at every kill site is one fix at the enforcement point.
+- C10 (user, 2026-12-18: "the four elements avoid a suboptimal
+  design/implementation", then "yes" to the prover avoiding avoidable
+  work): the prover does no work that a cheaper step with the same
+  verdicts would replace, such as copying facts it then discards. This
+  bounds no check time; it applies where a measured cost has such a
+  step.
 
 ## Where to lower from (measured 2026-12-16, build.noindex at 667c832)
 
@@ -1941,12 +1947,28 @@ safe-c-static-bounds-reject.c:1510, lz4.c x8, stb_image.h:5474 x2);
 gained keys 28249 -> 28251: safe-c-guarded-facts-reject.c:162 (a ninth
 flag, past the old cap) and :189 (a flag also written from a call), both
 correct programs. Lost lines in accepted programs 123 -> 97. Cost: the
-non-corpus TUs check in 75.9 s against 48.7 s at 61ed711 (inflate.c 14.1
-s against 5.7 s, lz4.c 14.3 s against 7.5 s). The cost has no
-requirement to meet: a variant with the same keys in 48.0 s
-(tmp.tMYLLdx7LX; sets that store only the facts the state does not give,
-and a carried key joined per fact over any arm) is held on the local
-branch d15-cost-held until a check-time bound is stated. Lit
+non-corpus TUs checked in 75.9 s against 48.7 s at 61ed711 (inflate.c
+14.1 s against 5.7 s, lz4.c 14.3 s against 7.5 s); timed per step, the
+join took 5.4 of inflate.c's 7.4 added seconds, copying each arm's whole
+state, every set included, once per key. Under C10: a join's set keeps
+only the facts its bounds do not give (`impliedBy`, Lean
+`guarded_given`), and its key stays, so a key with no entry still means
+no set; `assume` takes the sets apart from the state, so the store and
+the join copy only the bounds. User CPU, inflate.c and lz4.c, measured
+by the design attorney: 12.54 and 13.19 s pushed, 7.91 and 9.72 s with
+both, 9.96 and 11.17 s with the copies cut alone; with the join's
+filter, cutting the copies saves 0.24 s on inflate.c and 0.25 s on
+stb_image.c. Non-corpus wall time 62.1 s against 78.0 s pushed in one
+run (with the store filter below). Census tmp.yoPp1rhoUN has the same
+keys, and 7813 fuzz and lit files give the same output. A store keeps
+its full set: filtering it there saved nothing measured, since the next
+join filters it. Two cheaper joins lost keys and were dropped: a carried
+key's set joined per fact (lost s1955.c's `p[a]`: it skips the join's
+names and keeps an arm whose facts contradict the set) and a key carried
+over any arm (lost safe-c-loop-invariant-reject.c:180 and lwrb.c:837).
+widenAt widens a set only against the old set, so a fact the old bounds
+gave is dropped from the new set (1 fact on inflate.c, 2 on lz4.c, no
+key). Lit
 safe-c-core-compare-value.c, -flag-sets.c and -eq-threshold.c hold the
 keys and the negatives (an operand written between the test and the
 branch, a fact from the previous iteration, a flag set on the other
@@ -2555,11 +2577,16 @@ name's set only where some arm narrows (`Narrower`; the guarded-facts.md
 rejection of "storing a G only where stronger than D", and no key
 changes without it) and define's two erasures of `ComparedBy` (a
 register is defined by one instruction; an instrumented census never
-reached them). UNCITED and held on d15-cost-held, since no requirement
-bounds check time: sets that store only what the state does not give, a
+reached them). Held on d15-cost-held as UNCITED, since no requirement
+covered check time: sets that store only what the state does not give, a
 carried key over any arm joined per fact, and `assume` taking the sets
-apart from the state; they cut the non-corpus check time from 75.9 s to
-48.0 s with the same keys (48.7 s at 61ed711). Findings built:
+apart from the state (48.0 s against 75.9 s, the same census keys). C10
+(2026-12-18, design attorney round 5): JUSTIFIED, the join's filter and
+`assume` taking the sets apart; UNCITED, the any-arm carry and the
+per-fact join, each of which loses keys pushed proves; OVER-CITED, the
+filter at a store and the erase of an empty set's key. Built as the
+attorney's counter-design. Open: probe w1.c:22, a correct access only
+the any-arm carry proves. Findings built:
 thresholds and facts follow a comparison held as a value through `!= 0`,
 `== 0` and `__builtin_expect` (the `!=` tightening moved into `compare`;
 a conversion takes its source's comparison); a lemma for each comparison
