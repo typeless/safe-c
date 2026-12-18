@@ -3342,23 +3342,24 @@ struct GuardedLE {
 };
 
 /// What the prover knows where a block is reached: the operand each held cell
-/// of a non-escaped slot holds, the facts, the registers a null test shows
-/// non-null (c9), the registers whose first N bytes hold a 0 with no store
+/// of a non-escaped slot holds, the facts, the registers a test against 0
+/// shows not 0 (c9's non-null pointers, and integers: Lean's Cond.ne r 0),
+/// the registers whose first N bytes hold a 0 with no store
 /// or call since that was assumed, the terms an assume read through a held
-/// cell gave bytes (null or that many, until NonNull shows them non-null),
+/// cell gave bytes (null or that many, until NotZero shows them non-null),
 /// the comparisons that hold where a guard is non-null, and, for a register
 /// or a name, the facts that hold wherever its value is not 0, or none where
 /// no state has it not 0 (design 15's E2).
 struct State {
   std::map<Place, Term> Cells;
   Facts Bounds;
-  std::set<unsigned> NonNull;
+  std::set<unsigned> NotZero;
   std::map<unsigned, llvm::APInt> ZeroWithin;
   std::map<unsigned, Term> SizedBy;
   std::vector<GuardedLE> Guarded;
   std::map<unsigned, std::optional<Facts>> WhereNotZero;
   bool operator==(const State &O) const {
-    return Cells == O.Cells && Bounds == O.Bounds && NonNull == O.NonNull &&
+    return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
            ZeroWithin == O.ZeroWithin && SizedBy == O.SizedBy &&
            Guarded == O.Guarded && WhereNotZero == O.WhereNotZero;
   }
@@ -3787,7 +3788,7 @@ private:
     if (Known)
       if (const auto *M = std::get_if<MaybeNull>(Known)) {
         for (unsigned G : M->Guards)
-          if (St.NonNull.count(G))
+          if (St.NotZero.count(G))
             return M->Bounds;
         return *M;
       }
@@ -3795,7 +3796,7 @@ private:
     bool Null = L && H && L->isZero() && H->isZero();
     if (auto It = St.SizedBy.find(V); It != St.SizedBy.end() && !Null)
       if (std::optional<PointerValue> P = boundsOf(St, It->second)) {
-        if (St.NonNull.count(V))
+        if (St.NotZero.count(V))
           return *P;
         return MaybeNull{std::move(*P), {V}};
       }
@@ -3860,16 +3861,16 @@ private:
     Tracked.insert(VY);
     return addBound(St.Bounds, VX, VY, N);
   }
-  /// St with V tested non-null: V and, where V may be null or in bounds, its
-  /// guards join NonNull, and the comparisons guarded by any of them hold
+  /// St with V tested not 0: V and, where V may be null or in bounds, its
+  /// guards join NotZero, and the comparisons guarded by any of them hold
   /// (Cond.leOrNull_ne, Cond.leOrNull_bounds); false if they contradict St.
-  bool nonNull(State &St, unsigned V) {
+  bool notZero(State &St, unsigned V) {
     llvm::SmallVector<unsigned, 2> Shown{V};
     Value Before = valueOf(St, Term(V));
     if (const auto *M = std::get_if<MaybeNull>(&Before);
         M && M->nullOrInBounds())
       Shown.append(M->Guards.begin(), M->Guards.end());
-    St.NonNull.insert(Shown.begin(), Shown.end());
+    St.NotZero.insert(Shown.begin(), Shown.end());
     for (const GuardedLE &G : St.Guarded)
       if (llvm::is_contained(Shown, G.Guard) &&
           !compare(St, Cmp::Le, G.LHS, G.RHS))
@@ -3978,7 +3979,7 @@ private:
   void define(Reg R, Value V) {
     unsigned Var = R.Id + 1;
     if (S) {
-      S->NonNull.erase(Var);
+      S->NotZero.erase(Var);
       S->ZeroWithin.erase(Var);
       llvm::erase_if(S->Guarded, [&](const GuardedLE &G) {
         return G.Guard == Var || G.LHS == Term(Var) || G.RHS == Term(Var);
@@ -4572,7 +4573,7 @@ private:
     if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
       std::optional<Term> T = term(B->Pointer);
       if (const auto *Var = T ? std::get_if<unsigned>(&*T) : nullptr; Var && S) {
-        if (!nonNull(*S, *Var))
+        if (!notZero(*S, *Var))
           S.reset();
       }
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
@@ -4602,7 +4603,7 @@ private:
       GuardedLE Record{*Var, *X, *Y};
       if (!llvm::is_contained(S->Guarded, Record))
         S->Guarded.push_back(Record);
-      if (S->NonNull.count(*Var) && !compare(*S, Cmp::Le, *X, *Y))
+      if (S->NotZero.count(*Var) && !compare(*S, Cmp::Le, *X, *Y))
         S.reset();
       return;
     }
@@ -4760,7 +4761,8 @@ private:
         }
       }
       std::optional<unsigned> Tested;
-      if (X && Y && C.Type->isPointerType())
+      if (X && Y &&
+          (C.Type->isPointerType() || C.Type->isIntegralOrEnumerationType()))
         Tested = nullTested(*X, *Y);
       if (Branch->Then == Branch->Else) {
         SetOut(Branch->Then, S);
@@ -4777,8 +4779,17 @@ private:
           if (E && X && Y && C.Type->isPointerType() && Kind == Cmp::Ne &&
               !compare(*E, Kind, *X, *Y))
             E.reset();
-          if (E && Tested && Kind == Cmp::Ne && !nonNull(*E, *Tested))
+          if (E && Tested && Kind == Cmp::Ne && !notZero(*E, *Tested))
             E.reset();
+          if (E && Tested && Kind == Cmp::Ne)
+            if (Term Source = through(Term(*Tested));
+                Source != Term(*Tested) &&
+                provesLE(*E, Term(*Tested), Source,
+                         llvm::APInt(ProofBits, 0)) &&
+                provesLE(*E, Source, Term(*Tested),
+                         llvm::APInt(ProofBits, 0)) &&
+                !notZero(*E, std::get<unsigned>(Source)))
+              E.reset();
           for (const Shift &Sh : Pending)
             if (E)
               if (std::optional<bool> Added = shift(*E, Sh); Added && !*Added)
@@ -5020,10 +5031,11 @@ private:
       }
       Keep(N, Which);
     }
-    for (unsigned V : Arms[0]->NonNull)
-      if (!isNameOf(B, V) &&
-          llvm::all_of(Arms, [&](const State *A) { return A->NonNull.count(V); }))
-        J.NonNull.insert(V);
+    for (unsigned V : Arms[0]->NotZero)
+      if (!isNameOf(B, V) && llvm::all_of(Arms, [&](const State *A) {
+            return A->NotZero.count(V);
+          }))
+        J.NotZero.insert(V);
     for (const auto &Entry : Arms[0]->ZeroWithin)
       if (!isNameOf(B, Entry.first) && llvm::all_of(Arms, [&](const State *A) {
             auto It = A->ZeroWithin.find(Entry.first);
@@ -5185,11 +5197,11 @@ private:
       if (auto O = Old.WhereNotZero.find(Key);
           Set && O != Old.WhereNotZero.end() && O->second)
         Widen(*Set, *O->second);
-    for (auto It = New.NonNull.begin(); It != New.NonNull.end();)
-      if (Before.NonNull.count(*It))
+    for (auto It = New.NotZero.begin(); It != New.NotZero.end();)
+      if (Before.NotZero.count(*It))
         ++It;
       else
-        It = New.NonNull.erase(It);
+        It = New.NotZero.erase(It);
     for (auto It = New.ZeroWithin.begin(); It != New.ZeroWithin.end();)
       if (auto B = Before.ZeroWithin.find(It->first);
           B != Before.ZeroWithin.end() && B->second == It->second)
@@ -5464,6 +5476,9 @@ private:
     case Cmp::Eq:
       return LE(*X, *Y, Zero0) && LE(*Y, *X, Zero0);
     case Cmp::Ne:
+      if (std::optional<unsigned> V = nullTested(*X, *Y);
+          V && S->NotZero.count(*V))
+        return true;
       return LE(*X, *Y, MinusOne) || LE(*Y, *X, MinusOne);
     }
     llvm_unreachable("every comparison is handled");

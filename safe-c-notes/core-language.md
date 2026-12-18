@@ -1338,7 +1338,7 @@ The use's own assume now reaches a term it cannot replace (c12 in
 `increment-4-encodings.md`). An `assume bounds(p, n)` or
 `bounds_or_null(p, n)` whose p is not its own register (a load of a
 held cell, or an unchanged `narrow` of one) records in the state that
-p's term has n bytes from offset zero, null or not as the NonNull set
+p's term has n bytes from offset zero, null or not as the NotZero set
 says. The record lasts until the term or n's term is redefined (Lean
 `Cond.bounds_frame`: a store, a call or a set of another register keeps
 the condition), and a join or a loop head keeps it only where every
@@ -1364,7 +1364,7 @@ held term, and its C9 `bounds_or_null(p, sizeof(T)) single` assume
 now gives it, and the loop-head value of `e`, a node's bytes (lit
 `last_value`). `Cond.bounds_frame` covers the registers an entry
 names; that an entry keyed by a join name survives a join and a loop
-head only where every arm has it rests, as for NonNull, on C10 and
+head only where every arm has it rests, as for NotZero, on C10 and
 the review rounds. The fuzz grammars do not build this shape, so
 their unchanged counts are no evidence for it.
 
@@ -1609,7 +1609,7 @@ same two comparisons as plain `le` assumes, with the same skips (Lean
 `Cond.leOrNull`: p is null or the comparison holds; no type, as in
 Lean). The prover records the comparison under p's term
 (State::Guarded, with no duplicate) and assumes it at once when
-NonNull holds that term; where NonNull gains a term (the `ne` edge of
+NotZero holds that term; where NotZero gains a term (the `ne` edge of
 a null test, `Cond.leOrNull_ne`, or `assume bounds`,
 `Cond.leOrNull_bounds`), one function inserts the term and its guards
 and assumes every comparison recorded under them. A record stays after
@@ -1978,7 +1978,7 @@ branch, a fact from the previous iteration, a flag set on the other
 branch). The erase of a redefined key keeps no key (its mutant passes
 every test): a key the loop defines is absent on the loop head's entry
 arm, so the head drops it; kept with define's other per-register
-erasures (NonNull, ZeroWithin, SizedBy).
+erasures (NotZero, ZeroWithin, SizedBy).
 
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
@@ -2098,13 +2098,14 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume` / `check` lt, le, eq, ne; gt and ge with operands swapped | `.lt`, `.le`, `.eq`, `.ne` | `assume`, `check` | none |
 | `assume` / `check` `bounds(p, n)` | `.bounds p n` | `assume`, `check` | none (BoundsCoreCheck.lean: an accepted `check bounds` after a `narrow`, and its one-past form rejected) |
 | `assume bounds_or_null(p, n)` | `.boundsOrNull p n` | `assume`; `Cond.boundsOrNull_ne` gives `.bounds p n` where `p` is not `.int 0` | `check bounds_or_null` is never proven; the non-null fact is the `ne` edge of a `cond_br` of the guard term against 0 |
-| `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NonNull holds that term or one of its guards; `check le_or_null` is never emitted |
+| `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NotZero holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments point into, as T; that a kept invariant field is outside W is link 6, design 14 |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
 | `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
+| `ne` edge of a `cond_br` of a register against 0, pointer or integer | `Cond.ne r (.lit 0)`: `toInt ≠ 0` for both | `run`'s `cond_br`; `check` of `.ne r 0` | NotZero holds r, and r's conversion source where the facts show the two equal; a `check ne r, 0` is proven from NotZero. Before, an integer whose range holds 0 (a signed `char`) kept no fact |
 | `br`, `cond_br`, `ret` | `br`, `condBr`, `ret` | `OkT` | none |
 | `_Pre` at entry, `_Post` at `ret` and after a call | `Fn.pre`, `Fn.post` | `FnOk`, `OkT .ret`, `call` | none |
 
