@@ -4272,6 +4272,19 @@ private:
           S.reset();
       }
     }
+    if (S && K && *K == Arith::Rem && typeRange(Ctx, I.Type))
+      if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS);
+          X && Y &&
+          provesLE(*S, Term(llvm::APInt(ProofBits, 1)), *Y,
+                   llvm::APInt(ProofBits, 0))) {
+        Term Rem(I.Result.Id + 1);
+        llvm::APInt ZeroBits(ProofBits, 0);
+        Term ZeroTerm(ZeroBits);
+        if (!le(*S, Rem, *Y, -llvm::APInt(ProofBits, 1)) ||
+            (provesLE(*S, ZeroTerm, *X, ZeroBits) &&
+             (!le(*S, ZeroTerm, Rem, ZeroBits) || !le(*S, Rem, *X, ZeroBits))))
+          S.reset();
+      }
     if (S && K && *K == Arith::Add && std::holds_alternative<Reg>(I.LHS) &&
         std::holds_alternative<Reg>(I.RHS)) {
       std::optional<Term> X = term(I.LHS), Y = term(I.RHS);

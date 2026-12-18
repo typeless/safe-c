@@ -123,7 +123,8 @@ theorem St.access_meets {st : St} {a : Nat} {x : Int} (h : st.access a = some x)
   · cases h
 
 theorem Op.apply_meets {o : Op} {a b v : Val} {y : Int} (h : o.apply a b = some v) (hm : v.Meets y) : a.Meets y := by
-  cases o <;> cases a <;> cases b <;> simp [Op.apply] at h <;> subst h <;> simp_all [Val.Meets]
+  cases o <;> cases a <;> cases b <;> simp only [Op.apply] at h <;> (try split at h) <;> cases h <;>
+    simp_all [Val.Meets]
 
 theorem reach_kept (hL : Layout P) {args : List Val} {m : Int → Val} (hargs : ∀ v ∈ args, Clean P esc v)
     (hm : MemClean P esc m) {y : Int} (hy : Reach P args m y) : ∀ h s, ¬ Kept P esc h s y := by

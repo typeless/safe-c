@@ -39,6 +39,8 @@ inductive Op where
   | add
   | sub
   | mul
+  /-- C's `%`: the remainder of the division rounded toward 0; a divisor of 0 is undefined. -/
+  | rem
   /-- A comparison of two integers: 1 where it holds, else 0, as C's. -/
   | lt
   | le
@@ -153,6 +155,7 @@ def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
   | .sub, .int x, .int y => some (.int (wrap (x - y)))
   | .mul, .int x, .int y => some (.int (wrap (x * y)))
+  | .rem, .int x, .int y => if y = 0 then none else some (.int (wrap (x.tmod y)))
   | .add, .ptr a lo hi, .int y => some (.ptr (a + y) lo hi)
   | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
   | .lt, .int x, .int y => some (.int (if x < y then 1 else 0))
@@ -572,6 +575,29 @@ theorem op_sub_exact {x y : Int} {v : Val} (hlo : -M ≤ x - y) (hhi : x - y < M
   generalize x - y = z at hlo hhi ⊢
   simp only [wrap, M] at hlo hhi ⊢
   congr 1
+  omega
+
+/-- `x % y` with a divisor in `(0, M]` is below the divisor, and in `[0, x]` where `x` is not negative: the
+prover's facts on a `rem`. -/
+theorem op_rem_lt {x y : Int} {v : Val} (hy : 0 < y) (hyM : y ≤ M)
+    (h : Op.apply .rem (.int x) (.int y) = some v) :
+    ∃ r, v = .int r ∧ r < y ∧ (0 ≤ x → 0 ≤ r ∧ r ≤ x) := by
+  have hy' : ¬ y = 0 := by omega
+  simp only [Op.apply, hy', ↓reduceIte, Option.some.injEq] at h
+  subst h
+  have hlt := Int.tmod_lt_of_pos x hy
+  have hgt := Int.lt_tmod_of_pos x hy
+  have hw : wrap (x.tmod y) = x.tmod y := by
+    generalize x.tmod y = z at hlt hgt ⊢
+    simp only [wrap, M] at hyM ⊢
+    omega
+  refine ⟨_, rfl, by omega, fun hx => ?_⟩
+  have hn := Int.tmod_nonneg y hx
+  have hy0 : (0 : Int) ≤ y := by omega
+  have hq := Int.mul_nonneg hy0 (Int.ediv_nonneg hx hy0)
+  have hd := Int.emod_add_mul_ediv x y
+  rw [Int.tmod_eq_emod_of_nonneg hx] at hn hw ⊢
+  generalize y * (x / y) = q at hq hd
   omega
 
 /-- A comparison's result is not 0 exactly where the comparison holds: the prover's fact on each edge of a
