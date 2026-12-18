@@ -1904,6 +1904,57 @@ safe-c-core-call-args.c holds the keys (`cleared` for memset) and the
 negatives (a field written by address, a whole struct, a nested struct,
 an array of structs, a byte view in `__unsafe` code).
 
+Facts under a value (design 15, 2026-12-18): the old prover's guarded
+facts (static-bounds.md, Guarded facts), keyed by a value instead of a
+flag. E1: in the block being run, a register that holds a comparison's
+value (1 where it holds, 0 where not) is mapped to the comparison
+(`ComparedBy`, cleared in each run as `Pending`; a register is defined
+by one instruction, so an entry needs no erase within a run), a
+conversion (`Converted`) of such a register takes its entry, and an edge
+that tests a value against 0 follows the map through chains (`!!`,
+`_Bool`, `!f`, `__builtin_expect`), for its facts and for the loop
+head's thresholds (`testedAgainstZero`, shared by `assume` and the
+threshold loop). The tightening of `x != y` to `x <= y - 1` where the
+facts give `x <= y` moved from the branch edge into `compare`, so the
+chain gets it too. E2: `State::WhereNotZero` keeps, for a register or a
+name, the facts that hold wherever its value is not 0, or none where no
+state has it not 0. A store of a value with a comparison in the block
+makes its set: the state with the value assumed not 0. A join gives each
+name of its block the hull of its arms, an arm that sets the name to 0
+giving none and an arm whose operand has a set giving the arm with that
+set; a key from elsewhere that every arm has keeps the hull of its arms
+with the set assumed. An edge where the value is not 0 adds its set
+(`assume`, one function for edges, stores and joins). define drops a
+redefined key and repeats both fact erasures on every set; widenAt
+widens each set against the old one with the thresholds. E3: an equality
+or inequality test gives its two orders as thresholds (`j == 7` keeps `j
+<= 7`). No cap and no liveness drop (design attorney, rounds 1-4). Lean:
+`Op.lt/le/eq/ne` with 0/1 results, `op_lt_ne_zero` and its siblings,
+`guarded_store`, `guarded_arm`, `guarded_arm_zero`, `guarded_kept`,
+`op_add_zero_ne_zero` (a conversion); these state each rule's logical
+step over abstract facts, not the C++ fact arithmetic (hull, widening).
+Census against 61ed711 (tmp.BiUBt169dO -> tmp.VzETPfMjBC): 126 lost keys
+gone, none new (safe-c-guarded-facts-accept.c x26, its reject file's
+eight flags x8, cJSON.c:1748, :1847, :1898, :1928 x19 each,
+safe-c-static-bounds-accept.c:715, :721, :727, :1113 and :1266,
+safe-c-static-bounds-reject.c:1510, lz4.c x8, stb_image.h:5474 x2);
+gained keys 28249 -> 28251: safe-c-guarded-facts-reject.c:162 (a ninth
+flag, past the old cap) and :189 (a flag also written from a call), both
+correct programs. Lost lines in accepted programs 123 -> 97. Cost: the
+non-corpus TUs check in 75.9 s against 48.7 s at 61ed711 (inflate.c 14.1
+s against 5.7 s, lz4.c 14.3 s against 7.5 s). The cost has no
+requirement to meet: a variant with the same keys in 48.0 s
+(tmp.tMYLLdx7LX; sets that store only the facts the state does not give,
+and a carried key joined per fact over any arm) is held on the local
+branch d15-cost-held until a check-time bound is stated. Lit
+safe-c-core-compare-value.c, -flag-sets.c and -eq-threshold.c hold the
+keys and the negatives (an operand written between the test and the
+branch, a fact from the previous iteration, a flag set on the other
+branch). The erase of a redefined key keeps no key (its mutant passes
+every test): a key the loop defines is absent on the loop head's entry
+arm, so the head drops it; kept with define's other per-register
+erasures (NonNull, ZeroWithin, SizedBy).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -2010,7 +2061,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `global` | `global r g` | `global` | none |
 | `op` add, sub, mul | `op r .add/.sub/.mul` | `op`, `opExact` (add) | one width: Lean's `wrap` has no type, signedness or size |
 | `op` div, rem, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
-| `op` with a comparison (a 0 or 1 result) | none | none | Lean's `Cond` is not a value |
+| `op` with a comparison (a 0 or 1 result) | `op r .lt/.le/.eq/.ne` | `op`, `op_lt_ne_zero` and its siblings (design 15) | one width, as add |
 | `narrow` | `narrow r p n` | `narrow` | Lean's narrow passes null through and is UB outside the bounds or on another integer; the C++ prover gives an unproven narrow an unknown result instead, so the lowering's narrows of a `__single` conversion and of array decay or address-of (a base without its object) are outside the theorem where unproven |
 | `load`, `store` of a scalar | `load r a`, `store a v` | `load`, `store`, `storeKeeps` | a cell holds one value: no byte size, no type |
 | `havoc` of an integer | `havoc r` | `havoc` | none |
@@ -2475,3 +2526,42 @@ through `leafAddress`) sets no mark, so its places and a later field
 load's have different keys; the leaf mark that closed the split was cut
 as OVER-CITED (design attorney, round 3), and the split is recorded in
 the design 14 paragraph.
+
+Design 15, 2026-12-18 (facts under a value). Design attorney, round 1:
+the cap of 8 sets and the liveness drop with its dropped state
+OVER-CITED (guarded-facts.md:33-40 allows a cap for the old prover's
+cost and states no bound; no key needs either); cut. A over B (a state
+per flag value, which holds one state at a block a back edge reaches and
+fails the loop-head keys) and A over C (a join term with no sets, which
+fails safe-c-guarded-facts-accept.c:38).
+
+Surface comparison, 2026-12-18 (design 15, trigger (c): what a guarded
+set is keyed by). Candidates: A, a set per flag cell, with a rule per
+store kind; D, a set per term (a register or a join name), made where a
+comparison's value is stored and at a join. Factoring (lower bound,
+ceiling): A (15, ⊤), D (12, ⊤); the ⊤ is the facts' terms and the
+unproven equivalence with the old prover. A carries a set kept for a
+cell whose Cells entry a write erased (four erase sites to mirror and a
+register-to-cell link from each load), and loses a copy's set; D carries
+the erase of a redefined key, the join's skip of its block's earlier
+names, and widenAt. Pick: D, by rule 1: the key is a value, so a store
+or a call needs no set rule. Built with two of its findings: an arm adds
+its state with its operand's set (the edge rule for `ne o, 0`, one
+function `assume`), and an arm's own facts learned after the set was
+made stay.
+
+Design 15, 2026-12-18, design attorney rounds 2-4. Cut as UNCITED: a
+name's set only where some arm narrows (`Narrower`; the guarded-facts.md
+rejection of "storing a G only where stronger than D", and no key
+changes without it) and define's two erasures of `ComparedBy` (a
+register is defined by one instruction; an instrumented census never
+reached them). UNCITED and held on d15-cost-held, since no requirement
+bounds check time: sets that store only what the state does not give, a
+carried key over any arm joined per fact, and `assume` taking the sets
+apart from the state; they cut the non-corpus check time from 75.9 s to
+48.0 s with the same keys (48.7 s at 61ed711). Findings built:
+thresholds and facts follow a comparison held as a value through `!= 0`,
+`== 0` and `__builtin_expect` (the `!=` tightening moved into `compare`;
+a conversion takes its source's comparison); a lemma for each comparison
+kind at a store (`guarded_store`) and for a conversion. MINIMAL.
+

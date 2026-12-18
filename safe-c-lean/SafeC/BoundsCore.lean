@@ -39,6 +39,11 @@ inductive Op where
   | add
   | sub
   | mul
+  /-- A comparison of two integers: 1 where it holds, else 0, as C's. -/
+  | lt
+  | le
+  | eq
+  | ne
 
 /-- A comparison of the values' integers, `a > b` and `a >= b` written as `lt b a` and `le b a`; or `bounds p n`:
 `p` is a pointer, `n` an integer, and `[p, p + n)` lies inside `p`'s bounds. -/
@@ -150,6 +155,10 @@ def Op.apply : Op → Val → Val → Option Val
   | .mul, .int x, .int y => some (.int (wrap (x * y)))
   | .add, .ptr a lo hi, .int y => some (.ptr (a + y) lo hi)
   | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
+  | .lt, .int x, .int y => some (.int (if x < y then 1 else 0))
+  | .le, .int x, .int y => some (.int (if x ≤ y then 1 else 0))
+  | .eq, .int x, .int y => some (.int (if x = y then 1 else 0))
+  | .ne, .int x, .int y => some (.int (if x ≠ y then 1 else 0))
   | _, _, _ => none
 
 /-- The length of the string at `x` inside `[lo, hi)`: the least `n` with a 0 at `x + n` in `[lo, hi)`, or 0
@@ -564,6 +573,65 @@ theorem op_sub_exact {x y : Int} {v : Val} (hlo : -M ≤ x - y) (hhi : x - y < M
   simp only [wrap, M] at hlo hhi ⊢
   congr 1
   omega
+
+/-- A comparison's result is not 0 exactly where the comparison holds: the prover's fact on each edge of a
+branch on the result. -/
+theorem op_lt_ne_zero {x y : Int} {v : Val} (h : Op.apply .lt (.int x) (.int y) = some v) :
+    v.toInt ≠ 0 ↔ x < y := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  by_cases hxy : x < y <;> simp [hxy, Val.toInt]
+
+theorem op_le_ne_zero {x y : Int} {v : Val} (h : Op.apply .le (.int x) (.int y) = some v) :
+    v.toInt ≠ 0 ↔ x ≤ y := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  by_cases hxy : x ≤ y <;> simp [hxy, Val.toInt]
+
+theorem op_eq_ne_zero {x y : Int} {v : Val} (h : Op.apply .eq (.int x) (.int y) = some v) :
+    v.toInt ≠ 0 ↔ x = y := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  by_cases hxy : x = y <;> simp [hxy, Val.toInt]
+
+theorem op_ne_ne_zero {x y : Int} {v : Val} (h : Op.apply .ne (.int x) (.int y) = some v) :
+    v.toInt ≠ 0 ↔ x ≠ y := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  by_cases hxy : x = y <;> simp [hxy, Val.toInt]
+
+/-- Design 15's guarded set, made where a comparison's value is stored: the facts `P` of the state, with the
+comparison `Q`, hold wherever the value is not 0; `op_lt_ne_zero` and its siblings give `hQ`. -/
+theorem guarded_store {v : Val} {P Q : Prop} (hP : P) (hQ : v.toInt ≠ 0 ↔ Q) : v.toInt ≠ 0 → P ∧ Q :=
+  fun hv => ⟨hP, hQ.mp hv⟩
+
+example {x y : Int} {v : Val} {P : Prop} (hP : P) (h : Op.apply .ne (.int x) (.int y) = some v) :
+    v.toInt ≠ 0 → P ∧ x ≠ y :=
+  guarded_store hP (op_ne_ne_zero h)
+
+/-- A conversion, an `add` of 0, of a value that fits is the value: it is not 0 exactly where the value is not
+0, so a converted comparison's value keeps the comparison. -/
+theorem op_add_zero_ne_zero {z : Int} {w : Val} (hlo : -M ≤ z) (hhi : z < M)
+    (h : Op.apply .add (.int z) (.int 0) = some w) : w.toInt ≠ 0 ↔ z ≠ 0 := by
+  have hw := op_add_exact (by simpa using hlo) (by simpa using hhi) h
+  subst hw
+  simp [Val.toInt]
+
+/-- At a join, a name `n` that an arm sets to `o`: the arm's facts `P`, with `o`'s set `G`, give the set `H` the
+join keeps, wherever `n` is not 0. -/
+theorem guarded_arm {n o : Val} {P G H : Prop} (hn : n = o) (hP : P) (hG : o.toInt ≠ 0 → G) (hH : P → G → H) :
+    n.toInt ≠ 0 → H :=
+  fun h => hH hP (hG (hn ▸ h))
+
+/-- An arm that sets the name to 0 gives every set: none, the identity of the join's hull. -/
+theorem guarded_arm_zero {n : Val} {H : Prop} (hn : n = .int 0) : n.toInt ≠ 0 → H := by
+  intro h; subst hn; exact absurd rfl h
+
+/-- A set stays across a step that keeps its key's value and its facts: an instruction that does not define the
+key, and removes the facts on any register it defines. -/
+theorem guarded_kept {v w : Val} {G G' : Prop} (hg : v.toInt ≠ 0 → G) (hvw : w = v) (hG : G → G') :
+    w.toInt ≠ 0 → G' :=
+  fun h => hG (hg (hvw ▸ h))
 
 /-- Two operations of one kind on equal operands give equal results: one numbered term serves both registers. -/
 theorem op_apply_same {o : Op} {a b v w : Val} (hv : Op.apply o a b = some v) (hw : Op.apply o a b = some w) :
