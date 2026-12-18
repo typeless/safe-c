@@ -74,9 +74,12 @@ assumption and each obligation a statement.
   repeated at every kill site is one fix at the enforcement point.
 - C10 (user, 2026-12-18: "the four elements avoid a suboptimal
   design/implementation", then "yes" to the prover avoiding avoidable
-  work): the prover does no work that a cheaper step with the same
-  verdicts would replace, such as copying facts it then discards. This
-  bounds no check time; it applies where a measured cost has such a
+  work, and "no. We can revisit an old verdict" to requiring the same
+  verdicts): the prover does no work that a cheaper step would replace,
+  such as copying facts it then discards. A cheaper step may change a
+  verdict; each changed verdict is revisited, and a lost proof in a
+  correct program gets a fix before cut-over (user, 2026-12-17, "yes").
+  This bounds no check time; it applies where a measured cost has such a
   step.
 
 ## Where to lower from (measured 2026-12-16, build.noindex at 667c832)
