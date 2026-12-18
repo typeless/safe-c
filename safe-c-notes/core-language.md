@@ -1847,6 +1847,63 @@ exactness needs a relational bound (v_scaled); a lower bound through a
 subtraction (v_lower_sub), which needs a contraction step. Lit
 safe-c-core-linear.c holds the keys and the negatives.
 
+Argument rows (design 14, 2026-12-18): a direct call of the library's
+`memcpy`, `memmove` or `memset` outside an `__unsafe` region gets the
+row `writes args(T, ...)`: it writes only what its non-const pointer
+arguments point to, as the types written there (each argument's pointee
+as written, before the conversion to `void *` (`safeCAsWritten`, the old
+prover's `asWritten`, now shared), and an array's element type). The
+register that holds the address of a field an `_Invariant` names carries
+that field's struct (`RegInfo::Invariant`, set by `fieldAddress`), and
+so does the field place a load or store through it reaches. Under the
+row the prover keeps such a place unless a written type may hold its
+struct (`safeCMayHold`, the old prover's `mayHold`, now shared), and
+erases every other field place as under `Any` (design attorney, round 1:
+a field with no invariant is written through `&r->n`, q_addr.c). The old
+prover's rule is `killIntStore`'s invariant path. Its list also names
+three groups that get no row here. stdio's stream functions may call the
+program back (funopen streams; link 6). `snprintf` may too: glibc's
+`register_printf_specifier` runs a program's handler inside every
+printf-family call (glibc manual 12.13, "Customizing Printf": a
+registered conversion applies to any of the printf functions;
+https://www.gnu.org/software/libc/manual/html_node/Customizing-Printf.html),
+and such a handler can store to an invariant field within its invariant.
+With ownership on, checked code cannot register one (the handler's
+function pointer type has no rule, attorney's r3_printf.c), so the
+handler would come from `__unsafe` code or another translation unit.
+Nine keys stay lost in accepted programs with this cause: r2_memset.c:19
+and q_args10.c:36 after `snprintf`, q_args10.c:9, :12, :15, :18, :21,
+:24 and q_fclose.c:6 after stdio (attorney's probes). Whether the second
+exception of the cut-over criterion (an old proof that is wrong) covers
+a proof wrong only through code outside ownership-checked Safe C is not
+decided. `strto*` needs none: Safe C accepts only a null end pointer,
+and both provers reject the use after `strtol(s, NULL, 10)` (probe,
+2026-12-18), so no key differs. Premise: link 6, design 14. Lean:
+`step_call_frame` with W the objects the arguments point into; that a
+kept invariant field is outside W is the premise, which Lean, with no
+types on cells, cannot state. Census against f6d2f52 (tmp.sSw2G9BtpF ->
+tmp.xzwud7Vibc, memcpy and memmove): 39 lost inv-write keys gone
+(vec.h:68 x17, text.h:158 x10, :189 x10,
+safe-c-static-bounds-accept.c:294 and :313), none new, gained keys
+unchanged; lost lines in accepted programs 150 -> 123. Still lost:
+text.h:188 x7, whose `t->p` is not an invariant field and is tested
+non-null before the memmove (the nullability gap). One gained key is
+false: q_union.c:11 (attorney), a union holding an invariant struct,
+written through its byte member; `invariant-union` rejects that program,
+so it never runs, and the gained key breaks no premise of an accepted
+program. A whole-struct copy or clear (`copyLeaves`, `storeZero`,
+through `leafAddress`) marks no leaf, so a field load after it reaches
+another place than the copy's store and does not read the stored value:
+`struct ring s = {0}; *r = s; a[r->pos]`, proven with no marks (the
+place keys of f6d2f52), is unproven. The split loses only (a store
+erases every overlapping place, whatever its mark), and each sampled key
+it loses (seven, attorney's round 3) is in a program the old prover
+rejects; the census key sets with and without a leaf mark are equal
+(design attorney, round 3: the leaf mark OVER-CITED, cut). Lit
+safe-c-core-call-args.c holds the keys (`cleared` for memset) and the
+negatives (a field written by address, a whole struct, a nested struct,
+an array of structs, a byte view in `__unsafe` code).
+
 Not planned: the prover writing its facts per block and a checker that
 checks them against layer 2 (option B of the soundness map). The user
 approved option A; D1 keeps the logic able to host the checker.
@@ -1967,7 +2024,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NonNull holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
-| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row |
+| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments point into, as T; that a kept invariant field is outside W is link 6, design 14 |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
 | `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
@@ -2128,6 +2185,28 @@ itself is the `term-assign` check's.
    held on libc's private thread state reached through an `__unsafe`
    result. Samples, not a class proof (design attorney's p5, p12 and
    p13, 2026-12-17).
+
+   And design 14's row: `call memcpy(d, s, n) writes args(T)`, and
+   `memmove`'s and `memset`'s, says the call writes only what its
+   non-const pointer arguments point to, as the types T written there.
+   The prover keeps a field place an `_Invariant` names unless a T may
+   hold the field's struct. The premise is Safe C's rule for invariant
+   fields (static-bounds.md:293-308, :506-508): the field's address is
+   refused (`invariant-address`), a struct with an invariant is in no
+   union (`invariant-union`), a byte view of it is refused (the cast
+   "can treat memory as the wrong type", the `void *` rule), and it is
+   copied or cleared only whole; so a write of a type that does not hold
+   the struct does not reach the field. An `__unsafe` function can
+   return a byte view of such a struct to checked code, which may then
+   pass it to `memcpy` (design attorney's q_unsafe6.c, 2026-12-18):
+   trusted, as every `__unsafe` result is; the old prover keeps the
+   field there too. A call inside an `__unsafe` region gets no row.
+   stdio's functions and `snprintf` get no row: they may call the
+   program back (funopen; glibc's printf handlers), through code outside
+   ownership-checked Safe C; whether the keys lost there count is not
+   decided (design 14 paragraph). Samples, not a class proof (design
+   attorney's q_addr.c, q_whole.c, q_nested2.c, q_arr.c, q_union.c,
+   q_unsafe3.c, r2_memset.c, 2026-12-18).
 
 ## Decisions
 
@@ -2357,3 +2436,42 @@ holds a fact on a term over a re-bound operand, checked on states
 (laws); `NumberedOver` is the inverse of the numbered terms' operands
 (laws); E2 against Lean's `op_apply_same`, not modelled
 (equivalences); the nine `n_stale` negatives (cases).
+
+Design 14, 2026-12-18: A (a field an `_Invariant` names kept under a
+typed write) over B (a fresh destination: an argument rows call whose
+every written argument derives from an allocation not yet escaped writes
+nothing else). B covers vec.h:68 and text.h:158 and fails text.h:189,
+whose destination is `t->p`, not fresh; R1 (core-language.md:471-473,
+"zero lost keys with ownership on"). Design attorney, rounds 1 and 2:
+JUSTIFIED.
+
+Surface comparison, 2026-12-18 (design 14, trigger (c): where the core
+holds the struct whose `_Invariant` names the field a load or store
+accesses; by reading at 7f9dba3). Candidates: B0, built at 7f9dba3:
+`fieldAddress` marks the address register in a lowering table, `emit`
+stamps each Load and Store, `placeAt` takes the mark as a parameter; M2,
+the mark per register on Function, read in `placeAt`; M3, the
+dereferenced register's type and a field lookup at the offset, in the
+prover. Factoring (Control x Data x Composition x Effects + Equivalence;
+lower bound, ceiling): B0 6 x 6 x 2 x 2 + 1 (145, ⊤); M2 3 x 6 x 1 x 1 +
+1 (19, ⊤); M3 10 x 6 x 2 x 1 + 2 (122, ⊤). The shared term and the ⊤ are
+link 6's design 14 premise, which is samples. B0 against M2: B0 carries
+`placeAt`'s caller-supplied mark, where a wrong struct keeps a wrong
+fact, and the stamp by emit order, under which two accesses on one
+register can differ; M2 carries a mark on a register no access
+dereferences, which no code reads. M2 against M3: M3 carries its lookup
+against the FieldDecl the lowering holds (an unproven equivalence), a
+type recovery with an arm per defining instruction (`narrow` and `call`
+carry no type), and a second route for offset 0. Pick: M2, by rule 1
+over B0 and by rule 3 over M3. Built as the mark on the register's own
+row (`RegInfo`, `Function::Regs`), the comparison's variant that leaves
+no container beside the instructions. Residual: a place kept across the
+row has a mark and no written type may hold its struct, and
+`safeCMayHold` is monotone under nesting (laws); link 6's premise and
+the census (equivalences); offset 0 against offset > 0, and the
+`__unsafe` region edge (boundaries); the lit keys and negatives (cases).
+The comparison also found that a whole-struct store (`copyLeaves`,
+through `leafAddress`) sets no mark, so its places and a later field
+load's have different keys; the leaf mark that closed the split was cut
+as OVER-CITED (design attorney, round 3), and the split is recorded in
+the design 14 paragraph.

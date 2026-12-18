@@ -208,15 +208,21 @@ struct Unknown {
 using Callee = std::variant<Direct, Indirect, Unknown>;
 
 /// What a call writes besides the callee's own state, a library fact:
-/// any memory, or only errno.
-enum class CallWrites { Any, Errno };
+/// any memory, only errno, or only what its non-const pointer arguments point
+/// to, as the types written there.
+struct WritesAny {};
+struct WritesErrno {};
+struct WritesArgs {
+  llvm::SmallVector<QualType, 2> Types;
+};
+using CallWrites = std::variant<WritesAny, WritesErrno, WritesArgs>;
 
 /// r := call f(args).
 struct Call {
   Reg Result;
   Callee Target;
   llvm::SmallVector<Operand, 4> Args;
-  CallWrites Writes = CallWrites::Any;
+  CallWrites Writes = WritesAny{};
 };
 
 /// The condition holds here, believed for Why.
@@ -275,12 +281,19 @@ struct Slot {
   std::variant<FixedSize, ComputedSize> Size;
 };
 
+/// A register: the source it computes, and, when it is the address of a
+/// field an _Invariant names, that field's struct.
+struct RegInfo {
+  Source Of;
+  const RecordDecl *Invariant = nullptr;
+};
+
 /// A function or block body. Registers 0 to NumParams - 1 hold the arguments
 /// at entry; Blocks[0] is the entry.
 struct Function {
   const Decl *D;
   unsigned NumParams;
-  std::vector<Source> Regs;
+  std::vector<RegInfo> Regs;
   std::vector<Slot> Slots;
   std::vector<Block> Blocks;
 };

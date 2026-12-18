@@ -69,6 +69,16 @@ bool checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T);
 /// FD is a field an _Invariant of its struct names.
 bool safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD);
 
+/// The pointer as written under the implicit conversions and bounds
+/// wrappers -fbounds-safety adds for a call argument: its pointee is the
+/// type of the memory the callee writes ('char', not the parameter's
+/// 'void').
+const Expr *safeCAsWritten(const Expr *E);
+
+/// A store of type T may write a struct RD: T is or holds RD, or says
+/// nothing of what it writes (void, incomplete).
+bool safeCMayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD);
+
 /// FD is a field an _Invariant of its struct names as a value.
 bool safeCIsInvariantValueField(const ASTContext &Ctx, const FieldDecl *FD);
 

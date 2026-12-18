@@ -86,6 +86,7 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
 constexpr uint64_t LargestObjectBytes = uint64_t(1) << 61;
 
 class Lowering {
+  Sema &S;
   ASTContext &Ctx;
   CFG &G;
   ParentMap &PM;
@@ -106,7 +107,7 @@ class Lowering {
 
 public:
   Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM)
-      : Ctx(S.getASTContext()), G(G), PM(PM) {
+      : S(S), Ctx(S.getASTContext()), G(G), PM(PM) {
     F.D = D;
     F.NumParams = 0;
     if (Ctx.getLangOpts().NullabilitySafety)
@@ -121,7 +122,7 @@ public:
       Params = BD->parameters();
     F.NumParams = Params.size();
     for (const ParmVarDecl *P : Params)
-      F.Regs.push_back(static_cast<const Decl *>(P));
+      F.Regs.push_back(RegInfo{static_cast<const Decl *>(P)});
     llvm::DenseSet<const VarDecl *> AddressTaken;
     std::function<void(const Stmt *)> FindAddressTaken = [&](const Stmt *S) {
       if (!S)
@@ -227,20 +228,20 @@ private:
   }
 
   Reg newReg(Source Src) {
-    F.Regs.push_back(Src);
+    F.Regs.push_back(RegInfo{Src});
     return Reg{static_cast<unsigned>(F.Regs.size() - 1)};
   }
   /// Emits I; a load, store or havoc of a value that is not a scalar is a
   /// call of unknown with its operands instead.
   void emit(Instruction I) {
     if (const auto *L = std::get_if<Load>(&I); L && !isScalar(L->Type))
-      I = Call{L->Result, Unknown{F.Regs[L->Result.Id]}, {L->Address}};
+      I = Call{L->Result, Unknown{F.Regs[L->Result.Id].Of}, {L->Address}};
     else if (const auto *H = std::get_if<Havoc>(&I); H && !isScalar(H->Type))
-      I = Call{H->Result, Unknown{F.Regs[H->Result.Id]}, {}};
+      I = Call{H->Result, Unknown{F.Regs[H->Result.Id].Of}, {}};
     else if (const auto *St = std::get_if<Store>(&I);
              St && !isScalar(St->Type)) {
       const auto *V = std::get_if<Reg>(&St->Value);
-      Source Of = V ? F.Regs[V->Id] : Source();
+      Source Of = V ? F.Regs[V->Id].Of : Source();
       I = Call{newReg(Of), Unknown{Of}, {St->Address, St->Value}};
     }
     F.Blocks[Cur].Insts.push_back(std::move(I));
@@ -1047,10 +1048,14 @@ private:
   }
   Operand fieldAddress(Operand Base, const ValueDecl *FD, Source Src) {
     uint64_t Off = Ctx.getFieldOffset(FD) / Ctx.getCharWidth();
-    if (!Off)
-      return Base;
-    return op(Arith::Add, Ctx.getPointerType(FD->getType()), std::move(Base),
-              sizeConstant(Off), Src);
+    Operand A = Off ? op(Arith::Add, Ctx.getPointerType(FD->getType()),
+                         std::move(Base), sizeConstant(Off), Src)
+                    : std::move(Base);
+    if (const auto *Field = dyn_cast<FieldDecl>(FD);
+        Field && safeCIsInvariantField(Ctx, Field))
+      if (const auto *R = std::get_if<Reg>(&A))
+        F.Regs[R->Id].Invariant = Field->getParent();
+    return A;
   }
 
   void lowerInitList(Operand A, QualType T, const InitListExpr *ILE,
@@ -2603,10 +2608,28 @@ private:
     }
     Reg R = newReg(src(CE));
     if (FD) {
-      emit(Call{R, Direct{FD}, Args,
-                safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing
-                    ? CallWrites::Errno
-                    : CallWrites::Any});
+      CallWrites Writes = WritesAny{};
+      SafeCLibcWrites Library = safeCLibcWrites(Ctx, FD);
+      if (Library == SafeCLibcWrites::Nothing) {
+        Writes = WritesErrno{};
+      } else if (Library == SafeCLibcWrites::Args &&
+                 llvm::is_contained({"memcpy", "memmove", "memset"},
+                                    FD->getName()) &&
+                 !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
+        WritesArgs Written;
+        for (const Expr *Arg : CE->arguments()) {
+          QualType T = safeCAsWritten(Arg)->getType();
+          QualType Pointee =
+              T->isPointerType() ? T->getPointeeType()
+              : T->isArrayType()
+                  ? QualType(T->getPointeeOrArrayElementType(), 0)
+                  : QualType();
+          if (!Pointee.isNull() && !Pointee.isConstQualified())
+            Written.Types.push_back(Pointee);
+        }
+        Writes = std::move(Written);
+      }
+      emit(Call{R, Direct{FD}, Args, std::move(Writes)});
     } else {
       llvm::SmallVector<Operand, 4> WithPointer{*Pointer};
       WithPointer.append(Args.begin(), Args.end());
@@ -2799,7 +2822,7 @@ public:
   void print() {
     OS << "core " << name(F.D) << "\n";
     for (unsigned I = 0; I < F.NumParams; ++I)
-      OS << "  param %" << I << " " << source(F.Regs[I]) << "\n";
+      OS << "  param %" << I << " " << source(F.Regs[I].Of) << "\n";
     for (unsigned I = 0; I < F.Slots.size(); ++I) {
       const Slot &Sl = F.Slots[I];
       OS << "  slot " << I << " " << source(Sl.Of) << " : "
@@ -2966,8 +2989,14 @@ private:
       operand(I.Args[K]);
     }
     OS << ")";
-    if (I.Writes == CallWrites::Errno)
+    if (std::holds_alternative<WritesErrno>(I.Writes))
       OS << " writes errno library-fact";
+    if (const auto *A = std::get_if<WritesArgs>(&I.Writes)) {
+      OS << " writes args(";
+      for (unsigned K = 0; K < A->Types.size(); ++K)
+        OS << (K ? ", " : "") << A->Types[K].getAsString();
+      OS << ") library-fact";
+    }
   }
   void inst(const Assume &I) {
     OS << "assume ";
@@ -3164,16 +3193,20 @@ struct Cell {
 };
 
 /// A scalar place read through a pointer that no slot's address derives:
-/// the pointer's variable, a constant offset in bytes from it, and the type.
+/// the pointer's variable, a constant offset in bytes from it, the type, and
+/// the struct whose _Invariant names the field there, if any.
 struct FieldPlace {
   unsigned Base;
   int64_t Offset;
   const Type *Ty;
+  const RecordDecl *Invariant;
   bool operator<(const FieldPlace &O) const {
-    return std::tie(Base, Offset, Ty) < std::tie(O.Base, O.Offset, O.Ty);
+    return std::tie(Base, Offset, Ty, Invariant) <
+           std::tie(O.Base, O.Offset, O.Ty, O.Invariant);
   }
   bool operator==(const FieldPlace &O) const {
-    return Base == O.Base && Offset == O.Offset && Ty == O.Ty;
+    return Base == O.Base && Offset == O.Offset && Ty == O.Ty &&
+           Invariant == O.Invariant;
   }
 };
 
@@ -3198,7 +3231,10 @@ struct AnyWrite {
   llvm::SmallVector<unsigned, 1> Slots;
 };
 struct ErrnoWrite {};
-using MayWrite = std::variant<CellWrite, AnyWrite, ErrnoWrite>;
+struct ArgsWrite {
+  llvm::ArrayRef<QualType> Types;
+};
+using MayWrite = std::variant<CellWrite, AnyWrite, ErrnoWrite, ArgsWrite>;
 
 /// Where an address register points, as a constant offset in bytes from a
 /// place's root: a slot's start, or a pointer variable that no slot's
@@ -3947,13 +3983,14 @@ private:
     if (!R || !SlotsOf[R->Id].empty())
       return std::nullopt;
     const Type *Ty = T.getCanonicalType().getTypePtr();
+    const RecordDecl *Invariant = F.Regs[R->Id].Invariant;
     if (const auto *At = std::get_if<FieldAt>(&Address[R->Id]))
-      return FieldPlace{At->Base, At->Offset, Ty};
+      return FieldPlace{At->Base, At->Offset, Ty, Invariant};
     std::optional<Term> Base = term(*R);
     const auto *Var = Base ? std::get_if<unsigned>(&*Base) : nullptr;
     if (!Var)
       return std::nullopt;
-    return FieldPlace{*Var, 0, Ty};
+    return FieldPlace{*Var, 0, Ty, Invariant};
   }
   static std::optional<unsigned> baseOf(const Place &P) {
     if (const auto *F = std::get_if<FieldPlace>(&P))
@@ -3973,6 +4010,14 @@ private:
       Value Base = valueOf(*S, F->Base);
       const PointerValue *Bounds = std::get_if<PointerValue>(&Base);
       return !Bounds || Bounds->Size.sle(IntBytes);
+    }
+    if (const auto *A = std::get_if<ArgsWrite>(&W)) {
+      if (std::holds_alternative<Cell>(P))
+        return false;
+      const auto *F = std::get_if<FieldPlace>(&P);
+      return !F || !F->Invariant || llvm::any_of(A->Types, [&](QualType T) {
+        return safeCMayHold(Ctx, T, F->Invariant);
+      });
     }
     if (!std::holds_alternative<Cell>(P))
       return std::holds_alternative<AnyWrite>(W);
@@ -4385,8 +4430,10 @@ private:
   }
   void inst(const Call &I) {
     S->ZeroWithin.clear();
-    if (I.Writes == CallWrites::Errno)
+    if (std::holds_alternative<WritesErrno>(I.Writes))
       dropWritten(ErrnoWrite{});
+    else if (const auto *A = std::get_if<WritesArgs>(&I.Writes))
+      dropWritten(ArgsWrite{A->Types});
     else
       dropWritten(AnyWrite{});
     define(I.Result, {});

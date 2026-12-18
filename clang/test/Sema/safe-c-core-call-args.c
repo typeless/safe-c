@@ -1,0 +1,172 @@
+// A call's row for the library's memcpy, memmove and memset: they write only
+// what their non-const arguments point to, as the types written there, so a
+// field an invariant names stays across one unless a written type may hold its
+// struct.
+// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
+// RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
+// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
+// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
+// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
+// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+
+#include "Inputs/safe-c-core-call-row-types.h"
+
+typedef __SIZE_TYPE__ size_t;
+
+struct text {
+  size_t cap;
+  char *_Owned _Nullable __counted_by(cap) p;
+  size_t len;
+} _Invariant(len <= cap);
+
+struct pair {
+  int a;
+  long b;
+};
+
+struct pairs {
+  size_t cap;
+  struct pair *_Owned _Nullable __counted_by(cap) p;
+  size_t len;
+} _Invariant(len <= cap);
+
+struct ring {
+  size_t pos;
+  size_t n;
+  unsigned char buf[64];
+} _Invariant(pos < 64);
+
+struct span {
+  size_t len;
+  size_t cap;
+} _Invariant(len <= cap);
+
+struct outer {
+  struct ring r;
+  int z;
+};
+
+struct holder {
+  struct ring rs[2];
+};
+
+// CHECK-LABEL: core grow_text
+// CHECK: call memcpy({{.*}}) writes args(char) library-fact
+int grow_text(struct text *t, size_t n) {
+  if (n > 1024 || t->len > 1024)
+    return 0;
+  size_t need = t->len + n;
+  if (!t->p || need > t->cap) {
+    size_t cap = need * 2 + 16;
+    char *_Owned _Nullable bigger = calloc(cap, 1);
+    if (!bigger)
+      return 0;
+    if (t->p && t->len <= t->cap)
+      memcpy(bigger, t->p, t->len);
+    size_t len = t->len;
+    t->len = 0;
+    free(_Take(t->p));
+    _Set(t->p, t->cap, bigger, cap);
+    t->len = len;
+  }
+  return 1;
+}
+
+int grow_pairs(struct pairs *v) {
+  if (v->len > 1024)
+    return 0;
+  size_t cap = v->len * 2 + 8;
+  struct pair *_Owned _Nullable bigger = calloc(cap, sizeof(struct pair));
+  if (!bigger)
+    return 0;
+  if (v->p && v->len <= v->cap)
+    memcpy(bigger, v->p, v->len * sizeof(struct pair));
+  size_t len = v->len;
+  v->len = 0;
+  free(_Take(v->p));
+  _Set(v->p, v->cap, bigger, cap);
+  v->len = len;
+  return 1;
+}
+
+int put(struct text *t, size_t at, const char *__counted_by(n) s, size_t n) {
+  if (!t->p || at > t->len || n > t->len - at)
+    return 0;
+  memmove(t->p + at, s, n);
+  t->len = at + n;
+  return 1;
+}
+
+int other_struct(struct ring *r, struct span *o, const struct span *c) {
+  int a[4] = {0};
+  if (r->pos >= 4)
+    return 0;
+  memcpy(o, c, sizeof *o);
+  return a[r->pos];
+}
+
+int nested_kept(struct outer *o, char *__counted_by(k) b,
+                const char *__counted_by(k) c, size_t k) {
+  int a[4] = {0};
+  if (o->r.pos >= 4)
+    return 0;
+  memcpy(b, c, k);
+  return a[o->r.pos];
+}
+
+int cleared(struct ring *r, char *__counted_by(k) b, size_t k) {
+  int a[4] = {0};
+  if (r->pos >= 4)
+    return 0;
+  memset(b, 0, k);
+  return a[r->pos];
+}
+
+int field_written(struct ring *r, const unsigned char *__counted_by(k) src,
+                  size_t k) {
+  int a[4] = {0};
+  if (r->n >= 4 || k < sizeof r->n)
+    return 0;
+  memcpy(&r->n, src, sizeof r->n);
+  // COMPARE: safe-c-core-call-args.c:[[@LINE+1]]:10: error: Safe C cannot prove
+  return a[r->n];
+}
+
+int whole_written(struct ring *r, const struct ring *c) {
+  int a[4] = {0};
+  if (r->pos >= 4)
+    return 0;
+  memcpy(r, c, sizeof *r);
+  // COMPARE: safe-c-core-call-args.c:[[@LINE+1]]:10: error: Safe C cannot prove
+  return a[r->pos];
+}
+
+int nested_written(struct outer *o, const struct ring *c) {
+  int a[4] = {0};
+  if (o->r.pos >= 4)
+    return 0;
+  memcpy(&o->r, c, sizeof o->r);
+  // COMPARE: safe-c-core-call-args.c:[[@LINE+1]]:10: error: Safe C cannot prove
+  return a[o->r.pos];
+}
+
+int array_written(struct holder *h, const struct holder *c) {
+  int a[4] = {0};
+  if (h->rs[0].pos >= 4)
+    return 0;
+  memcpy(h->rs, c->rs, sizeof h->rs);
+  // COMPARE: safe-c-core-call-args.c:[[@LINE+1]]:10: error: Safe C cannot prove
+  return a[h->rs[0].pos];
+}
+
+__unsafe int bytes_written(struct ring *r,
+                           const unsigned char *__counted_by(k) src, size_t k) {
+  int a[4] = {0};
+  if (r->pos >= 4 || k < 1)
+    return 0;
+  unsigned char *q = (unsigned char *)r;
+  memcpy(q, src, 1);
+  return a[r->pos];
+}

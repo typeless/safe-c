@@ -2466,26 +2466,6 @@ private:
   /// The fresh local whose memory the lvalue (or pointer) E is in, if any:
   /// 'b[i]', '*b', 'b->f', 'b + n' for b in FreshVars. A pointer stepped
   /// out of b's object is caught by that access's own bounds check.
-  /// The pointer as written under the implicit conversions and bounds
-  /// wrappers -fbounds-safety adds for a call argument: its pointee is the
-  /// type of the memory the callee writes ('char', not the parameter's
-  /// 'void').
-  static const Expr *asWritten(const Expr *E) {
-    while (true) {
-      E = E->IgnoreParenImpCasts();
-      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
-          OVE && OVE->getSourceExpr())
-        E = OVE->getSourceExpr();
-      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
-        E = MSE->getWrappedExpr();
-      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
-        E = BCE->getGuardedExpr();
-      else if (const auto *PE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
-        E = PE->getPointer();
-      else
-        return E;
-    }
-  }
   const VarDecl *freshTarget(const Expr *E) const {
     while (true) {
       E = E->IgnoreParenCasts();
@@ -2543,7 +2523,7 @@ private:
     if (W == SafeCLibcWrites::Nothing)
       return;
     for (const Expr *Arg : CE->arguments()) {
-      const Expr *A = asWritten(Arg);
+      const Expr *A = safeCAsWritten(Arg);
       QualType T = A->getType();
       QualType Pointee = T->isPointerType() ? T->getPointeeType()
                          : T->isArrayType()
@@ -4800,7 +4780,7 @@ private:
   /// any memory changes: the same calls and stores that end NonTerm end it.
   llvm::DenseMap<const VarDecl *, VarId> StrLen;
   std::optional<VarId> strLenOf(const Expr *P) {
-    P = asWritten(P);
+    P = safeCAsWritten(P);
     const auto *DRE = dyn_cast<DeclRefExpr>(P);
     const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
     if (!isLocal(VD))
@@ -4844,7 +4824,7 @@ private:
   llvm::DenseMap<const VarDecl *, VarId> ArrTerm;
   /// The local array E is, decayed.
   const VarDecl *arrayOf(const Expr *E) const {
-    E = asWritten(E);
+    E = safeCAsWritten(E);
     if (const auto *CE = dyn_cast<CastExpr>(E);
         CE && CE->getCastKind() == CK_ArrayToPointerDecay)
       E = CE->getSubExpr()->IgnoreParens();
@@ -4937,7 +4917,7 @@ private:
       return;
     bool Arrays = W == SafeCLibcWrites::Unknown;
     for (const Expr *Arg : CE->arguments()) {
-      QualType T = asWritten(Arg)->getType();
+      QualType T = safeCAsWritten(Arg)->getType();
       if (!T->isPointerType() && !T->isArrayType())
         continue;
       QualType Pointee = T->isPointerType()
@@ -5166,24 +5146,6 @@ private:
   /// (static-bounds.md, "Invariants: why they are sound").
   bool isInvPath(const VarInfo &I) {
     return I.Field && !I.Deref && isInvField(I.Field);
-  }
-  /// A store of type T may write a struct RD: T is or holds RD, or says
-  /// nothing of what it writes (void, incomplete).
-  bool mayHold(QualType T, const RecordDecl *RD) const {
-    T = T.getCanonicalType();
-    if (T->isVoidType() || T->isIncompleteType())
-      return true;
-    if (const auto *AT = Ctx.getAsArrayType(T))
-      return mayHold(AT->getElementType(), RD);
-    const RecordDecl *R = T->getAsRecordDecl();
-    if (!R)
-      return false;
-    if (R->getCanonicalDecl() == RD->getCanonicalDecl())
-      return true;
-    R = R->getDefinition();
-    return !R || llvm::any_of(R->fields(), [&](const FieldDecl *F) {
-      return mayHold(F->getType(), RD);
-    });
   }
   /// A store of type T through memory, into what the fresh local Fresh
   /// points to when that is known.
@@ -5603,7 +5565,7 @@ private:
       if (Fresh && outsideFresh(I))
         return false;
       if (isInvPath(I))
-        return mayHold(T, I.Field->getParent());
+        return safeCMayHold(Ctx, T, I.Field->getParent());
       return !Some || I.Deref || !Sizes.empty();
     }, KillCause::CallOrStore);
   }
@@ -9121,6 +9083,41 @@ bool clang::safeCIsInvariantValueField(const ASTContext &Ctx,
 bool clang::safeCIsInvariantEachField(const ASTContext &Ctx,
                                       const FieldDecl *FD) {
   return invariantUses(invariantOf(Ctx, FD->getParent()), CLeaf::Each, FD);
+}
+
+const Expr *clang::safeCAsWritten(const Expr *E) {
+  while (true) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
+        OVE && OVE->getSourceExpr())
+      E = OVE->getSourceExpr();
+    else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+      E = MSE->getWrappedExpr();
+    else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
+      E = BCE->getGuardedExpr();
+    else if (const auto *PE = dyn_cast<BoundsSafetyPointerPromotionExpr>(E))
+      E = PE->getPointer();
+    else
+      return E;
+  }
+}
+
+bool clang::safeCMayHold(const ASTContext &Ctx, QualType T,
+                         const RecordDecl *RD) {
+  T = T.getCanonicalType();
+  if (T->isVoidType() || T->isIncompleteType())
+    return true;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return safeCMayHold(Ctx, AT->getElementType(), RD);
+  const RecordDecl *R = T->getAsRecordDecl();
+  if (!R)
+    return false;
+  if (R->getCanonicalDecl() == RD->getCanonicalDecl())
+    return true;
+  R = R->getDefinition();
+  return !R || llvm::any_of(R->fields(), [&](const FieldDecl *F) {
+    return safeCMayHold(Ctx, F->getType(), RD);
+  });
 }
 
 bool clang::safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD) {
