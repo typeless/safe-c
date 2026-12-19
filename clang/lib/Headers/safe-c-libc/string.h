@@ -15,7 +15,9 @@
    nothing is found or on failure (memchr, strchr, strrchr, strstr,
    strcasestr, strnstr, strpbrk, strdup, strndup, strtok, strtok_r, strsep,
    memmem, and strsignal, which Apple documents as null on an error) is
-   _Nullable. A function no gate program calls (stpcpy, memccpy, mempcpy,
+   _Nullable. memcpy, memmove and memset write only what their first
+   argument points to (_Writes), which the core prover reads as the call's
+   row. A function no gate program calls (stpcpy, memccpy, mempcpy,
    strerror_r) is left out. picolibc's <string.h> also declares free, so it
    includes safe-c-free.h where picolibc declares it. On a libc without a
    <string.h> this file declares nothing. */
@@ -35,10 +37,13 @@
 #pragma clang diagnostic ignored "-Wnullability-extension"
 
 void *__sized_by(n) memcpy(void *__sized_by(n) _Nonnull d,
-                           const void *__sized_by(n) _Nonnull s, size_t n);
+                           const void *__sized_by(n) _Nonnull s, size_t n)
+    _Writes(d);
 void *__sized_by(n) memmove(void *__sized_by(n) _Nonnull d,
-                            const void *__sized_by(n) _Nonnull s, size_t n);
-void *__sized_by(n) memset(void *__sized_by(n) _Nonnull b, int c, size_t n);
+                            const void *__sized_by(n) _Nonnull s, size_t n)
+    _Writes(d);
+void *__sized_by(n) memset(void *__sized_by(n) _Nonnull b, int c, size_t n)
+    _Writes(b);
 int memcmp(const void *__sized_by(n) _Nonnull a,
            const void *__sized_by(n) _Nonnull b, size_t n);
 void *_Nullable memchr(const void *__sized_by(n) _Nonnull s, int c, size_t n);

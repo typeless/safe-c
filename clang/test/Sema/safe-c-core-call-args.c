@@ -1,7 +1,8 @@
-// A call's row for the library's memcpy, memmove and memset: they write only
-// what their non-const arguments point to, as the types written there, so a
-// field an invariant names stays across one unless a written type may hold its
-// struct, and a pointer field stays unless a written type holds pointers.
+// A call's row for a library function's _Writes, as on memcpy, memmove and
+// memset: the call writes only what the arguments _Writes and _WritesZero name
+// point to, as the types written there, so a field an invariant names stays
+// across one unless a written type may hold its struct, and a pointer field
+// stays unless a written type holds pointers. A program's _Writes gives no row.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -192,3 +193,42 @@ __unsafe int bytes_written(struct ring *r,
   memcpy(q, src, 1);
   return a[r->pos];
 }
+
+void program_fill(char *__counted_by(n) d, size_t n, int *_Nullable seen)
+    _Writes(d);
+
+// CHECK-LABEL: core library_writes
+// CHECK: call fill_text({{.*}}) writes args(char) library-fact
+int library_writes(struct span *s, char *__counted_by(n) d, size_t n,
+                   int *__counted_by(4) small) {
+  if (s->len >= 4)
+    return 0;
+  fill_text(d, n, 0);
+  return small[s->len];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
+
+// CHECK-LABEL: core library_clears
+// CHECK: call clear_tail({{.*}}) writes args(char) library-fact
+int library_clears(struct span *s, char *__counted_by(n) d, size_t n,
+                   int *__counted_by(4) small) {
+  if (s->len >= 4)
+    return 0;
+  clear_tail(0, d, n);
+  return small[s->len];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
+
+// CHECK-LABEL: core program_writes
+// CHECK-NOT: writes args
+// CHECK: ret
+int program_writes(struct span *s, char *__counted_by(n) d, size_t n,
+                   int *__counted_by(4) small) {
+  if (s->len >= 4)
+    return 0;
+  program_fill(d, n, 0);
+  return small[s->len];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove

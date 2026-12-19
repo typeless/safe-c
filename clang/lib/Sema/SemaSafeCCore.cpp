@@ -2747,22 +2747,57 @@ private:
       SafeCLibcWrites Library = safeCLibcWrites(Ctx, FD);
       if (Library == SafeCLibcWrites::Nothing) {
         Writes = WritesErrno{};
-      } else if (Library == SafeCLibcWrites::Args &&
-                 llvm::is_contained({"memcpy", "memmove", "memset"},
-                                    FD->getName()) &&
+      } else if (FPT && safec::isWrittenByLibrary(Ctx, FD) &&
+                 safec::isWrittenByLibrary(Ctx, FD->getCanonicalDecl()) &&
                  !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
-        WritesArgs Written;
-        for (const Expr *Arg : CE->arguments()) {
-          QualType T = safeCAsWritten(Arg)->getType();
-          QualType Pointee =
-              T->isPointerType() ? T->getPointeeType()
-              : T->isArrayType()
-                  ? QualType(T->getPointeeOrArrayElementType(), 0)
-                  : QualType();
-          if (!Pointee.isNull() && !Pointee.isConstQualified())
-            Written.Types.push_back(Pointee);
+        auto IsWrites = [](const Expr *E) {
+          const auto *Atom = dyn_cast<CallExpr>(E->IgnoreParens());
+          return Atom && (Atom->getBuiltinCallee() ==
+                              Builtin::BI__builtin_safec_writes ||
+                          Atom->getBuiltinCallee() ==
+                              Builtin::BI__builtin_safec_writes_zero);
+        };
+        std::optional<llvm::SmallVector<const Expr *, 2>> Named;
+        bool Readable = true;
+        std::function<void(const Expr *)> Split = [&](const Expr *E) {
+          E = E->IgnoreParens();
+          if (const auto *BO = dyn_cast<BinaryOperator>(E);
+              BO && BO->getOpcode() == BO_LAnd) {
+            Split(BO->getLHS());
+            Split(BO->getRHS());
+            return;
+          }
+          if (!IsWrites(E))
+            return;
+          if (!Named)
+            Named.emplace();
+          for (const Expr *P : cast<CallExpr>(E)->arguments()) {
+            const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
+            const auto *PVD =
+                DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+            if (!PVD || PVD->getFunctionScopeIndex() >= CE->getNumArgs()) {
+              Readable = false;
+              return;
+            }
+            Named->push_back(CE->getArg(PVD->getFunctionScopeIndex()));
+          }
+        };
+        for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+          Split(C);
+        if (Named && Readable) {
+          WritesArgs Written;
+          for (const Expr *Arg : *Named) {
+            QualType T = safeCAsWritten(Arg)->getType();
+            QualType Pointee =
+                T->isPointerType() ? T->getPointeeType()
+                : T->isArrayType()
+                    ? QualType(T->getPointeeOrArrayElementType(), 0)
+                    : QualType();
+            if (!Pointee.isNull() && !Pointee.isConstQualified())
+              Written.Types.push_back(Pointee);
+          }
+          Writes = std::move(Written);
         }
-        Writes = std::move(Written);
       }
       emit(Call{R, Direct{FD}, Args, std::move(Writes)});
     } else {
