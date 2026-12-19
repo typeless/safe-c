@@ -131,6 +131,40 @@ int ended_by_deref(const int *__ended_by(e) p, const int *e) {
   return *p; // expected-error {{Safe C cannot prove '*p' is in bounds}} expected-note {{}}
 }
 
+int ended_by_callee(const int *__ended_by(e) p, const int *e);
+
+// CHECK-NOT: compare {{.*}} 'ended_by_callee(a, a + 2)'
+int ended_by_whole_array(void) {
+  int a[2] = {1, 5};
+  return ended_by_callee(a, a + 2);
+}
+
+// CHECK-NOT: compare {{.*}} 'ended_by_callee(a, a + 3)'
+int ended_by_past_array(void) {
+  int a[2] = {1, 5};
+  return ended_by_callee(a, a + 3); // expected-error {{Safe C cannot prove the buffer passed to 'ended_by_callee'}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}} 'ended_by_callee(a, a + ((__SIZE_TYPE__)1 << 62))'
+int ended_by_wrapped_step(void) {
+  int a[2] = {1, 5};
+  return ended_by_callee(a, a + ((__SIZE_TYPE__)1 << 62)); // expected-error {{Safe C cannot prove the buffer passed to 'ended_by_callee'}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}} 'ended_by_callee(a, a + -1)'
+int ended_by_negative_step(void) {
+  int a[2] = {1, 5};
+  return ended_by_callee(a, a + -1); // expected-error {{Safe C cannot prove the buffer passed to 'ended_by_callee'}} expected-note {{}}
+}
+
+struct ended_by_holder { int a[4]; };
+
+// CHECK: compare gained bounds-check {{.*}}safe-c-core-compare.c:[[@LINE+3]]:10 'ended_by_callee(v.a, v.a + 4)'
+int ended_by_member_array(void) {
+  struct ended_by_holder v = {{1, 2, 3, 4}};
+  return ended_by_callee(v.a, v.a + 4); // expected-error {{Safe C cannot prove the buffer passed to 'ended_by_callee'}} expected-note {{}}
+}
+
 // CHECK-NOT: one-sided
 // CHECK-NOT: compare
 int unproven_subscript(int i) {

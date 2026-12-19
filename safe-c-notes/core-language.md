@@ -1060,8 +1060,15 @@ Elements (c1 and c5 settled in `increment-3-encodings.md`):
   bound leaf `lower(p) <= p` or `p <= upper(p)` gives `check bounds(p,
   0)`; `n <= (upper(p) - p) / k` gives `check le(n, SIZE_MAX / k)` for k > 1
   (the `mul` is in `size_t`),
-  then `check bounds(p, mul(n, k))`; an integer leaf (`0 <= n`, `Count
-  == 0`) is a comparison check; any other leaf lowers as today. Every
+  then `check bounds(p, mul(n, k))`; an `__ended_by` leaf `p + n <=
+  upper(p)` gives `check bounds(p, mul(n, size))` and `p <= p + n`
+  gives `check le(0, n)`, for an n no wider than `size_t`; an integer
+  leaf (`0 <= n`, `Count == 0`) is a comparison check; any other leaf
+  lowers as today. The two p are one expression, or two lvalue reads
+  of one variable, whose address no evaluation between them changes
+  (2026-12-19, n036's `f(a, a + 2)`); two rvalue reads of a pointer
+  variable stay apart, since a call in another argument may store to
+  it. Every
   check carries the condition's key, and a key's verdict is the
   conjunction of its checks, at the error site as in the compare
   harness (AnalysisBasedWarnings.cpp:4391). No in-scope sample has a

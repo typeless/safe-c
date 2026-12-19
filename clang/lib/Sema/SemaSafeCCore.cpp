@@ -1835,6 +1835,34 @@ private:
               E);
         return;
       }
+      auto Step = [&](const Expr *X, const Expr *P) -> const Expr * {
+        const auto *Add = dyn_cast<BinaryOperator>(safeCAsWritten(X));
+        return Add && Add->getOpcode() == BO_Add &&
+                       Add->getLHS()->getType()->isPointerType() &&
+                       Ctx.getTypeSize(Add->getRHS()->getType()) <=
+                           Ctx.getTypeSize(Ctx.getSizeType()) &&
+                       sameAddress(Add->getLHS(), P)
+                   ? Add->getRHS()
+                   : nullptr;
+      };
+      if (const Expr *P = BoundOf(R, GetBoundExpr::BK_Upper)) {
+        if (const Expr *K = Step(L, P)) {
+          Source Src = src(E);
+          Operand Bytes =
+              op(Arith::Mul, Ctx.getSizeType(),
+                 convert(lower(K), K->getType(), Ctx.getSizeType(), Src),
+                 byteSize(L->getType()->getPointeeType(), Src), Src);
+          check(InBounds{lower(P), std::move(Bytes)}, CheckKind::BoundsCheck,
+                E);
+          return;
+        }
+      }
+      if (const Expr *K = Step(R, L)) {
+        check(
+            Compare{Cmp::Le, K->getType(), constant(K->getType(), 0), lower(K)},
+            CheckKind::BoundsCheck, E);
+        return;
+      }
       const auto *Room = dyn_cast<BinaryOperator>(R);
       if (Room && Room->getOpcode() == BO_Sub &&
           Room->getRHS()->getType()->isPointerType() &&
@@ -3055,6 +3083,11 @@ private:
     B = Peel(B);
     if (A == B)
       return true;
+    const auto *DA = dyn_cast<DeclRefExpr>(A);
+    const auto *DB = dyn_cast<DeclRefExpr>(B);
+    if (DA && DB)
+      return DA->getDecl() == DB->getDecl() && isa<VarDecl>(DA->getDecl()) &&
+             DA->isGLValue() && DB->isGLValue();
     const auto *MA = dyn_cast<MemberExpr>(A);
     const auto *MB = dyn_cast<MemberExpr>(B);
     return MA && MB && MA->getMemberDecl() == MB->getMemberDecl() &&
