@@ -1931,7 +1931,16 @@ plain data (`Sema::isSafeCPlainData`, the predicate behind the "can
 forge a pointer" check): Sema refuses a byte copy or a non-zero fill
 into an object that holds pointers, a byte view of one, and keeping
 one as `void *` (probes pb.c, pc.c), so `memmove` of `char` keeps a
-tested `t->p` (text.h:188, lost in json.c and vec_map.c). And a copy
+tested `t->p` (text.h:188, lost in json.c and vec_map.c). The row
+also rests on a premise Sema cannot check: `__unsafe` code never gives
+checked code a byte pointer into memory that holds pointers (user,
+2026-12-19, as Rust's safe code trusts `unsafe` code to keep the type
+rules). Without it a `char *` made by `(char *)&b->q` in `__unsafe`
+lets a checked `memcpy` rewrite `b->q`, and the core proves `b->q[0]`
+where the old prover does not (attorney's ux.c); design 14's invariant
+fields rest on the same premise, which both provers share (uy.c). A
+break shows only at run time, in a build that keeps the checks, or in
+review of the `__unsafe` casts to a byte pointer. And a copy
 of a struct the leaf walk refuses (it holds a union) is an unknown
 call with the same row, `writes args(T)` for its type T, outside
 `__unsafe`: it is copied only whole, so it reaches an invariant field
