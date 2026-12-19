@@ -799,7 +799,16 @@ counter-design taken), on top of increment 1:
   cell holds the block's name for that cell (one name per block and
   cell, the same on every pass), with the hull of the arms' facts.
   Facts that a back edge holds on the name's previous value are
-  dropped before the hull.
+  dropped before the hull. The hull keeps a bound `x - y <= c` that
+  some arm states; an arm that states none between x and y gives the
+  bound through zero (`x <= a` and `-y <= b`, so `x - y <= a + b`; Lean
+  `diff_le_through_zero`) where the join is not a loop head and the
+  arm holds a constant in an integer cell that x or y names. So
+  `cap = p->cap ? p->cap * 2 : 8` keeps `p->cap <= cap` (pool.h's
+  grow). A hull bound that the hull's own bounds through zero give is
+  not kept. Reading through zero at every join cost fz-13-32.c 1.55 s
+  -> 4.48 s, with a third more joins: the bounds kept at loop heads
+  slowed the fixpoint.
 - Facts: difference bounds `x - y <= c`, `x <= c`, `x >= c` over
   registers and names, as the old prover (static-bounds.md:39-41,
   :79-81); chosen over Pentagons' `x < y` because the old prover proves

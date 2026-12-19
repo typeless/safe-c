@@ -239,6 +239,12 @@ theorem CellIn.hullRight {y lo₁ hi₁ lo₂ hi₂ : Int} {st : St} (h : CellIn
   obtain ⟨z, hz, hlo, hhi⟩ := h
   exact ⟨z, hz, by omega, by omega⟩
 
+/-- A difference bound an arm gives only through zero: `x - 0 ≤ a` and `0 - y ≤ b` give `x - y ≤ c` for any
+`c ≥ a + b`, so the arm implies the hull's bound between `x` and `y` though it states none between them. -/
+theorem diff_le_through_zero {x y a b c : Int} (hx : x - 0 ≤ a) (hy : 0 - y ≤ b) (hc : a + b ≤ c) :
+    x - y ≤ c := by
+  omega
+
 /-- Each arm's edge into a join block whose predicate is the hull is accepted. -/
 theorem Edge.hull {R : Rules} {fn : Fn} {e : Esc} {pred : Nat → Assn} {b j : Nat} {A : Assn}
     {y lo₁ hi₁ lo₂ hi₂ : Int} (hj : j < fn.blocks.length)

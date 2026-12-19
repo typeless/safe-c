@@ -5149,6 +5149,7 @@ private:
       return *Arms[0];
     State J;
     llvm::SmallVector<std::pair<unsigned, llvm::SmallVector<Term, 4>>, 8> Phis;
+    llvm::SmallDenseSet<unsigned, 8> IntegerNames;
     for (const auto &[C, First] : Arms[0]->Cells) {
       llvm::SmallVector<Term, 4> Held;
       bool Same = true;
@@ -5174,11 +5175,23 @@ private:
       for (unsigned I = 0; I < Arms.size(); ++I)
         Held2.push_back({Arms[I], Held[I]});
       setNameValue(N, nameHull(N, Held2));
+      const Type *Ty = std::visit(
+          [](const auto &P) -> const Type * {
+            if constexpr (std::is_same_v<std::decay_t<decltype(P)>,
+                                         LengthPlace>)
+              return nullptr;
+            else
+              return P.Ty;
+          },
+          C);
+      if (!Ty || Ty->isIntegerType())
+        IntegerNames.insert(N);
       Phis.push_back({N, std::move(Held)});
     }
     auto HullOf =
         [&](llvm::ArrayRef<std::pair<unsigned, const State *>> Which) {
-          std::optional<Facts> Hull;
+          llvm::SmallVector<Facts, 4> PerArm;
+          llvm::SmallVector<unsigned, 4> ArmOf;
           for (auto [I, St] : Which) {
             const State &A = *St;
             Facts R;
@@ -5229,22 +5242,98 @@ private:
                     Put(M, N, C);
               }
             }
-            if (!Hull) {
-              Hull = std::move(R);
-              continue;
+            PerArm.push_back(std::move(R));
+            ArmOf.push_back(I);
+          }
+          if (PerArm.empty())
+            return std::optional<Facts>();
+          auto ConstantIn = [&](unsigned W, unsigned Arm) {
+            return !LoopHead[B] && IntegerNames.count(W) &&
+                   llvm::any_of(Phis, [&](const auto &P) {
+                     return P.first == W &&
+                            std::holds_alternative<llvm::APInt>(P.second[Arm]);
+                   });
+          };
+          auto ThroughZero = [&](const Facts &M, unsigned X,
+                                 unsigned Y) -> std::optional<llvm::APInt> {
+            if (X == Zero || Y == Zero)
+              return std::nullopt;
+            std::optional<llvm::APInt> ToZero = boundOf(M, X, Zero),
+                                       FromZero = boundOf(M, Zero, Y);
+            if (!ToZero || !FromZero || !fitsFact(*ToZero + *FromZero))
+              return std::nullopt;
+            return *ToZero + *FromZero;
+          };
+          llvm::SmallDenseSet<unsigned, 4> Derivable;
+          for (const auto &[N, Held] : Phis)
+            for (unsigned A : ArmOf)
+              if (ConstantIn(N, A))
+                Derivable.insert(N);
+          auto BoundIn = [&](unsigned A, unsigned X, unsigned Y,
+                             bool &Explicit) -> std::optional<llvm::APInt> {
+            if (std::optional<llvm::APInt> Bound = boundOf(PerArm[A], X, Y))
+              return Bound;
+            if ((!Derivable.count(X) && !Derivable.count(Y)) ||
+                (!ConstantIn(X, ArmOf[A]) && !ConstantIn(Y, ArmOf[A])))
+              return std::nullopt;
+            Explicit = false;
+            return ThroughZero(PerArm[A], X, Y);
+          };
+          llvm::SmallVector<std::pair<uint64_t, llvm::APInt>, 4> Extra;
+          for (unsigned From = 1; From < PerArm.size() && !Derivable.empty();
+               ++From)
+            for (const auto &[K, First] : PerArm[From]) {
+              unsigned X = factLeft(K), Y = factRight(K);
+              if ((!Derivable.count(X) && !Derivable.count(Y)) ||
+                  PerArm[0].count(K) || llvm::any_of(Extra, [&](const auto &E) {
+                    return E.first == K;
+                  }))
+                continue;
+              std::optional<llvm::APInt> Most;
+              for (unsigned A = 0; A < PerArm.size(); ++A) {
+                bool Explicit = true;
+                std::optional<llvm::APInt> Bound = BoundIn(A, X, Y, Explicit);
+                if (!Bound) {
+                  Most.reset();
+                  break;
+                }
+                if (!Most || Most->slt(*Bound))
+                  Most = *Bound;
+              }
+              if (Most)
+                Extra.push_back({K, *Most});
             }
+          Facts Hull = std::move(PerArm[0]);
+          llvm::SmallVector<uint64_t, 4> Derived;
+          for (unsigned A = 1; A < PerArm.size(); ++A) {
             llvm::SmallVector<uint64_t, 8> Gone;
-            for (auto &[K, C] : *Hull) {
-              auto It = R.find(K);
-              if (It == R.end())
+            for (auto &[K, C] : Hull) {
+              bool Explicit = true;
+              std::optional<llvm::APInt> Bound =
+                  BoundIn(A, factLeft(K), factRight(K), Explicit);
+              if (!Bound) {
                 Gone.push_back(K);
-              else if (C.slt(It->second))
-                C = It->second;
+                continue;
+              }
+              if (C.slt(*Bound))
+                C = *Bound;
+              if (!Explicit)
+                Derived.push_back(K);
             }
             for (uint64_t K : Gone)
-              Hull->erase(K);
+              Hull.erase(K);
           }
-          return Hull;
+          for (const auto &[K, C] : Extra) {
+            Hull[K] = C;
+            Derived.push_back(K);
+          }
+          for (uint64_t K : Derived)
+            if (auto It = Hull.find(K); It != Hull.end())
+              if (std::optional<llvm::APInt> Given =
+                      ThroughZero(Hull, factLeft(K), factRight(K));
+                  Given && Given->sle(It->second))
+                Hull.erase(It);
+          return std::optional<Facts>(std::move(Hull));
         };
     llvm::SmallVector<std::pair<unsigned, const State *>, 4> Every;
     for (unsigned I = 0; I < Arms.size(); ++I)
