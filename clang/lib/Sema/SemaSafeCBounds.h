@@ -75,10 +75,6 @@ bool safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD);
 /// 'void').
 const Expr *safeCAsWritten(const Expr *E);
 
-/// A store of type T may write a struct RD: T is or holds RD, or says
-/// nothing of what it writes (void, incomplete).
-bool safeCMayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD);
-
 /// FD is a field an _Invariant of its struct names as a value.
 bool safeCIsInvariantValueField(const ASTContext &Ctx, const FieldDecl *FD);
 

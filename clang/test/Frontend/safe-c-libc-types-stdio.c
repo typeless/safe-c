@@ -108,6 +108,8 @@
 //--- plain/stdio.h
 typedef __SIZE_TYPE__ size_t;
 typedef struct F FILE;
+extern FILE *stdout;
+extern FILE *stderr;
 typedef long fpos_t;
 FILE *fopen(const char *, const char *);
 int fclose(FILE *);
@@ -128,6 +130,8 @@ char *ctermid(char *);
 //--- strict/stdio.h
 typedef __SIZE_TYPE__ size_t;
 typedef struct F FILE;
+extern FILE *stdout;
+extern FILE *stderr;
 typedef long fpos_t;
 int fclose(FILE *);
 
@@ -144,6 +148,10 @@ typedef __SIZE_TYPE__ size_t;
 typedef struct F FILE;
 typedef long fpos_t;
 int fclose(FILE *);
+extern FILE *__stdoutp;
+extern FILE *__stderrp;
+#define stdout __stdoutp
+#define stderr __stderrp
 #include <_stdio.h>
 #define L_ctermid 1024
 #undef _LIBC_COUNT__L_CTERMID
@@ -221,6 +229,8 @@ int c(void) { return ctermid(t) != 0; } // expected-error {{drops its bounds}}
 #define __PICOLIBC__ 1
 typedef __SIZE_TYPE__ size_t;
 typedef struct F FILE;
+extern FILE *stdout;
+extern FILE *stderr;
 typedef long fpos_t;
 int fgetpos(FILE *, fpos_t *);
 int fsetpos(FILE *, fpos_t *);
@@ -233,6 +243,8 @@ int p(FILE *s, fpos_t *q) { return fgetpos(s, q) + fsetpos(s, q); }
 //--- full/stdio.h
 typedef __SIZE_TYPE__ size_t;
 typedef struct F FILE;
+extern FILE *stdout;
+extern FILE *stderr;
 typedef long fpos_t;
 FILE *fopen(const char *, const char *);
 FILE *popen(const char *, const char *);

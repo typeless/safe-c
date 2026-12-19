@@ -2440,7 +2440,8 @@ itself is the `term-assign` check's.
    had no error and faulted in strlen; cJSON.c:1660 has this shape);
    in Safe C the analysis now drops such a fact where the call or the
    store may write it, and what it keeps rests on the call's `_Writes`
-   (link 6's call row) and on design 14's plain-data premise. A null operand
+   (link 6's call row), on design 14's plain-data premise and on design
+   27's typed write premise. A null operand
    there faults in the conversion's own read, before any access the
    length proves runs. Lean's `strLen` reads only the cells
    inside p's bounds and is 0 when they hold no 0, so it is C's strlen
@@ -2896,6 +2897,83 @@ the call" programs in safe-c-owner-out.c and safe-c-owner-out-empties.c
 moved to their own split files, which expect the nullability error. Lit:
 safe-c-nullability-memory.c, safe-c-core-call-args.c
 (`pointer_writes_nothing_unsafe`).
+
+Design 27, 2026-12-20: the typed write premise. The user extended the
+plain-data premise ("Extend the premise", 2026-12-19): a write of an
+object of type W changes a pointer place only when W is not plain data
+and, for a field of struct P, W is a pointer or may hold a P
+(`safec::mayHold`, moved from `safeCMayHold`), or, for a `*pp` or a
+variable, W holds a pointer anywhere, is void or is incomplete
+(`safec::mayWrite`); a void W or an incomplete struct may write
+anything, and an array of unknown size is read by its elements (pair
+round 139: `int (*p)[]` was dropped). A member
+path (`h->np->name`) changes when W may write any field on it. Objects
+never partly overlap, so a write changes a place only where the written
+object is the place or holds it. Pair round 138 found both clauses
+missing, each a fault in strlen: the analysis tested only the path's last
+field, so a write of `h`'s struct kept `h->np->name`; and `isPlainData`
+calls an incomplete struct plain, so a write through an opaque handle kept
+a pointer field in the analysis and in the core (`isPlainData` is
+unchanged at its other callers). Unions are
+outside the premise: Safe C refuses a member access on a union whose
+members have different types, so no pointer member of one is read. Lean,
+with no types on cells, cannot state it; it is a premise of link 6, beside
+design 14's. In Safe C the nullability analysis reads a call's row as a
+`MemoryWrite` (nothing, the written types, anything) and a store as the
+stored type; the core's `writes args(T)` and its store keep a pointer
+field place of another base unless `mayWrite(T, P)`, where a field place
+now carries its struct (`FieldPlace::Parent`, beside `Invariant`, now a
+bool; surface comparison, 2026-12-20, record below). `_Writes` names a
+global as it names a parameter: a definition's `_Writes` lists every
+global its callees' rows name, a listed global may be passed for a
+callee's written parameter, `_WritesZero(global)` is refused, and a store
+through a global is still refused; the old prover kills through a named
+global's pointee as through an argument's. The libc types file gives
+printf, vprintf, puts and putchar `_Writes(stdout)`, perror
+`_Writes(stderr)` and fprintf `_Writes(f)`: glibc, musl, picolibc and
+Apple's libc declare stdout and stderr as globals (Apple's through
+`__stdoutp`; design attorney, round 2: a gate on the libc lost the rows on
+musl, and newlib, whose streams are `_REENT` members, is not supported).
+Correct programs this keeps that both provers rejected: a tested pointer
+field used after printf, puts, putchar, perror, fputs or fprintf, and
+after a store of `_Bool`, an invariant struct or a terminated array.
+Still open: a program function with no `_Writes` between the test and the
+use; putc_unlocked and
+putchar_unlocked, which have no row; a store through a listed global in
+the function's own body (`_Writes(gp)` with `*gp = 1`), which the body
+check refuses as it refuses any store through memory a row does not name
+by a parameter. The analysis applies `mayWrite` to a store on the same
+base too, where the core decides by offsets; a program reaches no
+difference, as with design 26's plain stores. Census against d42 (d48):
+with ownership on, the same 1043 lost and 28198 gained keys but for a
+line shift in safe-c-static-bounds-objects.c, no status change, and no
+lost key in an accepted program. With ownership off one program is
+newly accepted, attack4/own/p/j-36.c: pool.h's grow loop stores a slot
+that cannot hold the pool, so `p->slots` keeps its test; the core lost
+its key at :15 in d42 too, so lost keys in accepted programs go from 306
+to 307, and with ownership on the program is still rejected (it copies
+owners). CPU against d44 over the 10883 compare jobs: +0.25% in a
+parallel run (d46: -0.02%; inflate.c, the largest delta, 10.68 s to
+10.91 s serially). Lit:
+safe-c-nullability-typed-writes.c, safe-c-core-field-store.c
+(`keeps_pointer_bool_store`, `keeps_pointer_other_struct`,
+`drops_pointer_incomplete`),
+safe-c-static-bounds-objects.c (`_Writes(out)`), safe-c-core-stdio-rows.c
+(`after_printf`).
+
+Surface comparison, 2026-12-20 (design 27, trigger (c): how a field place
+names its struct). Candidates: A, a `Parent` pointer beside the
+`Invariant` pointer; B', one `FieldDecl`, the invariant test made at each
+use; B'', a `Parent` pointer and an `Invariant` bool. Pick B'': it carries
+two obligations (the state bool true with no parent, and both members set
+at each tag write, which `fieldAddress` does at its one site), against
+A's five (two junk states, `Invariant` naming another struct among them,
+and two consumers choosing between the members). B' has no junk state but
+re-reads the struct's contracts for each kept place at each write, work
+no check needs, or a memo that must agree with it, and it gives two union
+members of one type two keys, where a load after a store to the other
+member misses. Both members enter `FieldPlace`'s order, as `Invariant`
+did.
 
 Surface comparison, 2026-12-18 (design 13, trigger (c): how facts on a
 numbered term over a re-bound operand are excluded, E2; by reading).

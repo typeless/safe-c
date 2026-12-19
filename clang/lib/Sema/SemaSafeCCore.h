@@ -305,10 +305,12 @@ struct Slot {
 };
 
 /// A register: the source it computes, and, when it is the address of a
-/// field an _Invariant names, that field's struct.
+/// field, the struct the field is a member of and whether an _Invariant of
+/// that struct names the field.
 struct RegInfo {
   Source Of;
-  const RecordDecl *Invariant = nullptr;
+  const RecordDecl *Parent = nullptr;
+  bool Invariant = false;
 };
 
 /// A function or block body. Registers 0 to NumParams - 1 hold the arguments

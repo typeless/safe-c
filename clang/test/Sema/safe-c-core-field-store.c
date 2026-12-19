@@ -1,8 +1,10 @@
 // A store through a pointer to a field place sets that place to the stored
 // operand, keeps a place of the same base at a disjoint byte range, every
-// slot's cell, and a pointer place of another base when the stored type is
-// plain data, and drops the rest. A fact holds a 64-bit type's range, so a
-// size_t place's bound survives a join.
+// slot's cell, and a pointer place of another base when the stored type
+// cannot hold the place's struct and is not a pointer, and drops the rest; a
+// call whose _Writes names such types keeps the place too; an incomplete type
+// may hold anything. A fact holds a 64-bit type's range, so a size_t place's
+// bound survives a join.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
@@ -172,6 +174,43 @@ int keeps_pointer_past_bytes(struct mixed *m, unsigned i, unsigned j) {
   return m->items[i];
 }
 
+int keeps_pointer_bool_store(struct owner *o, _Bool *__counted_by(1) flag,
+                             unsigned i) {
+  if (!o->items)
+    return 0;
+  flag[0] = 1;
+  if (i >= o->cap)
+    return 0;
+  return o->items[i];
+}
+
+struct other {
+  char *_Nullable label;
+};
+void relabel(struct other *x) _Writes(x);
+
+int keeps_pointer_other_struct(struct owner *o, struct other *x, unsigned i) {
+  if (!o->items)
+    return 0;
+  relabel(x);
+  if (i >= o->cap)
+    return 0;
+  return o->items[i];
+}
+
+struct opaque;
+void reset_opaque(struct opaque *x) _Writes(x);
+
+int drops_pointer_incomplete(struct owner *o, struct opaque *x, unsigned i) {
+  if (!o->items)
+    return 0;
+  reset_opaque(x);
+  if (i >= o->cap)
+    return 0;
+  // COMPARE: compare lost subscript {{.*}}safe-c-core-field-store.c:[[#OPAQUE:@LINE+1]]:10 'o->items[i]'
+  return o->items[i];
+}
+
 struct link {
   int *_Nullable next;
 };
@@ -187,3 +226,4 @@ unsigned *_Nullable count_of(struct owner *o) {
 // COMPARE: [[@LINE-2]]:10: error: field referred to by '__counted_by_or_null' cannot be pointed to
 // COMPARE: [[@LINE-3]]:14: error: 'cap' is the count of another field
 // COMPARE: safe-c-core-field-store.c:[[#DROPS]]:10: error: dereference of nullable pointer
+// COMPARE: safe-c-core-field-store.c:[[#OPAQUE]]:10: error: dereference of nullable pointer

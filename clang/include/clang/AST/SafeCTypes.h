@@ -155,8 +155,9 @@ enum class Writes { Unknown, Nothing, Args };
 bool isWritesAtom(const Expr *E);
 Writes writes(const FunctionProtoType *FPT);
 /// The arguments of CE that the _Writes of FPT's contract names, null pointer
-/// constants left out: nullopt when there is no _Writes, or when one names
-/// something other than a parameter.
+/// constants left out, and the globals it names, as the contract writes them:
+/// nullopt when there is no _Writes, or when one names something other than a
+/// parameter or a global.
 std::optional<llvm::SmallVector<const Expr *, 2>>
 writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
                  ASTContext &Ctx);
@@ -169,6 +170,19 @@ QualType writtenPointee(QualType AsWritten);
 /// no _Bool (only 0 and 1 are valid, and code relies on it). \p VoidIsPlain:
 /// treat void (unknown memory) as plain.
 bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain = false);
+
+/// A store of type T may write a struct RD: T is or holds RD, or says
+/// nothing of what it writes (void, incomplete).
+bool mayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD);
+
+/// Whether a write of a \p Written object may change a pointer place that is
+/// a field of \p Parent, or, when \p Parent is null, one that may sit in any
+/// object. Objects never partly overlap, so a write changes a place only when
+/// the written object is the place or holds it, plain data writes no pointer,
+/// and a void object or one of an incomplete struct may be anything (an
+/// array of unknown size has complete elements).
+bool mayWrite(const ASTContext &Ctx, QualType Written,
+              const RecordDecl *Parent);
 
 } // namespace safec
 } // namespace clang

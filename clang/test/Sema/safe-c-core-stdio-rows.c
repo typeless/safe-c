@@ -1,7 +1,7 @@
 // A call of a stdio function the libc types file gives _Writes writes only
-// the stream and the buffer it names, so a field an invariant names stays
-// across it: a handler the library runs inside the call (a printf handler, a
-// funopen stream) keeps the program's invariants.
+// the stream and the buffer it names (printf only stdout), so a field an
+// invariant names stays across it: a handler the library runs inside the
+// call (a printf handler, a funopen stream) keeps the program's invariants.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -isystem %resource_dir/safe-c-libc -isystem %S/Inputs/safe-c-core-stdio \
@@ -63,7 +63,6 @@ int after_printf(struct span *s, int *__counted_by(4) small) {
   printf("x");
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
 
 int read_last(FILE *f) {
   char buf[8];

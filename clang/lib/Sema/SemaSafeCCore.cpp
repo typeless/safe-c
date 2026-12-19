@@ -196,7 +196,7 @@ public:
             auto T = TypeOfPlace.find(FA == FieldOfPlace.end() ? A : B);
             return T == TypeOfPlace.end() ||
                    !safeCIsInvariantField(Ctx, Field) ||
-                   safeCMayHold(Ctx, T->second, Field->getParent());
+                   safec::mayHold(Ctx, T->second, Field->getParent());
           }
           return holds(FA->second->getType(), FB->second->getParent()) ||
                  holds(FB->second->getType(), FA->second->getParent());
@@ -1082,10 +1082,11 @@ private:
     Operand A = Off ? op(Arith::Add, Ctx.getPointerType(FD->getType()),
                          std::move(Base), sizeConstant(Off), Src)
                     : std::move(Base);
-    if (const auto *Field = dyn_cast<FieldDecl>(FD);
-        Field && safeCIsInvariantField(Ctx, Field))
-      if (const auto *R = std::get_if<Reg>(&A))
-        F.Regs[R->Id].Invariant = Field->getParent();
+    if (const auto *Field = dyn_cast<FieldDecl>(FD))
+      if (const auto *R = std::get_if<Reg>(&A)) {
+        F.Regs[R->Id].Parent = Field->getParent();
+        F.Regs[R->Id].Invariant = safeCIsInvariantField(Ctx, Field);
+      }
     return A;
   }
 
@@ -3524,14 +3525,15 @@ struct FieldPlace {
   unsigned Base;
   int64_t Offset;
   const Type *Ty;
-  const RecordDecl *Invariant;
+  const RecordDecl *Parent;
+  bool Invariant;
   bool operator<(const FieldPlace &O) const {
-    return std::tie(Base, Offset, Ty, Invariant) <
-           std::tie(O.Base, O.Offset, O.Ty, O.Invariant);
+    return std::tie(Base, Offset, Ty, Parent, Invariant) <
+           std::tie(O.Base, O.Offset, O.Ty, O.Parent, O.Invariant);
   }
   bool operator==(const FieldPlace &O) const {
     return Base == O.Base && Offset == O.Offset && Ty == O.Ty &&
-           Invariant == O.Invariant;
+           Parent == O.Parent && Invariant == O.Invariant;
   }
 };
 
@@ -4494,14 +4496,14 @@ private:
     if (!R || !SlotsOf[R->Id].empty())
       return std::nullopt;
     const Type *Ty = T.getCanonicalType().getTypePtr();
-    const RecordDecl *Invariant = F.Regs[R->Id].Invariant;
+    const RegInfo &Info = F.Regs[R->Id];
     if (const auto *At = std::get_if<FieldAt>(&Address[R->Id]))
-      return FieldPlace{At->Base, At->Offset, Ty, Invariant};
+      return FieldPlace{At->Base, At->Offset, Ty, Info.Parent, Info.Invariant};
     std::optional<Term> Base = term(*R);
     const auto *Var = Base ? std::get_if<unsigned>(&*Base) : nullptr;
     if (!Var)
       return std::nullopt;
-    return FieldPlace{*Var, 0, Ty, Invariant};
+    return FieldPlace{*Var, 0, Ty, Info.Parent, Info.Invariant};
   }
   static std::optional<unsigned> baseOf(const Place &P) {
     if (const auto *F = std::get_if<FieldPlace>(&P))
@@ -4528,11 +4530,11 @@ private:
       const auto *F = std::get_if<FieldPlace>(&P);
       if (F && F->Invariant)
         return llvm::any_of(A->Types, [&](QualType T) {
-          return safeCMayHold(Ctx, T, F->Invariant);
+          return safec::mayHold(Ctx, T, F->Parent);
         });
       if (F && F->Ty->isPointerType())
         return llvm::any_of(A->Types, [&](QualType T) {
-          return !safec::isPlainData(Ctx, T, /*VoidIsPlain=*/false);
+          return safec::mayWrite(Ctx, T, F->Parent);
         });
       return true;
     }
@@ -4986,14 +4988,13 @@ private:
       }
       return;
     }
-    bool StoresPlainData =
-        safec::isPlainData(Ctx, I.Type, /*VoidIsPlain=*/false);
     auto KeptWithin = [&](const Place &Q) {
       const auto *G = std::get_if<FieldPlace>(&Q);
-      if (G && G->Ty->isPointerType() && StoresPlainData)
+      if (G && G->Ty->isPointerType() &&
+          !safec::mayWrite(Ctx, I.Type, G->Parent))
         return true;
       return G && G->Invariant && !I.Within.isNull() &&
-             !safeCMayHold(Ctx, I.Within, G->Invariant);
+             !safec::mayHold(Ctx, I.Within, G->Parent);
     };
     std::optional<Place> P = placeAt(I.Address, I.Type);
     const auto *F = P ? std::get_if<FieldPlace>(&*P) : nullptr;

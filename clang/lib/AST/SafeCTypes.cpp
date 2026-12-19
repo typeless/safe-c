@@ -663,6 +663,12 @@ writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
       Named.emplace();
     for (const Expr *P : cast<CallExpr>(E)->arguments()) {
       const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
+      if (const auto *Global =
+              DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+          Global && Global->hasGlobalStorage()) {
+        Named->push_back(P);
+        continue;
+      }
       const auto *PVD = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
       if (!PVD || PVD->getFunctionScopeIndex() >= CE->getNumArgs()) {
         Readable = false;
@@ -715,6 +721,49 @@ bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
   }
   // Integers, enums, floating point, complex and vector values.
   return true;
+}
+
+bool mayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD) {
+  T = T.getCanonicalType();
+  if (T->isVoidType() || T->isIncompleteType())
+    return true;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return mayHold(Ctx, AT->getElementType(), RD);
+  const RecordDecl *R = T->getAsRecordDecl();
+  if (!R)
+    return false;
+  if (R->getCanonicalDecl() == RD->getCanonicalDecl())
+    return true;
+  R = R->getDefinition();
+  return !R || llvm::any_of(R->fields(), [&](const FieldDecl *F) {
+    return mayHold(Ctx, F->getType(), RD);
+  });
+}
+
+bool mayWrite(const ASTContext &Ctx, QualType Written,
+              const RecordDecl *Parent) {
+  QualType Canonical = Written.getCanonicalType();
+  if (Canonical->isVoidType() ||
+      (Canonical->isIncompleteType() && !Canonical->isIncompleteArrayType()))
+    return true;
+  if (isPlainData(Ctx, Written))
+    return false;
+  if (Parent)
+    return Written->isPointerType() || mayHold(Ctx, Written, Parent);
+  std::function<bool(QualType)> HoldsPointer = [&](QualType T) {
+    T = T.getCanonicalType();
+    if (T->isVoidType() || T->isIncompleteType() || T->isPointerType() ||
+        T->isBlockPointerType() || T->isNullPtrType())
+      return true;
+    if (const auto *AT = Ctx.getAsArrayType(T))
+      return HoldsPointer(AT->getElementType());
+    const RecordDecl *R = T->getAsRecordDecl();
+    R = R ? R->getDefinition() : nullptr;
+    return R && llvm::any_of(R->fields(), [&](const FieldDecl *F) {
+             return HoldsPointer(F->getType());
+           });
+  };
+  return HoldsPointer(Written);
 }
 
 } // namespace clang::safec

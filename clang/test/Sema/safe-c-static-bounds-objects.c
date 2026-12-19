@@ -130,6 +130,29 @@ static void builtin_sets_nothing(char *__counted_by(n) b, size_t n)
     _Writes() {
   __builtin_memset(b, 0, n); // both-error {{'builtin_sets_nothing' may store through memory its _Writes does not list}}
 }
+
+// _Writes names a global the way it names a parameter: a call through one
+// is listed only where the caller's _Writes names the same global.
+struct sink {
+  char *__counted_by(n) p;
+  size_t n;
+};
+extern struct sink *out;
+extern int out_count;
+void emit(int c) _Writes(out);
+void drain(struct sink *s) _Writes(s);
+void emit_zero(void) _WritesZero(out); // both-error {{cannot be in a _Post condition}}
+void emit_count(void) _Writes(out_count); // both-error {{_Writes takes pointer parameters}} both-error {{cannot be in a _Post condition}}
+static void emits(void) _Writes(out) {
+  emit(1);
+  drain(out);
+}
+static void emits_unlisted(void) _Writes() {
+  emit(1); // both-error {{'emits_unlisted' may store through memory its _Writes does not list}}
+}
+static void drains_unlisted(void) _Writes() {
+  drain(out); // both-error {{'drains_unlisted' may store through memory its _Writes does not list}}
+}
 static size_t builtin_overflows(size_t n) _Writes() {
   size_t t = 0;
   __builtin_add_overflow(n, n, &t);

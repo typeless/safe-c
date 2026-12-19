@@ -94,6 +94,7 @@
 #include <algorithm>
 #include <optional>
 #include <utility>
+#include <variant>
 
 #define DEBUG_TYPE "nullability-safety"
 
@@ -1348,14 +1349,32 @@ struct WriteContext {
   llvm::function_ref<bool(SourceLocation)> InUnsafeRegion;
 };
 
-/// The places in memory a write may change: none, those that are not
-/// pointers (it writes only plain data), or all.
-enum class MemoryWrite { Nothing, PlainData, Any };
+/// A write that changes nothing in memory.
+struct WritesNothing {};
+/// A write of objects of these types: it changes a pointer place only where
+/// safec::mayWrite says one of them may write it or a field on its path, and
+/// any other place in memory.
+struct WritesTypes {
+  llvm::SmallVector<QualType, 2> Types;
+};
+/// A write that may change any place in memory.
+struct WritesAnything {};
+using MemoryWrite = std::variant<WritesNothing, WritesTypes, WritesAnything>;
 
-static bool writes(MemoryWrite W, const PtrRef &R,
+static bool writes(const MemoryWrite &W, const PtrRef &R, ASTContext &Ctx,
                    const llvm::DenseSet<const VarDecl *> &Escaped) {
-  return W != MemoryWrite::Nothing && inMemory(R, Escaped) &&
-         !(W == MemoryWrite::PlainData && R.getType()->isPointerType());
+  if (std::holds_alternative<WritesNothing>(W) || !inMemory(R, Escaped))
+    return false;
+  const auto *Typed = std::get_if<WritesTypes>(&W);
+  if (!Typed || !R.getType()->isPointerType())
+    return true;
+  return llvm::any_of(Typed->Types, [&](QualType T) {
+    if (!R.Path || R.Pointee)
+      return safec::mayWrite(Ctx, T, nullptr);
+    return llvm::any_of(R.Path->Fields, [&](const FieldDecl *F) {
+      return safec::mayWrite(Ctx, T, F->getParent());
+    });
+  });
 }
 
 /// What a call other than _Take writes, read from what its contract's
@@ -1380,21 +1399,22 @@ static MemoryWrite callWrite(const CallExpr *CE, ASTContext &Ctx,
     const FunctionProtoType *FPT = safec::contractType(CE);
     safec::Writes W = safec::writes(FPT);
     if (W == safec::Writes::Nothing)
-      return MemoryWrite::Nothing;
+      return WritesNothing{};
     if (W == safec::Writes::Args &&
         !(Writes.InUnsafeRegion && Writes.InUnsafeRegion(CE->getBeginLoc())))
       Named = safec::writtenArguments(CE, FPT, Ctx);
   }
   if (!Named)
-    return MemoryWrite::Any;
+    return WritesAnything{};
   if (Named->empty())
-    return MemoryWrite::Nothing;
-  bool PlainData = llvm::all_of(*Named, [&](const Expr *Arg) {
-    QualType Pointee =
-        safec::writtenPointee(ignoreBoundsSafetyWrappers(Arg)->getType());
-    return Pointee.isNull() || safec::isPlainData(Ctx, Pointee);
-  });
-  return PlainData ? MemoryWrite::PlainData : MemoryWrite::Any;
+    return WritesNothing{};
+  WritesTypes Written;
+  for (const Expr *Arg : *Named)
+    if (QualType Pointee =
+            safec::writtenPointee(ignoreBoundsSafetyWrappers(Arg)->getType());
+        !Pointee.isNull())
+      Written.Types.push_back(Pointee);
+  return Written;
 }
 
 /// The place a store to Place writes, if it is one the analysis names.
@@ -1406,18 +1426,15 @@ static std::optional<PtrRef> storedPlace(const Expr *Place) {
 /// Whether a store to Place may change R, a place other than the stored one:
 /// R is in memory and the stored place is not known to be apart from it, as
 /// two variables are, and two fields of one object (the same root and fields
-/// but the last, which differ; a union overlaps). Storing plain data writes no
-/// pointer (C's aliasing rule).
+/// but the last, which differ; a union overlaps), and a store of a type that
+/// cannot hold R (safec::mayWrite) writes no pointer R.
 static bool storeOverlaps(const Expr *Place,
                           const std::optional<PtrRef> &Stored, const PtrRef &R,
                           ASTContext &Ctx,
                           const llvm::DenseSet<const VarDecl *> &Escaped) {
   if (Stored && !inMemory(*Stored, Escaped))
     return false;
-  MemoryWrite W = safec::isPlainData(Ctx, Place->getType())
-                      ? MemoryWrite::PlainData
-                      : MemoryWrite::Any;
-  if (!writes(W, R, Escaped))
+  if (!writes(WritesTypes{{Place->getType()}}, R, Ctx, Escaped))
     return false;
   if (!Stored)
     return true;
@@ -1496,7 +1513,7 @@ static void decomposeChain(const Expr *E, BinaryOperatorKind Op,
           Written = CE->getNumArgs() != 1;
           Place = Written ? nullptr : CE->getArg(0);
         } else if (CE) {
-          Written = writes(callWrite(CE, Ctx, Writes), R, Writes.Escaped);
+          Written = writes(callWrite(CE, Ctx, Writes), R, Ctx, Writes.Escaped);
         } else if (isa<AtomicExpr>(St)) {
           Written = inMemory(R, Writes.Escaped);
         }
@@ -2357,9 +2374,10 @@ public:
       return;
     }
     MemoryWrite W = callWrite(CE, Ctx, writeContext());
-    if (W == MemoryWrite::Nothing)
+    if (std::holds_alternative<WritesNothing>(W))
       return;
-    forgetWritten([&](const PtrRef &R) { return writes(W, R, State.Escaped); });
+    forgetWritten(
+        [&](const PtrRef &R) { return writes(W, R, Ctx, State.Escaped); });
   }
 
   /// Check constructor arguments against parameter nullability, same as

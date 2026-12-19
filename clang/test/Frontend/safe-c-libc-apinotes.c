@@ -8,6 +8,8 @@
 
 //--- include/stdio.h
 typedef struct __file FILE;
+extern FILE *stdout;
+extern FILE *stderr;
 typedef unsigned long size_t;
 typedef long fpos_t;
 char *fgets(char *, int, FILE *);

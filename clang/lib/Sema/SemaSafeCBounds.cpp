@@ -619,6 +619,7 @@ public:
   bool Guarded = false;
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
+  llvm::SmallVector<const VarDecl *, 1> WritesGlobals;
   CondReader(const ASTContext &Ctx, SafeCContractKind K, ContractOwner Owner)
       : Ctx(Ctx), K(K), Owner(Owner) {}
 
@@ -742,6 +743,12 @@ public:
     bool Zero =
         CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
     for (const Expr *Arg : CE->arguments()) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(Arg->IgnoreParenImpCasts());
+      const auto *Global = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      if (Global && Global->hasGlobalStorage() && !Zero) {
+        WritesGlobals.push_back(Global->getCanonicalDecl());
+        continue;
+      }
       auto L = name(Arg);
       if (!L)
         return false;
@@ -958,9 +965,11 @@ struct CExtra {
   llvm::SmallVector<CLeaf, 1> IfNonZero;
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
+  llvm::SmallVector<const VarDecl *, 1> WritesGlobals;
   bool operator==(const CExtra &O) const {
     return IfNonZero == O.IfNonZero && HasWrites == O.HasWrites &&
-           Writes == O.Writes && WritesZero == O.WritesZero;
+           Writes == O.Writes && WritesZero == O.WritesZero &&
+           WritesGlobals == O.WritesGlobals;
   }
 };
 
@@ -994,6 +1003,7 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
       Extra->HasWrites |= R.HasWrites;
       Extra->Writes.append(R.Writes);
       Extra->WritesZero.append(R.WritesZero);
+      Extra->WritesGlobals.append(R.WritesGlobals);
     }
   }
   if (Extra) {
@@ -1005,6 +1015,9 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
     llvm::erase_if(Extra->WritesZero, [&](unsigned I) {
       return llvm::is_contained(Extra->Writes, I);
     });
+    llvm::sort(Extra->WritesGlobals);
+    Extra->WritesGlobals.erase(llvm::unique(Extra->WritesGlobals),
+                               Extra->WritesGlobals.end());
   }
   return true;
 }
@@ -1018,6 +1031,7 @@ struct FnContracts {
       PostTerminatedIfNonZero;
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
+  llvm::SmallVector<const VarDecl *, 1> WritesGlobals;
 };
 
 /// Results of C library functions, as if declared with _Post (static-bounds.md,
@@ -1062,6 +1076,7 @@ static FnContracts readFnContracts(const ASTContext &Ctx,
     C.HasWrites = X.HasWrites;
     C.Writes = X.Writes;
     C.WritesZero = X.WritesZero;
+    C.WritesGlobals = X.WritesGlobals;
   } else {
     C.Post.clear();
     C.PostTerminated.clear();
@@ -2542,6 +2557,13 @@ private:
         continue;
       killStore(Pointee, freshTarget(A));
     }
+    if (std::optional<llvm::SmallVector<const Expr *, 2>> Named =
+            safec::writtenArguments(CE, safec::contractType(FD), Ctx))
+      for (const Expr *N : *Named)
+        if (!llvm::is_contained(CE->arguments(), N))
+          if (QualType Pointee = safec::writtenPointee(N->getType());
+              !Pointee.isNull())
+            killStore(Pointee);
   }
   /// _Take(lv): lv becomes null (a pointer store, which writes no integer)
   /// and the count it is __counted_by becomes 0. The count is killed, not
@@ -5467,6 +5489,12 @@ private:
       return llvm::is_contained(C.Writes, I) ||
              (Zero && llvm::is_contained(C.WritesZero, I));
     };
+    auto ListedGlobal = [&](const Expr *E) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(safeCAsWritten(E));
+      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      return VD && VD->hasGlobalStorage() &&
+             llvm::is_contained(C.WritesGlobals, VD->getCanonicalDecl());
+    };
     auto Store = [&](const Expr *L, const Expr *R, bool Plain) {
       L = L->IgnoreParens();
       if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
@@ -5549,11 +5577,19 @@ private:
             for (unsigned I : Zero ? CC.WritesZero : CC.Writes) {
               const ParmVarDecl *P =
                   I < CE->getNumArgs() ? ParamOf(CE->getArg(I)) : nullptr;
-              if (!P || !Listed(P, Zero)) {
+              if (P ? !Listed(P, Zero)
+                    : I >= CE->getNumArgs() || Zero ||
+                          !ListedGlobal(CE->getArg(I))) {
                 Bad = CE;
                 return;
               }
             }
+          if (!llvm::all_of(CC.WritesGlobals, [&](const VarDecl *G) {
+                return llvm::is_contained(C.WritesGlobals, G);
+              })) {
+            Bad = CE;
+            return;
+          }
         }
       }
       if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S0))
@@ -5585,7 +5621,7 @@ private:
       if (Fresh && outsideFresh(I))
         return false;
       if (isInvPath(I))
-        return safeCMayHold(Ctx, T, I.Field->getParent());
+        return safec::mayHold(Ctx, T, I.Field->getParent());
       return !Some || I.Deref || !Sizes.empty();
     }, KillCause::CallOrStore);
   }
@@ -9073,24 +9109,6 @@ const Expr *clang::safeCAsWritten(const Expr *E) {
     else
       return E;
   }
-}
-
-bool clang::safeCMayHold(const ASTContext &Ctx, QualType T,
-                         const RecordDecl *RD) {
-  T = T.getCanonicalType();
-  if (T->isVoidType() || T->isIncompleteType())
-    return true;
-  if (const auto *AT = Ctx.getAsArrayType(T))
-    return safeCMayHold(Ctx, AT->getElementType(), RD);
-  const RecordDecl *R = T->getAsRecordDecl();
-  if (!R)
-    return false;
-  if (R->getCanonicalDecl() == RD->getCanonicalDecl())
-    return true;
-  R = R->getDefinition();
-  return !R || llvm::any_of(R->fields(), [&](const FieldDecl *F) {
-    return safeCMayHold(Ctx, F->getType(), RD);
-  });
 }
 
 bool clang::safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD) {

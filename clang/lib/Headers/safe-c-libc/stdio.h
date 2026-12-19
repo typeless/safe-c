@@ -24,11 +24,14 @@
    name (setbuf, setvbuf, setlinebuf, sprintf, vsprintf, tmpnam, gets,
    freopen, getline, getdelim) is left out, since its own error comes first,
    and so is a function no gate program calls (fdopen, fileno, vfprintf and
-   the rest). fclose, fflush, fread, fputc, putc, fputs, fwrite and snprintf
-   write only the stream and the buffer they name (_Writes), which the core
-   prover reads as the call's row; a handler the library runs inside one (a
-   printf handler, a funopen stream) is trusted to keep the program's
-   invariants. On a libc without a <stdio.h> this file declares nothing. */
+   the rest). fclose, fflush, fread, fputc, putc, fputs, fwrite, fprintf and
+   snprintf write only the stream and the buffer they name, and printf,
+   vprintf, puts and putchar only stdout, perror only stderr (_Writes, which
+   names stdout and stderr as the globals glibc, musl, picolibc and Apple's
+   libc declare), which the provers read as the call's row; a handler the
+   library runs inside one (a printf handler, a funopen stream) is trusted to
+   keep the program's invariants. On a libc without a <stdio.h> this file
+   declares nothing. */
 #pragma once
 #if __has_include_next(<stdio.h>)
 #pragma clang diagnostic push
@@ -91,17 +94,18 @@ size_t (fread)(void *__sized_by(size *nitems) _Nonnull p, size_t size,
 int (fputc)(int c, FILE *_Nonnull f) _Writes(f);
 int (putc)(int c, FILE *_Nonnull f) _Writes(f);
 int (putc_unlocked)(int c, FILE *_Nonnull f);
-int (putchar)(int c);
+int (putchar)(int c) _Writes(stdout);
 int (putchar_unlocked)(int c);
 int (fputs)(const char *__null_terminated _Nonnull s, FILE *_Nonnull f)
     _Writes(f);
-int (puts)(const char *__null_terminated _Nonnull s);
+int (puts)(const char *__null_terminated _Nonnull s) _Writes(stdout);
 size_t (fwrite)(const void *__sized_by(size *nitems) _Nonnull p, size_t size,
                 size_t nitems, FILE *_Nonnull f) _Writes(f);
 
-int (printf)(const char *__null_terminated _Nonnull format, ...);
+int (printf)(const char *__null_terminated _Nonnull format, ...)
+    _Writes(stdout);
 int (fprintf)(FILE *_Nonnull f, const char *__null_terminated _Nonnull format,
-              ...);
+              ...) _Writes(f);
 int (dprintf)(int fd, const char *__null_terminated _Nonnull format, ...);
 int (snprintf)(char *__counted_by(n) s, size_t n,
                const char *__null_terminated _Nonnull format, ...)
@@ -109,7 +113,7 @@ int (snprintf)(char *__counted_by(n) s, size_t n,
 int (asprintf)(char *__null_terminated _Nullable *_Nonnull s,
                const char *__null_terminated _Nonnull format, ...);
 int (vprintf)(const char *__null_terminated _Nonnull format,
-              __builtin_va_list ap);
+              __builtin_va_list ap) _Writes(stdout);
 int (vsnprintf)(char *__counted_by(n) s, size_t n,
                 const char *__null_terminated _Nonnull format,
                 __builtin_va_list ap);
@@ -122,7 +126,7 @@ int (fscanf)(FILE *_Nonnull f, const char *__null_terminated _Nonnull format,
 int (sscanf)(const char *__null_terminated _Nonnull s,
              const char *__null_terminated _Nonnull format, ...);
 
-void (perror)(const char *__null_terminated _Nullable s);
+void (perror)(const char *__null_terminated _Nullable s) _Writes(stderr);
 int (remove)(const char *__null_terminated _Nonnull path) _Writes();
 int (rename)(const char *__null_terminated _Nonnull from,
              const char *__null_terminated _Nonnull to) _Writes();

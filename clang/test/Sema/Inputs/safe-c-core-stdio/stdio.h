@@ -4,3 +4,6 @@ typedef struct FILE {
   int n;
 } FILE;
 typedef long fpos_t;
+extern FILE *stdin;
+extern FILE *stdout;
+extern FILE *stderr;
