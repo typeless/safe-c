@@ -3519,7 +3519,8 @@ struct LinearSearch {
 struct Numbered {
   Arith Kind;
   QualType Type;
-  unsigned X, Y;
+  Term X;
+  unsigned Y;
 };
 
 /// sum(k * v) + C over variables.
@@ -3775,7 +3776,9 @@ class Prover {
   /// stated equal to where it is defined, one per operation, type and operand
   /// terms; each term's operands, and the terms over each variable.
   std::vector<std::optional<unsigned>> NumberedOf;
-  std::map<std::tuple<unsigned, void *, unsigned, unsigned>, unsigned> Numbers;
+  std::map<std::tuple<unsigned, void *, std::vector<uint64_t>, unsigned>,
+           unsigned>
+      Numbers;
   llvm::DenseMap<unsigned, Numbered> NumberedOperands;
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> NumberedOver;
   std::vector<AddressOf> Address;
@@ -4181,9 +4184,10 @@ private:
     llvm::SmallVector<unsigned, 4> Out{W};
     for (unsigned I = 0; I < Out.size(); ++I)
       if (auto It = NumberedOperands.find(Out[I]); It != NumberedOperands.end())
-        for (unsigned U : {It->second.X, It->second.Y})
-          if (!llvm::is_contained(Out, U))
-            Out.push_back(U);
+        for (const Term &T : {It->second.X, Term(It->second.Y)})
+          if (const auto *U = std::get_if<unsigned>(&T);
+              U && !llvm::is_contained(Out, *U))
+            Out.push_back(*U);
     return Out;
   }
   /// V is a name of B, or a numbered term over one.
@@ -4817,7 +4821,8 @@ private:
       }
     }
     if (S && K && (*K == Arith::Add || *K == Arith::Sub) &&
-        typeRange(Ctx, I.Type) && std::holds_alternative<Reg>(I.LHS) &&
+        typeRange(Ctx, I.Type) &&
+        (std::holds_alternative<Reg>(I.LHS) || *K == Arith::Sub) &&
         std::holds_alternative<Reg>(I.RHS)) {
       auto Numbered = [&](const Operand &O) -> std::optional<unsigned> {
         std::optional<Term> T = term(O);
@@ -4832,17 +4837,34 @@ private:
             return *N;
         return *V;
       };
-      std::optional<unsigned> X = Numbered(I.LHS), Y = Numbered(I.RHS);
+      std::optional<Term> X;
+      if (std::optional<Term> T = term(I.LHS);
+          *K == Arith::Sub && T && std::holds_alternative<llvm::APInt>(*T))
+        X = T;
+      else if (std::optional<unsigned> V = Numbered(I.LHS))
+        X = Term(*V);
+      std::optional<unsigned> Y = Numbered(I.RHS);
       if (X && Y) {
+        std::vector<uint64_t> XKey;
+        if (const auto *C = std::get_if<llvm::APInt>(&*X)) {
+          XKey.push_back(1);
+          XKey.insert(XKey.end(), C->getRawData(),
+                      C->getRawData() + C->getNumWords());
+        } else {
+          XKey = {0, std::get<unsigned>(*X)};
+        }
         auto [It, New] = Numbers.try_emplace(
-            {unsigned(*K), I.Type.getCanonicalType().getAsOpaquePtr(), *X, *Y},
+            {unsigned(*K), I.Type.getCanonicalType().getAsOpaquePtr(), XKey,
+             *Y},
             unsigned(NumRegs + 1 + NameBlock.size()));
         unsigned N = It->second;
         if (New) {
           NameBlock.push_back(~0u);
           NumberedOperands[N] = {*K, I.Type, *X, *Y};
-          NumberedOver[*X].push_back(N);
-          if (*Y != *X)
+          const auto *XV = std::get_if<unsigned>(&*X);
+          if (XV)
+            NumberedOver[*XV].push_back(N);
+          if (!XV || *Y != *XV)
             NumberedOver[*Y].push_back(N);
         }
         NumberedOf[I.Result.Id] = N;
@@ -4850,26 +4872,29 @@ private:
         if (!le(*S, Result, Term(N), llvm::APInt(ProofBits, 0)) ||
             !le(*S, Term(N), Result, llvm::APInt(ProofBits, 0)))
           S.reset();
-        for (auto [Other, Bounded] : {std::pair(*X, *Y), std::pair(*Y, *X)}) {
-          if (!S || *K != Arith::Add)
-            break;
-          llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Ends;
-          for (const auto &[Key, D] : S->Bounds)
-            if (auto It = NumberedOperands.find(factRight(Key));
-                factLeft(Key) == Bounded && It != NumberedOperands.end() &&
-                It->second.Kind == Arith::Sub && It->second.Y == Other)
-              Ends.push_back({It->second.X, D});
-          for (const auto &[End, D] : Ends) {
-            Linear L;
-            L.add(Result, llvm::APInt(ProofBits, 1));
-            L.add(End, -llvm::APInt(ProofBits, 1));
-            L.C = -D;
-            if (provesLinear(*S, L) && !le(*S, Result, Term(End), D)) {
-              S.reset();
+        if (const auto *XV = std::get_if<unsigned>(&*X))
+          for (auto [Other, Bounded] :
+               {std::pair(*XV, *Y), std::pair(*Y, *XV)}) {
+            if (!S || *K != Arith::Add)
               break;
+            llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Ends;
+            for (const auto &[Key, D] : S->Bounds)
+              if (auto It = NumberedOperands.find(factRight(Key));
+                  factLeft(Key) == Bounded && It != NumberedOperands.end() &&
+                  It->second.Kind == Arith::Sub && It->second.Y == Other)
+                if (const auto *End = std::get_if<unsigned>(&It->second.X))
+                  Ends.push_back({*End, D});
+            for (const auto &[End, D] : Ends) {
+              Linear L;
+              L.add(Result, llvm::APInt(ProofBits, 1));
+              L.add(End, -llvm::APInt(ProofBits, 1));
+              L.C = -D;
+              if (provesLinear(*S, L) && !le(*S, Result, Term(End), D)) {
+                S.reset();
+                break;
+              }
             }
           }
-        }
       }
     }
     if (!Source || !S)
@@ -5938,10 +5963,10 @@ private:
     Linear Above, Below;
     Above.add(N.X, One);
     Above.add(N.Y, Sign);
-    Above.C = -*Range->Hi;
+    Above.C -= *Range->Hi;
     Below.add(N.X, -One);
     Below.add(N.Y, -Sign);
-    Below.C = *Range->Lo;
+    Below.C += *Range->Lo;
     return searchLinear(St, Below, Left, Search) &&
            searchLinear(St, Above, Left, Search);
   }

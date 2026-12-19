@@ -204,6 +204,37 @@ void window_terms(struct window_header *h, unsigned char a, __SIZE_TYPE__ b,
   fill_window(&h->b[c + b + a], c + b); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
 }
 
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+4]]:3 'fill_window(&h->b[k], 64 - k)'
+void window_rest(struct window_header *h, __SIZE_TYPE__ k) {
+  if (k > 64)
+    return;
+  fill_window(&h->b[k], 64 - k);
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+4]]:3 'fill_window(&h->b[k], 65 - k)'
+void window_rest_long(struct window_header *h, __SIZE_TYPE__ k) {
+  if (k > 64)
+    return;
+  fill_window(&h->b[k], 65 - k); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+4]]:3 'fill_window(&h->b[k], 64 - k)'
+void window_rest_wrapped(struct window_header *h, __SIZE_TYPE__ k) {
+  if (k > 65)
+    return;
+  fill_window(&h->b[k], 64 - k); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+6]]:3 'fill_window(&h->b[k], longer)'
+void window_rest_two(struct window_header *h, __SIZE_TYPE__ k) {
+  if (k > 64)
+    return;
+  __SIZE_TYPE__ rest = 64 - k;
+  __SIZE_TYPE__ longer = 65 - k;
+  fill_window(&h->b[k], longer); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+  fill_window(&h->b[k], rest);
+}
+
 // CHECK: compare gained bounds-check {{.*}}safe-c-core-compare.c:[[@LINE+3]]:10 'ended_by_callee(v.a, v.a + 4)'
 int ended_by_member_array(void) {
   struct ended_by_holder v = {{1, 2, 3, 4}};

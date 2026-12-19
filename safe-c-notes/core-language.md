@@ -2764,6 +2764,25 @@ safe-c-core-linear.c `tail_grown` and `doubled`, lost at 14600 and
 attorney, design 22). Lit: `doubled_unguarded` (safe-c-core-linear.c)
 and `window_terms` (safe-c-core-compare.c).
 
+Design 24, 2026-12-19: a `sub` with a constant left operand, `c - x`,
+is numbered, `Numbered { Kind; Type; Term X; unsigned Y; }`; the Shift
+path already holds `x + c`, `c + x` and `x - c` as equalities, and `c -
+x` is a sum, which no difference fact holds. `exact` now adds the
+type's bounds to its forms' constant part, which held a folded `c`.
+Surface comparison (trigger (c), the surface-compare agent, 2026-12-19): A, `Term`
+operands, against B, a name for each constant read through `hi`/`lo`,
+and C, a second map beside `NumberedOperands`; A, narrowed to a
+constant on a `sub`'s left, wins because the compiler makes each
+reader of `X` handle the constant, where B and C need every reader to
+look elsewhere by convention, each with an unproven equivalence. The
+`Numbers` key writes X as a tag and its words (0, the variable; 1, the
+constant's ProofBits words), so a variable and a constant of equal
+value differ. Lean: `op_sub_exact` holds for any two values. Lit
+(safe-c-core-compare.c): `window_rest` proven; `window_rest_long`,
+`window_rest_wrapped` rejected; `window_rest_two`'s `65 - k` call
+rejected beside a proven `64 - k` call, which a key without the
+constant's words fails.
+
 Surface comparison, 2026-12-18 (design 13, trigger (c): how facts on a
 numbered term over a re-bound operand are excluded, E2; by reading).
 Candidates: A, the kill at the event: `define` erases every Bounds key
