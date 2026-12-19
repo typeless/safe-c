@@ -153,6 +153,7 @@ public:
     };
     FindAddressTaken(F.D->getBody());
     llvm::StringMap<const FieldDecl *> FieldOfPlace;
+    llvm::StringMap<QualType> TypeOfPlace;
     Unsequenced = safeCUnsequenced(
         F.D->getBody(),
         [&](const Expr *L) -> std::optional<std::string> {
@@ -162,8 +163,16 @@ public:
           if (isLocalVar(VD) && !AddressTaken.count(VD))
             return llvm::utohexstr(uintptr_t(VD));
           const FieldDecl *FD = placeField(L);
-          if (!FD)
+          if (!FD && S.isInSafeCUnsafeRegion(L->getBeginLoc()))
             return std::string("memory");
+          if (!FD) {
+            std::string Key =
+                "memory:" +
+                llvm::utohexstr(uintptr_t(
+                    L->getType().getCanonicalType().getAsOpaquePtr()));
+            TypeOfPlace[Key] = L->getType();
+            return Key;
+          }
           std::string Key = "memory." + llvm::utohexstr(uintptr_t(FD));
           FieldOfPlace[Key] = FD;
           return Key;
@@ -172,12 +181,22 @@ public:
           if (A == B)
             return true;
           auto FA = FieldOfPlace.find(A), FB = FieldOfPlace.find(B);
-          bool MemoryA = A == "memory" || FA != FieldOfPlace.end();
-          bool MemoryB = B == "memory" || FB != FieldOfPlace.end();
+          bool MemoryA =
+              A == "memory" || FA != FieldOfPlace.end() || TypeOfPlace.count(A);
+          bool MemoryB =
+              B == "memory" || FB != FieldOfPlace.end() || TypeOfPlace.count(B);
           if (!MemoryA || !MemoryB)
             return false;
-          if (FA == FieldOfPlace.end() || FB == FieldOfPlace.end())
+          if (FA == FieldOfPlace.end() && FB == FieldOfPlace.end())
             return true;
+          if (FA == FieldOfPlace.end() || FB == FieldOfPlace.end()) {
+            const FieldDecl *Field =
+                (FA == FieldOfPlace.end() ? FB : FA)->second;
+            auto T = TypeOfPlace.find(FA == FieldOfPlace.end() ? A : B);
+            return T == TypeOfPlace.end() ||
+                   !safeCIsInvariantField(Ctx, Field) ||
+                   safeCMayHold(Ctx, T->second, Field->getParent());
+          }
           return holds(FA->second->getType(), FB->second->getParent()) ||
                  holds(FB->second->getType(), FA->second->getParent());
         });

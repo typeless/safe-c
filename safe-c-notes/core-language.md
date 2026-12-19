@@ -361,7 +361,16 @@ Step 2 as built (decisions taken while building; each can be reversed):
   heatshrink, puff). Kept, because it is sound; step 3's comparison
   counts the proofs it costs. If it costs any, the candidate rule is a
   field whose address the translation unit never takes cannot be
-  written through an element pointer.
+  written through an element pointer. It cost six keys in accepted
+  programs (heatshrink_encoder.c:167, :394, :593, :607,
+  heatshrink_decoder.c:114, :373, 2026-12-19). Built instead, since a
+  translation unit cannot see another's `&`: outside `__unsafe`, an
+  lvalue with no field key is keyed by its type (`memory:<type>`), and
+  such a key overlaps a field key of a field an `_Invariant` names only
+  when the type may hold the field's struct (`safeCMayHold`), on
+  design 14's premise (the field's address and a byte view of its
+  struct are refused). It overlaps every other key, and inside
+  `__unsafe` the key is plain memory.
 - Ports, measured 2026-12-16 at 85efee7 (83 translation units: every
   source test-ports.sh, census.sh and each port's run.sh compile, in
   static mode): 0 crashes; the same core with ownership off and on; 0
