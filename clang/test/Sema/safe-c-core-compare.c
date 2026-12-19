@@ -233,3 +233,28 @@ int comparison_folded_out_of_bounds(void) {
   int i = 0 < 1;
   return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+struct inner { int v, a, b; };
+struct outer { int gen, next; struct inner value; };
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+4]]:10 '&a[i].value'
+struct inner *_Nullable member_of_counted_element(
+    struct outer *__counted_by(n) a, unsigned n, unsigned i) {
+  if (i >= n) return 0;
+  return &a[i].value;
+}
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+5]]:10 '&s->value'
+struct inner *_Nullable member_through_local(
+    struct outer *__counted_by(n) a, unsigned n, unsigned i) {
+  if (i >= n) return 0;
+  struct outer *s = &a[i];
+  return &s->value;
+}
+
+// CHECK: compare lost to-single {{.*}}safe-c-core-compare.c:[[@LINE+4]]:10 '&a[i].value'
+struct inner *_Nullable member_of_element_past_count(
+    struct outer *__counted_by(n) a, unsigned n, unsigned i) {
+  if (i > n) return 0;
+  return &a[i].value; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}

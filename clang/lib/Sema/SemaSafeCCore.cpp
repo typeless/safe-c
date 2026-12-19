@@ -3172,7 +3172,8 @@ using Term = std::variant<unsigned, llvm::APInt>;
 /// A pointer: its offset in bytes from the lower end of its bounds, and the
 /// size of its bounds in bytes; increment 3's P1 also names the offset by
 /// terms whose sum, as an integer, is equal to it (design 13's E7: none, or
-/// the variable steps from offset 0) and the size by a term it is at least.
+/// the steps from offset 0, the first variable) and the size by a term it is
+/// at least.
 struct PointerValue {
   Interval Offset;
   llvm::APInt Size;
@@ -4409,7 +4410,7 @@ private:
         Sum.OffsetTerms = {*T};
       } else if (StepZero) {
         Sum.OffsetTerms = P->OffsetTerms;
-      } else if (Variable && !P->OffsetTerms.empty()) {
+      } else if (T && !P->OffsetTerms.empty()) {
         Sum.OffsetTerms = P->OffsetTerms;
         Sum.OffsetTerms.push_back(*T);
       }

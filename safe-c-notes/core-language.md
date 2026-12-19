@@ -352,6 +352,13 @@ Step 2 as built (decisions taken while building; each can be reversed):
   tmp.WM0gvjaIzc: 42 lost bounds-check keys gone in each ownership mode,
   none new; safe-c-nullable-counted.c:18, :19, corpus h063, h064 in
   accepted programs).
+- A constant step after a variable one stays in the pointer's offset
+  terms (design 13's E7 kept variable steps only), so `&a[i].value`, an
+  element's field, keeps `i * size + 8` and its narrow to the field's
+  size is proven from `i < n` (census tmp.WM0gvjaIzc -> tmp.nktNfxmMpl:
+  21 lost keys gone in each ownership mode, 11 to-single and 10
+  bounds-check, none new; map.h:92 and pool.c's `&s->value` and
+  `memset(&slots[i].value, ...)` in accepted programs).
 - No `load`, `store` or `havoc` has a struct, union or array type: the
   one site that builds them (`emit`) turns such an instruction into an
   `unknown` call with its operands, which fired 0 times on the safe-c-*
