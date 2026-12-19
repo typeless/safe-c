@@ -85,3 +85,50 @@ FILE *_Nullable over_span(struct span *s) {
   return fmemopen(s, sizeof *s, "w");
 }
 // COMPARE: [[@LINE-2]]:19: error: reading bytes into 'struct span'
+
+_Thread_local size_t shared_index;
+
+int through_global(void) {
+  FILE *_Nullable f = fmemopen(&shared_index, sizeof shared_index, "w");
+  if (!f)
+    return 0;
+  if (shared_index >= 4)
+    return 0;
+  fputc(0x7f, f);
+  fflush(f);
+  int small[4] = {0};
+  return small[shared_index];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+
+struct plain {
+  size_t i;
+  int pad;
+};
+
+int through_plain(struct plain *b) {
+  FILE *_Nullable f = fmemopen(b, sizeof *b, "w");
+  if (!f)
+    return 0;
+  if (b->i >= 4)
+    return 0;
+  fputs("zzzzzzzz", f);
+  fclose(f);
+  int small[4] = {0};
+  return small[b->i];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+
+int through_local(void) {
+  size_t j = 0;
+  FILE *_Nullable f = fmemopen(&j, sizeof j, "w");
+  if (!f)
+    return 0;
+  if (j >= 4)
+    return 0;
+  fputc(0x7f, f);
+  fflush((FILE *)0);
+  int small[4] = {0};
+  return small[j];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
