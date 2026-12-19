@@ -70,3 +70,41 @@ int other_type(struct ring *a, int *__counted_by(n) t, unsigned n,
   t[0] = 7;
   return small[a->head];
 }
+
+int member_element(struct ring *a, struct ring *b, int *__counted_by(4) small) {
+  if (a->head >= 4)
+    return 0;
+  b->buf[2] = 7;
+  return small[a->head];
+}
+
+int member_element_past(struct ring *a, struct ring *b,
+                        int *__counted_by(4) small) {
+  if (a->head >= 4)
+    return 0;
+  b->buf[8] = 7;
+  return small[a->head];
+}
+// COMPARE: [[@LINE-3]]:3: error: Safe C cannot prove '8 < 8'
+
+int increment(struct ring *a, struct ring *b, int *__counted_by(4) small) {
+  if (a->head >= 4 || b->head >= 7)
+    return 0;
+  b->head++;
+  return small[a->head];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+
+struct jpeg {
+  int order[4];
+  int scan_n;
+} _Invariant(0 <= scan_n && scan_n <= 4 && 0 <= order[] && order[] < 4);
+
+int element_invariant(struct jpeg *x, struct jpeg *y, unsigned j,
+                      int *__counted_by(2) two) {
+  if (j >= 4 || x->order[j] >= 2)
+    return 0;
+  y->order[j] = 3;
+  return two[x->order[j]];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove

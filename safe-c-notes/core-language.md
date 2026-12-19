@@ -2680,7 +2680,11 @@ that could reach `head` from a member array has its own bounds error).
 Residual: an element of an array an `_Invariant` names with `each` is
 sound only because an element place carries no `Invariant` mark (the
 mark is on `fieldAddress`'s register alone); marking element places
-would let `y->order[j] = 3`, `Within` = `int`, keep `x->order[j]`. The pointer field leg
+would let `y->order[j] = 3`, `Within` = `int`, keep `x->order[j]`
+(safe-c-core-typed-store.c pins the key lost). A store through an
+`unsigned *` an `__unsafe` function returns into the struct keeps
+`a->head`, as the old prover does: trusted, as every `__unsafe` result
+is (design 14's premise). The pointer field leg
 (a plain-data store keeps a pointer field) is not built: it needs the
 `__unsafe` premise widened from a byte pointer to any plain-data
 pointer (asked, 2026-12-19). Design attorney: round 1 MINIMAL with
