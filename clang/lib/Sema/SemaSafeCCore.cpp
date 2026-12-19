@@ -4800,8 +4800,12 @@ private:
       }
       return;
     }
+    bool StoresPlainData =
+        Sema::isSafeCPlainData(Ctx, I.Type, /*VoidIsPlain=*/false);
     auto KeptWithin = [&](const Place &Q) {
       const auto *G = std::get_if<FieldPlace>(&Q);
+      if (G && G->Ty->isPointerType() && StoresPlainData)
+        return true;
       return G && G->Invariant && !I.Within.isNull() &&
              !safeCMayHold(Ctx, I.Within, G->Invariant);
     };

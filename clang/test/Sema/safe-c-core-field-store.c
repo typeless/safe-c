@@ -1,6 +1,7 @@
 // A store through a pointer to a field place sets that place to the stored
-// operand, keeps a place of the same base at a disjoint byte range and every
-// slot's cell, and drops the rest. A fact holds a 64-bit type's range, so a
+// operand, keeps a place of the same base at a disjoint byte range, every
+// slot's cell, and a pointer place of another base when the stored type is
+// plain data, and drops the rest. A fact holds a 64-bit type's range, so a
 // size_t place's bound survives a join.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
@@ -128,3 +129,60 @@ void skip_through_pointer(struct cursor *const b) {
   while (b->offset + 0 < b->length && (b->content + b->offset)[0] <= 32)
     b->offset++;
 }
+
+struct owner {
+  unsigned cap;
+  int *_Nullable __counted_by(cap) items;
+};
+
+int keeps_pointer(struct owner *o, unsigned *__counted_by(1) out, unsigned i) {
+  if (!o->items)
+    return 0;
+  out[0] = 1;
+  if (i >= o->cap)
+    return 0;
+  return o->items[i];
+}
+
+int drops_pointer(struct owner *o, struct owner *other, unsigned i) {
+  if (!o->items)
+    return 0;
+  other->cap = 0;
+  other->items = 0;
+  if (i >= o->cap)
+    return 0;
+  // COMPARE: compare lost subscript {{.*}}safe-c-core-field-store.c:[[@LINE+1]]:10 'o->items[i]'
+  return o->items[i];
+}
+
+struct mixed {
+  unsigned char buf[8];
+  int *_Nullable __counted_by(cap) items;
+  unsigned cap;
+};
+
+int keeps_pointer_past_bytes(struct mixed *m, unsigned i, unsigned j) {
+  if (!m->items)
+    return 0;
+  unsigned char *__counted_by(8) b = m->buf;
+  if (j < 8)
+    b[j] = 0xff;
+  if (i >= m->cap)
+    return 0;
+  return m->items[i];
+}
+
+struct link {
+  int *_Nullable next;
+};
+
+unsigned long *_Nullable as_integer(struct link *l) {
+  return (unsigned long *)&l->next;
+}
+// COMPARE: [[@LINE-2]]:{{[0-9]+}}: error: converting {{.*}} can treat memory as the wrong type
+
+unsigned *_Nullable count_of(struct owner *o) {
+  return &o->cap;
+}
+// COMPARE: [[@LINE-2]]:10: error: field referred to by '__counted_by_or_null' cannot be pointed to
+// COMPARE: [[@LINE-3]]:14: error: 'cap' is the count of another field

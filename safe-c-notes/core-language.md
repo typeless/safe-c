@@ -2017,9 +2017,11 @@ into an object that holds pointers, a byte view of one, and keeping
 one as `void *` (probes pb.c, pc.c), so `memmove` of `char` keeps a
 tested `t->p` (text.h:188, lost in json.c and vec_map.c). The row
 also rests on a premise Sema cannot check: `__unsafe` code never gives
-checked code a byte pointer into memory that holds pointers (user,
-2026-12-19, as Rust's safe code trusts `unsafe` code to keep the type
-rules). Without it a `char *` made by `(char *)&b->q` in `__unsafe`
+checked code a pointer of a plain-data type into memory that holds
+pointers (user, 2026-12-19, as Rust's safe code trusts `unsafe` code to
+keep the type rules; first for a byte pointer, then for every
+plain-data pointer, which C's strict-aliasing rule already asks of a
+non-byte one). Without it a `char *` made by `(char *)&b->q` in `__unsafe`
 lets a checked `memcpy` rewrite `b->q`, and the core proves `b->q[0]`
 where the old prover does not (attorney's ux.c); design 14's invariant
 fields rest on the same premise, which both provers share (uy.c). A
@@ -2737,10 +2739,19 @@ would let `y->order[j] = 3`, `Within` = `int`, keep `x->order[j]`
 (safe-c-core-typed-store.c pins the key lost). A store through an
 `unsigned *` an `__unsafe` function returns into the struct keeps
 `a->head`, as the old prover does: trusted, as every `__unsafe` result
-is (design 14's premise). The pointer field leg
-(a plain-data store keeps a pointer field) is not built: it needs the
-`__unsafe` premise widened from a byte pointer to any plain-data
-pointer (asked, 2026-12-19). Design attorney: round 1 MINIMAL with
+is (design 14's premise). The pointer field leg: a store of a
+plain-data type keeps a pointer field place of every other base, on
+the `__unsafe` premise widened from a byte pointer to any plain-data
+pointer (user, 2026-12-19). Checked code cannot make such a pointer:
+the casts are refused ("can treat memory as the wrong type"), a union
+whose members differ refuses every read of its pointer member, so no
+pointer place of one is kept, a count field's address is refused, and
+a pointer into a plain member stays inside it by its bounds check
+(pair round 124). Lit safe-c-core-field-store.c holds the keys
+(`keeps_pointer`, `keeps_pointer_past_bytes`), the negative
+(`drops_pointer`, a pointer stored through another struct pointer)
+and the cast and count-address refusals; pool.h's copy loop
+(`n[i] = p->slots[i]`, pool.c:6) keeps `p->slots`. Design attorney: round 1 MINIMAL with
 findings (the store's own type proves false keys); round 2 OVER-BUILT,
 the counter-design (one `Within` field, `void` for `__unsafe`, over a
 variant `Unsafe | Checked{Within}`) built; the fresh-allocation rule B
