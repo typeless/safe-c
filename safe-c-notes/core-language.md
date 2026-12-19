@@ -2170,7 +2170,13 @@ condition is false):
 - struct invariant: Sema's invariant rules (above);
 - loop invariant: the loop's `_Invariant` check on entry and on the back
   edge (not in slice 1);
-- library fact: `Described`, through the types files;
+- library fact: `Described`, through the types files; and, after a
+  call of a library allocator with `alloc_size(n, m)` and m a
+  positive constant, `le_or_null(r) n, 2^61 / m`: C returns null when
+  the product does not fit, so a result that is not null holds n * m
+  bytes, and no object holds more than 2^61 (the old prover's
+  `allocProduct`; sort.c:96-100, map.h:79, :81 lost without it, since
+  the product in `size_t` may wrap);
 - unsafe: none (trust by the programmer's `__unsafe`).
 
 A `term-step` check (`*p != 0` before `p++` on a `__terminated_by`

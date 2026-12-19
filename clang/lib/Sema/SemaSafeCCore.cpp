@@ -2692,6 +2692,27 @@ private:
     if (FPT && (!FPT->getExtraAttributeInfo().SafeCPre.empty() ||
                 !FPT->getExtraAttributeInfo().SafeCPost.empty()))
       return;
+    const FunctionDecl *Callee = CE->getDirectCallee();
+    if (const auto *AS = Callee->getAttr<AllocSizeAttr>();
+        AS && AS->getNumElemsParam().isValid() &&
+        safec::isWrittenByLibrary(Ctx, Callee)) {
+      unsigned SizeAt = AS->getElemSizeParam().getASTIndex();
+      unsigned NumAt = AS->getNumElemsParam().getASTIndex();
+      for (auto [ConstantAt, VariableAt] :
+           {std::pair{SizeAt, NumAt}, std::pair{NumAt, SizeAt}}) {
+        if (ConstantAt >= Args.size() || VariableAt >= Args.size())
+          continue;
+        const auto *K = std::get_if<llvm::APSInt>(&Args[ConstantAt]);
+        if (!K || !K->isStrictlyPositive())
+          continue;
+        QualType SizeT = Ctx.getSizeType();
+        emit(Assume{LeOrNull{R, Args[VariableAt],
+                             constant(SizeT, int64_t(LargestObjectBytes /
+                                                     K->getZExtValue()))},
+                    AssumeSource::LibraryFact});
+        break;
+      }
+    }
     if (!safec::isWrittenByLibrary(Ctx, FD))
       return;
     std::optional<SafeCLibraryPost> Fact = safeCLibraryPost(Ctx, FD);
