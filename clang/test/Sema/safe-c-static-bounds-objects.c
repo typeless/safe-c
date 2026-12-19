@@ -121,6 +121,29 @@ static void copies_nothing(char *__counted_by(n) b, size_t n) _Writes() {
   if (n > 0)
     memcpy(b, "x", 1); // both-error {{'copies_nothing' may store through memory its _Writes does not list}}
 }
+static void builtin_copies_nothing(char *__counted_by(n) b, size_t n)
+    _Writes() {
+  if (n > 0)
+    __builtin_memcpy(b, "x", 1); // both-error {{'builtin_copies_nothing' may store through memory its _Writes does not list}}
+}
+static void builtin_sets_nothing(char *__counted_by(n) b, size_t n)
+    _Writes() {
+  __builtin_memset(b, 0, n); // both-error {{'builtin_sets_nothing' may store through memory its _Writes does not list}}
+}
+static size_t builtin_overflows(size_t n) _Writes() {
+  size_t t = 0;
+  __builtin_add_overflow(n, n, &t);
+  return t;
+}
+static char builtin_clears_local(size_t n) _Writes() {
+  char t[4];
+  __builtin_memset(&t[1], 0, 3);
+  __builtin_memset(&t, 0, 1);
+  return t[1];
+}
+static int builtin_reads(const char *__counted_by(n) b, size_t n) _Writes() {
+  return __builtin_expect(n > 0, 1) && __builtin_object_size(b, 0) > 0;
+}
 
 // An address stored in memory is reachable from any call.
 struct holder {

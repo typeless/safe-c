@@ -5518,6 +5518,26 @@ private:
         unsigned BuiltinID = CE->getBuiltinCallee();
         bool CompilerBuiltin =
             BuiltinID && !Ctx.BuiltinInfo.isPredefinedLibFunction(BuiltinID);
+        if (CompilerBuiltin)
+          for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
+            QualType T = I < Callee->getNumParams()
+                             ? Callee->getParamDecl(I)->getType()
+                             : CE->getArg(I)->getType();
+            if (!T->isPointerType() || T->getPointeeType().isConstQualified())
+              continue;
+            const Expr *Arg = CE->getArg(I)->IgnoreParenImpCasts();
+            while (const auto *OVE = dyn_cast<OpaqueValueExpr>(Arg))
+              Arg = OVE->getSourceExpr()->IgnoreParenImpCasts();
+            const auto *Addr = dyn_cast<UnaryOperator>(Arg);
+            const VarDecl *Root = Addr && Addr->getOpcode() == UO_AddrOf
+                                      ? localRoot(Addr->getSubExpr())
+                                      : nullptr;
+            if (!Root || !Root->hasLocalStorage() ||
+                Root->getDeclContext() != FD || isa<ParmVarDecl>(Root)) {
+              Bad = CE;
+              return;
+            }
+          }
         if (safeCLibcWrites(Ctx, Callee) != SafeCLibcWrites::Nothing &&
             !CompilerBuiltin) {
           const FnContracts &CC = contracts(Callee);
