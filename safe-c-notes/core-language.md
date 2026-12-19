@@ -2120,7 +2120,8 @@ covers it, or with the gap stated beside the verdict it gives.
 | `global` | `global r g` | `global` | none |
 | `op` add, sub, mul | `op r .add/.sub/.mul` | `op`, `opExact` (add) | one width: Lean's `wrap` has no type, signedness or size |
 | `op` rem by a divisor of at least 1 | `op r .rem` (C's `%`, `Int.tmod`; a divisor of 0 is UB) | `op`, `op_rem_lt`: `r - y <= -1`, and `0 <= r <= x` where `0 <= x` | one width, as add |
-| `op` div, shl, shr, and, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
+| `op` and with an operand of at least 0 | `op r .band` (C's `&` of two 32-bit two's-complement integers) | `op`, `op_band_le`, `op_band_comm`: `0 <= r <= m` for each operand m with `0 <= m` | one width, as add |
+| `op` div, shl, shr, or, xor | none | none | `Op.apply` gives `none` (UB) for them |
 | `op` with a comparison (a 0 or 1 result) | `op r .lt/.le/.eq/.ne` | `op`, `op_lt_ne_zero` and its siblings (design 15) | one width, as add |
 | `narrow` | `narrow r p n` | `narrow` | Lean's narrow passes null through and is UB outside the bounds or on another integer; the C++ prover gives an unproven narrow an unknown result instead, so the lowering's narrows of a `__single` conversion and of array decay or address-of (a base without its object) are outside the theorem where unproven |
 | `load`, `store` of a scalar | `load r a`, `store a v` | `load`, `store`, `storeKeeps` | a cell holds one value: no byte size, no type |

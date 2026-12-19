@@ -4380,6 +4380,17 @@ private:
              (!le(*S, ZeroTerm, Rem, ZeroBits) || !le(*S, Rem, *X, ZeroBits))))
           S.reset();
       }
+    if (S && K && *K == Arith::And && typeRange(Ctx, I.Type))
+      if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS); X && Y) {
+        Term And(I.Result.Id + 1);
+        llvm::APInt ZeroBits(ProofBits, 0);
+        Term ZeroTerm(ZeroBits);
+        for (const Term &Mask : {*Y, *X})
+          if (S && provesLE(*S, ZeroTerm, Mask, ZeroBits) &&
+              (!le(*S, ZeroTerm, And, ZeroBits) ||
+               !le(*S, And, Mask, ZeroBits)))
+            S.reset();
+      }
     if (S && K && *K == Arith::Add && std::holds_alternative<Reg>(I.LHS) &&
         std::holds_alternative<Reg>(I.RHS)) {
       std::optional<Term> X = term(I.LHS), Y = term(I.RHS);

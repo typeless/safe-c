@@ -41,6 +41,8 @@ inductive Op where
   | mul
   /-- C's `%`: the remainder of the division rounded toward 0; a divisor of 0 is undefined. -/
   | rem
+  /-- C's `&` of two 32-bit integers, two's complement. -/
+  | band
   /-- A comparison of two integers: 1 where it holds, else 0, as C's. -/
   | lt
   | le
@@ -156,6 +158,7 @@ def Op.apply : Op → Val → Val → Option Val
   | .sub, .int x, .int y => some (.int (wrap (x - y)))
   | .mul, .int x, .int y => some (.int (wrap (x * y)))
   | .rem, .int x, .int y => if y = 0 then none else some (.int (wrap (x.tmod y)))
+  | .band, .int x, .int y => some (.int (BitVec.ofInt 32 x &&& BitVec.ofInt 32 y).toInt)
   | .add, .ptr a lo hi, .int y => some (.ptr (a + y) lo hi)
   | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
   | .lt, .int x, .int y => some (.int (if x < y then 1 else 0))
@@ -599,6 +602,25 @@ theorem op_rem_lt {x y : Int} {v : Val} (hy : 0 < y) (hyM : y ≤ M)
   rw [Int.tmod_eq_emod_of_nonneg hx] at hn hw ⊢
   generalize y * (x / y) = q at hq hd
   omega
+
+/-- `x & y` with `y` in `[0, M)` lies in `[0, y]`: the prover's facts on an `and`. -/
+theorem op_band_le {x y : Int} {v : Val} (hy : 0 ≤ y) (hyM : y < M)
+    (h : Op.apply .band (.int x) (.int y) = some v) : ∃ r, v = .int r ∧ 0 ≤ r ∧ r ≤ y := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  have hyn : (BitVec.ofInt 32 y).toNat = y.toNat := by
+    rw [BitVec.toNat_ofInt]; simp [M] at hyM; omega
+  have hand : (BitVec.ofInt 32 x &&& BitVec.ofInt 32 y).toNat ≤ y.toNat := by
+    rw [BitVec.toNat_and, hyn]; exact Nat.and_le_right
+  have hlt : 2 * (BitVec.ofInt 32 x &&& BitVec.ofInt 32 y).toNat < 2 ^ 32 := by
+    simp [M] at hyM; omega
+  refine ⟨_, rfl, ?_⟩
+  rw [BitVec.toInt_eq_toNat_cond]; simp only [hlt, ↓reduceIte]
+  omega
+
+/-- `x & y` is `y & x`: the facts of `op_band_le` hold for either operand in `[0, M)`. -/
+theorem op_band_comm {x y : Int} : Op.apply .band (.int x) (.int y) = Op.apply .band (.int y) (.int x) := by
+  simp only [Op.apply, BitVec.and_comm]
 
 /-- A comparison's result is not 0 exactly where the comparison holds: the prover's fact on each edge of a
 branch on the result. -/

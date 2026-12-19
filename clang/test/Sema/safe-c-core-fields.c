@@ -75,10 +75,8 @@ int base_replaced(buf *buffer, buf *next) {
 int slot_derived(unsigned long i) {
   unsigned long arr[4] = {0, 0, 0, 0};
   unsigned long *q = &arr[i & 3];
-// COMPARE: compare lost deref {{.*}}safe-c-core-fields.c:[[@LINE+1]]:7 '*q'
   if (*q < 4) {
     arr[0] = 100;
-// COMPARE: compare lost deref {{.*}}safe-c-core-fields.c:[[@LINE+1]]:18 '*q'
     return table[*q];
   }
   return 0;
