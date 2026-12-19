@@ -81,7 +81,6 @@ int slot_derived(void) {
   size_t n = strlen(p);
   // COMPARE: safe-c-core-strlen.c:[[@LINE+1]]:18: error: Safe C cannot prove 'input[n - 1]'
   return n > 0 ? input[n - 1] : 0;
-  // COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-strlen.c:[[@LINE-6]]:18 '__unsafe_null_terminated_from_indexable(text)'
 }
 
 void take_none(const char *_Nullable __counted_by(n) p, size_t n);

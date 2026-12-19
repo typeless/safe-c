@@ -33,7 +33,6 @@ void past_start(void) { printf("%s\n", "abc" + 1); }
 
 void buffer(void) {
   char b[4] = "abc";
-  // COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-terminated.c:[[@LINE+1]]:18 'b'
   printf("%s\n", b);
 }
 

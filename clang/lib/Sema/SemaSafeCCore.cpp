@@ -1050,8 +1050,11 @@ private:
     if (const auto *ILE = dyn_cast<InitListExpr>(E)) {
       if (ILE->isSyntacticForm() && ILE->getSemanticForm())
         ILE = ILE->getSemanticForm();
-      lowerInitList(A, T, ILE, Static);
-      return;
+      if (!ILE->isStringLiteralInit()) {
+        lowerInitList(A, T, ILE, Static);
+        return;
+      }
+      E = ILE->getInit(0)->IgnoreParens();
     }
     if (isa<ImplicitValueInitExpr>(E)) {
       storeZero(A, T, E);
@@ -3698,6 +3701,21 @@ struct GuardedLE {
   }
 };
 
+/// A slot's 0 that a store of a constant 0 put there (design 21).
+struct Stored {
+  bool operator==(const Stored &) const { return true; }
+};
+
+/// A slot's 0 that snprintf wrote, unless its result, Result, is below 0
+/// (design 20).
+struct UnlessNegative {
+  unsigned Result;
+  bool operator==(const UnlessNegative &O) const { return Result == O.Result; }
+};
+
+/// Why a slot holds a 0.
+using SlotZero = std::variant<Stored, UnlessNegative>;
+
 /// What the prover knows where a block is reached: the operand each held cell
 /// of a non-escaped slot holds, the facts, the registers a test against 0
 /// shows not 0 (c9's non-null pointers, and integers: Lean's Cond.ne r 0),
@@ -3712,15 +3730,15 @@ struct State {
   Facts Bounds;
   std::set<unsigned> NotZero;
   std::map<unsigned, llvm::APInt> ZeroWithin;
-  std::map<unsigned, unsigned> ZeroUnlessNegative;
+  std::map<unsigned, SlotZero> SlotZeros;
   std::map<unsigned, Term> SizedBy;
   std::vector<GuardedLE> Guarded;
   std::map<unsigned, std::optional<Facts>> WhereNotZero;
   bool operator==(const State &O) const {
     return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
-           ZeroWithin == O.ZeroWithin &&
-           ZeroUnlessNegative == O.ZeroUnlessNegative && SizedBy == O.SizedBy &&
-           Guarded == O.Guarded && WhereNotZero == O.WhereNotZero;
+           ZeroWithin == O.ZeroWithin && SlotZeros == O.SlotZeros &&
+           SizedBy == O.SizedBy && Guarded == O.Guarded &&
+           WhereNotZero == O.WhereNotZero;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -4417,10 +4435,11 @@ private:
     if (S) {
       S->NotZero.erase(Var);
       S->ZeroWithin.erase(Var);
-      for (auto It = S->ZeroUnlessNegative.begin();
-           It != S->ZeroUnlessNegative.end();)
-        It =
-            It->second == Var ? S->ZeroUnlessNegative.erase(It) : std::next(It);
+      for (auto It = S->SlotZeros.begin(); It != S->SlotZeros.end();)
+        It = std::holds_alternative<UnlessNegative>(It->second) &&
+                     std::get<UnlessNegative>(It->second).Result == Var
+                 ? S->SlotZeros.erase(It)
+                 : std::next(It);
       llvm::erase_if(S->Guarded, [&](const GuardedLE &G) {
         return G.Guard == Var || G.LHS == Term(Var) || G.RHS == Term(Var);
       });
@@ -4953,15 +4972,22 @@ private:
       }
     const auto *A = std::get_if<Reg>(&I.Address);
     if (!A) {
-      S->ZeroUnlessNegative.clear();
+      S->SlotZeros.clear();
       dropWritten(AnyWrite{});
       return;
     }
     std::optional<Cell> C = cellAt(I.Address, I.Type);
     if (C)
-      S->ZeroUnlessNegative.erase(C->Slot);
+      S->SlotZeros.erase(C->Slot);
     else
-      S->ZeroUnlessNegative.clear();
+      S->SlotZeros.clear();
+    Value Stored0At = value(I.Address);
+    const auto *Within = std::get_if<PointerValue>(&Stored0At);
+    if (std::optional<Term> V = term(I.Value);
+        V && Within && SlotsOf[A->Id].size() == 1 &&
+        within(*S, *Within, llvm::APInt(ProofBits, sizeOfFixed(Ctx, I.Type))))
+      if (const auto *K = std::get_if<llvm::APInt>(&*V); K && K->isZero())
+        S->SlotZeros.insert_or_assign(SlotsOf[A->Id].front(), Stored{});
     if (C) {
       dropWritten(
           CellWrite{*C, C->Offset + int64_t(sizeOfFixed(Ctx, I.Type))});
@@ -5034,13 +5060,17 @@ private:
   void inst(const Call &I) {
     S->ZeroWithin.clear();
     if (std::holds_alternative<WritesAny>(I.Writes))
-      S->ZeroUnlessNegative.clear();
+      S->SlotZeros.clear();
     else if (const auto *A = std::get_if<WritesArgs>(&I.Writes);
-             A && !A->Types.empty())
+             A && !A->Types.empty()) {
       for (const Operand &Arg : I.Args)
         if (const auto *R = std::get_if<Reg>(&Arg))
           for (unsigned Sl : SlotsOf[R->Id])
-            S->ZeroUnlessNegative.erase(Sl);
+            S->SlotZeros.erase(Sl);
+      for (auto It = S->SlotZeros.begin(); It != S->SlotZeros.end();)
+        It = std::holds_alternative<Stored>(It->second) ? S->SlotZeros.erase(It)
+                                                        : std::next(It);
+    }
     if (std::holds_alternative<WritesErrno>(I.Writes))
       dropWritten(ErrnoWrite{});
     else if (const auto *A = std::get_if<WritesArgs>(&I.Writes))
@@ -5057,7 +5087,8 @@ private:
       if (!P || !Var || !S || SlotsOf[P->Id].size() != 1 ||
           !atSlotStart(value(T->Pointer)))
         return;
-      S->ZeroUnlessNegative.insert_or_assign(SlotsOf[P->Id].front(), *Var);
+      S->SlotZeros.insert_or_assign(SlotsOf[P->Id].front(),
+                                    UnlessNegative{*Var});
       return;
     }
     if (const auto *T = std::get_if<Terminated>(&I.Fact)) {
@@ -5635,13 +5666,14 @@ private:
             return It != A->ZeroWithin.end() && It->second == Entry.second;
           }))
         J.ZeroWithin.insert(Entry);
-    for (const auto &Entry : Arms[0]->ZeroUnlessNegative)
-      if (!isNameOf(B, Entry.second) && llvm::all_of(Arms, [&](const State *A) {
-            auto It = A->ZeroUnlessNegative.find(Entry.first);
-            return It != A->ZeroUnlessNegative.end() &&
-                   It->second == Entry.second;
+    for (const auto &Entry : Arms[0]->SlotZeros)
+      if (!(std::holds_alternative<UnlessNegative>(Entry.second) &&
+            isNameOf(B, std::get<UnlessNegative>(Entry.second).Result)) &&
+          llvm::all_of(Arms, [&](const State *A) {
+            auto It = A->SlotZeros.find(Entry.first);
+            return It != A->SlotZeros.end() && It->second == Entry.second;
           }))
-        J.ZeroUnlessNegative.insert(Entry);
+        J.SlotZeros.insert(Entry);
     for (const auto &Entry : Arms[0]->SizedBy)
       if (!isNameOf(B, Entry.first) && !isNameOf(B, Entry.second) &&
           llvm::all_of(Arms, [&](const State *A) {
@@ -5811,13 +5843,12 @@ private:
         ++It;
       else
         It = New.ZeroWithin.erase(It);
-    for (auto It = New.ZeroUnlessNegative.begin();
-         It != New.ZeroUnlessNegative.end();)
-      if (auto B = Before.ZeroUnlessNegative.find(It->first);
-          B != Before.ZeroUnlessNegative.end() && B->second == It->second)
+    for (auto It = New.SlotZeros.begin(); It != New.SlotZeros.end();)
+      if (auto B = Before.SlotZeros.find(It->first);
+          B != Before.SlotZeros.end() && B->second == It->second)
         ++It;
       else
-        It = New.ZeroUnlessNegative.erase(It);
+        It = New.SlotZeros.erase(It);
     for (auto It = New.SizedBy.begin(); It != New.SizedBy.end();)
       if (auto B = Before.SizedBy.find(It->first);
           B != Before.SizedBy.end() && B->second == It->second)
@@ -6027,21 +6058,23 @@ private:
            Ptr->Offset.Lo->isZero() && Ptr->Offset.Hi->isZero() &&
            Ptr->OffsetTerms.empty();
   }
-  /// P points to the start of a slot snprintf ended with a 0, at least the
-  /// slot's size long, and snprintf's result is at least 0 here.
-  bool terminatedBySnprintf(const Operand &P) const {
+  /// P points to the start of a slot that holds a 0, at least the slot's
+  /// size long: a stored 0, or snprintf's with its result at least 0 here.
+  bool terminatedInSlot(const Operand &P) const {
     const auto *R = std::get_if<Reg>(&P);
     if (!R || SlotsOf[R->Id].size() != 1)
       return false;
     unsigned Sl = SlotsOf[R->Id].front();
-    auto It = S->ZeroUnlessNegative.find(Sl);
+    auto It = S->SlotZeros.find(Sl);
     const auto *Fixed = std::get_if<FixedSize>(&F.Slots[Sl].Size);
     Value V = value(P);
     const auto *Ptr = std::get_if<PointerValue>(&V);
-    return It != S->ZeroUnlessNegative.end() && Fixed && atSlotStart(V) &&
-           Ptr->Size.uge(Fixed->Bytes) &&
-           provesLE(*S, llvm::APInt(ProofBits, 0), It->second,
-                    llvm::APInt(ProofBits, 0));
+    if (It == S->SlotZeros.end() || !Fixed || !atSlotStart(V) ||
+        Ptr->Size.ult(Fixed->Bytes))
+      return false;
+    const auto *Unless = std::get_if<UnlessNegative>(&It->second);
+    return !Unless || provesLE(*S, llvm::APInt(ProofBits, 0),
+                               Term(Unless->Result), llvm::APInt(ProofBits, 0));
   }
   bool proves(const Cond &C) const {
     if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
@@ -6068,7 +6101,7 @@ private:
     if (std::holds_alternative<TerminatedOrNeg>(C))
       return false;
     if (const auto *T = std::get_if<Terminated>(&C)) {
-      if (S && terminatedBySnprintf(T->Pointer))
+      if (S && terminatedInSlot(T->Pointer))
         return true;
       std::optional<Term> P = term(T->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;

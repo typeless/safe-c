@@ -2294,6 +2294,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14, and that the callee writes only W is link 6 for a library's `_Writes`, `checkWrites` for a program's (design 18) |
 | `assume terminated_or_neg(p, r)` after `snprintf` | `.terminatedOrNeg p r` | `assume`; `Cond.terminatedOrNeg_nonneg` gives `.terminated p` where `0 <= r`; `Cond.terminatedOrNeg_frame` keeps it where p, r and p's window are unchanged | the prover records it under p's slot and keeps it across a store or call it shows writes no byte of the slot; that no other pointer reaches the slot is link 6, design 20 (BoundsCoreTerminated.lean: `snprintfQ_ok` with the test of r, `snprintfQ_unguarded_rejected` without) |
+| `store` of a constant 0 into a local array, its bounds proven | `store a (.lit 0)`, then `.terminatedOrNeg p (.lit 0)` for p at the array's start | `Cond.terminatedOrNeg_store_zero`; `terminatedOrNeg_nonneg` with `0 <= 0` gives `.terminated p` | the prover records `Stored` under the slot; a store into the slot, `writes(any)`, and a typed `_Writes` row erase it, design 21 |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
 | `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
@@ -2910,3 +2911,27 @@ tmp.hogCAtRl9z: 6 lost keys gone in each ownership mode, none new,
 gained keys and errors unchanged. Lean: `terminatedOrNeg_nonneg`,
 `terminatedOrNeg_frame`, and BoundsCoreTerminated.lean's `snprintfQ_ok`
 and `snprintfQ_unguarded_rejected`.
+
+Design 21, 2026-12-19 (a stored 0): a store of a constant 0 through an
+address from one slot, with the store's own `bounds` proven (which is
+the lemma's hypothesis that the stored cell lies in p's window, and
+which an `__unsafe` store does not check), records `Stored` under the slot, beside design
+20's `UnlessNegative{r}` in one map, and `terminated(p)` holds for p at
+the slot's start with at least the slot's bytes. Any store into the
+slot erases the entry (a store of 0 sets it again), `writes(any)`
+clears every entry, and a typed `_Writes` row erases every `Stored`
+entry and the entries of the slots it is passed. It closes
+safe-c-libc-strings.c:14:17 and :14:39 (`char buf[8] = "hi"`) and
+r_tokens.c:3:184 (`t[n] = 0`). Design attorney round 1 OVER-BUILT: the
+draft's byte count, guard walk and kill by register argument cut
+(counter-design K21). Surface compare (trigger c): a two-constructor
+value over a `Term` per slot, since a `Term` leaves the call rule's
+"store-made" test to a convention at the store site. Lean:
+`Cond.terminatedOrNeg_store_zero`, and BoundsCoreTerminated.lean's
+`storedQ_ok` (a store of 0) and `storedQ_one_rejected` (a store of 1).
+Lit safe-c-core-stored-zero.c.
+The census found a false gain at a4_nt_cl2.c:11:46: the lowering walked
+`(char[2]){"ab"}`'s braced string as a list, storing the literal's
+address and a 0; a braced string initializer now lowers as its string.
+Design attorney round 2 MINIMAL; its `__unsafe` store finding closed by
+the bounds test above.

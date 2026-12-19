@@ -485,6 +485,17 @@ theorem Cond.terminatedOrNeg_frame {st st' : St} {p r : Opd} {x lo hi : Int}
     rw [hm (x + i) (by omega) (by omega)]
     exact h0
 
+/-- A store of 0 inside a pointer's window terminates it, unless 0 is below 0: design 21's fact, set by a
+`store` of a constant 0 into a slot, which the frame lemma above keeps and `terminatedOrNeg_nonneg` reads. -/
+theorem Cond.terminatedOrNeg_store_zero {st : St} {p : Opd} {x lo hi y : Int}
+    (hp : p.eval (st.store y (.int 0)) = .ptr x lo hi) (hlo : lo ≤ x) (hx : x ≤ y) (hy : y < hi) :
+    (Cond.terminatedOrNeg p (.lit 0)).eval (st.store y (.int 0)) = true := by
+  simp only [Cond.eval, hp, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, List.any_eq_true,
+    List.mem_range]
+  refine Or.inr ⟨hlo, (y - x).toNat, by omega, ?_⟩
+  have hxy : x + max (y - x) 0 = y := by omega
+  simp [St.store, updI, hxy]
+
 /-- A pointer in bounds is null or in bounds. -/
 theorem Cond.bounds_boundsOrNull {st : St} {p n : Opd} (h : (Cond.bounds p n).eval st = true) :
     (Cond.boundsOrNull p n).eval st = true := by
