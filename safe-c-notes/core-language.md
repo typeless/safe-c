@@ -2064,18 +2064,34 @@ first declaration, whose type carries the contract, must be a library's
 too. Sema refuses a `_Writes` anywhere but as a conjunct of `_Post` and
 naming anything but a parameter. The list of `memcpy`, `memmove` and
 `memset` moved to the libc types file (`string.h`: `_Writes(d)` on the
-first two, `_Writes(b)` on `memset`). A program function keeps `Any`
-whatever its `_Writes` says: the old prover checks a `_Writes` body
-(`checkWrites`) but lets `__builtin_memcpy`, `__builtin_memmove` and
-`__builtin_memset` through, so a program's `_Writes` can be false
-(design attorney's x_inv.c, x_ptr.c), and the old prover's proof of a
-`_Writes()` function's caller is wrong there too (x_nul.c: `strlen` of
-an 8-byte array returns 9 at run time; a separate fix). A library's
-`_Writes` is trusted as its `_Pre` and `_Post` are (link 6), and a Safe
-C library included with `-isystem` is trusted the same way. The old
+first two, `_Writes(b)` on `memset`). A library's `_Writes` is trusted
+as its `_Pre` and `_Post` are (link 6), and a Safe C library included
+with `-isystem` is trusted the same way; the print labels the row
+`library-fact`. Every other `_Writes` gives the same row too (user,
+2026-12-19: the annotations and effects support all Safe C code), on a
+direct call and on a call through a pointer whose type holds it,
+labeled `post-after-call`: a function's `_Writes` is checked where the
+function is defined (`checkWrites`), and Sema refuses a conversion of a
+function, or of a `void *`, to a pointer type with another `_Writes`.
+The check does not look into `__unsafe` code, in a region or in a
+function marked `__unsafe`: there the `_Writes` is the author's
+promise, trusted as Rust trusts an `unsafe` block to keep its
+function's contract (user, 2026-12-19, option 1 of two; the other,
+refusing `__unsafe` in a `_Writes` function, would bar `__unsafe` code
+from any function that states its effects). A broken promise shows
+only at run time, in a build that keeps the checks (pair review's
+w1.c traps). The old prover trusts the same `_Writes` for terminator
+facts. A declaration and a definition in two translation units are
+not compared, as for every contract.
+The check let `__builtin_memcpy`, `__builtin_memmove` and
+`__builtin_memset` through until 2455b84, so a program's `_Writes`
+could be false (design attorney's x_inv.c, x_ptr.c), and the old
+prover's proof of a `_Writes()` function's caller was wrong there too
+(x_nul.c: `strlen` of an 8-byte array returns 9 at run time). The old
 prover keeps no field fact across a `_Writes` call, so the row gains
-keys and loses none. Lit safe-c-core-call-args.c (`fill_text` in the
-types header gets the row; `program_fill` gets none).
+keys and loses none. Lit safe-c-core-call-args.c (`fill_text` and
+`clear_tail` in the types header, `program_fill`, the defined
+`clear_front`, and a function pointer).
 
 Facts under a value (design 15, 2026-12-18): the old prover's guarded
 facts (static-bounds.md, Guarded facts), keyed by a value instead of a
@@ -2266,7 +2282,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NotZero holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
-| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14 |
+| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14, and that the callee writes only W is link 6 for a library's `_Writes`, `checkWrites` for a program's (design 18) |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
 | `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
@@ -2437,8 +2453,9 @@ itself is the `term-assign` check's.
 
    And design 14's row: `call memcpy(d, s, n) writes args(T)`, and
    that of any C library function whose `_Writes` names its arguments
-   (design 18), says the call writes only what those arguments point
-   to, as the types T written there.
+   (design 18), or of any function whose `_Writes` the body check
+   passed, says the call writes only what those arguments point to, as
+   the types T written there.
    The prover keeps a field place an `_Invariant` names unless a T may
    hold the field's struct. The premise is Safe C's rule for invariant
    fields (static-bounds.md:293-308, :506-508): the field's address is

@@ -1,8 +1,11 @@
-// A call's row for a library function's _Writes, as on memcpy, memmove and
-// memset: the call writes only what the arguments _Writes and _WritesZero name
-// point to, as the types written there, so a field an invariant names stays
-// across one unless a written type may hold its struct, and a pointer field
-// stays unless a written type holds pointers. A program's _Writes gives no row.
+// A call's row from the callee's _Writes, as on the library's memcpy, memmove
+// and memset: the call writes only what the arguments _Writes and _WritesZero
+// name point to, as the types written there, so a field an invariant names
+// stays across one unless a written type may hold its struct, and a pointer
+// field stays unless a written type holds pointers. A library's _Writes is
+// believed; a program's is checked where its function is defined, except in
+// __unsafe code, where it is believed too, and a function pointer's where a
+// function is converted to its type.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -222,8 +225,7 @@ int library_clears(struct span *s, char *__counted_by(n) d, size_t n,
 // COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 // CHECK-LABEL: core program_writes
-// CHECK-NOT: writes args
-// CHECK: ret
+// CHECK: call program_fill({{.*}}) writes args(char) post-after-call
 int program_writes(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small) {
   if (s->len >= 4)
@@ -232,3 +234,53 @@ int program_writes(struct span *s, char *__counted_by(n) d, size_t n,
   return small[s->len];
 }
 // COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
+
+static void clear_front(char *__counted_by(n) d, size_t n) _WritesZero(d) {
+  if (n > 0)
+    d[0] = 0;
+}
+
+// CHECK-LABEL: core defined_writes
+// CHECK: call clear_front({{.*}}) writes args(char) post-after-call
+int defined_writes(struct span *s, char *__counted_by(n) d, size_t n,
+                   int *__counted_by(4) small) {
+  if (s->len >= 4)
+    return 0;
+  clear_front(d, n);
+  return small[s->len];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
+
+static void trusted_fill(char *__counted_by(n) d, size_t n) _Writes(d) {
+  __unsafe {
+    if (n > 0)
+      d[0] = 'x';
+  }
+}
+
+// CHECK-LABEL: core trusted_writes
+// CHECK: call trusted_fill({{.*}}) writes args(char) post-after-call
+int trusted_writes(struct span *s, char *__counted_by(n) d, size_t n,
+                   int *__counted_by(4) small) {
+  if (s->len >= 4)
+    return 0;
+  trusted_fill(d, n);
+  return small[s->len];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
+
+// CHECK-LABEL: core pointer_writes
+// CHECK: call indirect<{{.*}}>({{.*}}) writes args(char) post-after-call
+int pointer_writes(struct span *s, char *__counted_by(n) d, size_t n,
+                   int *__counted_by(4) small,
+                   void (*fill)(char *__counted_by(m) e, size_t m) _Writes(e)) {
+  if (s->len >= 4)
+    return 0;
+  fill(d, n);
+  return small[s->len];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'

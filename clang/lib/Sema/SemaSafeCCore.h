@@ -213,13 +213,14 @@ struct Unknown {
 
 using Callee = std::variant<Direct, Indirect, Unknown>;
 
-/// What a call writes besides the callee's own state, a library fact:
-/// any memory, only errno, or only what its non-const pointer arguments point
-/// to, as the types written there.
+/// What a call writes besides the callee's own state: any memory, only errno
+/// (a library fact), or only what the arguments its _Writes names point to, as
+/// the types written there, believed for Why.
 struct WritesAny {};
 struct WritesErrno {};
 struct WritesArgs {
   llvm::SmallVector<QualType, 2> Types;
+  AssumeSource Why;
 };
 using CallWrites = std::variant<WritesAny, WritesErrno, WritesArgs>;
 
