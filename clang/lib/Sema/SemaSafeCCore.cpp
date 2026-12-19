@@ -4445,6 +4445,12 @@ private:
       bool Fits = Exact.Lo && Exact.Hi && Range->Lo->sle(*Exact.Lo) &&
                   Exact.Hi->sle(*Range->Hi);
       V = Fits ? Exact : *Range;
+    } else if (const auto *C = std::get_if<Cmp>(&I.Kind);
+               C && A && B && A->Lo && A->Hi && B->Lo && B->Hi &&
+               *A->Lo == *A->Hi && *B->Lo == *B->Hi) {
+      const llvm::APInt &X = *A->Lo, &Y = *B->Lo;
+      bool Holds[] = {X.slt(Y), X.sle(Y), X.sgt(Y), X.sge(Y), X == Y, X != Y};
+      V = exactly(llvm::APInt(ProofBits, Holds[static_cast<unsigned>(*C)]));
     }
     define(I.Result, std::move(V));
     Address[I.Result.Id] = At;

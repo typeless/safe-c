@@ -342,6 +342,16 @@ Step 2 as built (decisions taken while building; each can be reversed):
   store more per leaf; the census's 10883 jobs took 674.1 s before and
   672.6 s after, heatshrink_encoder.c 4.21 -> 4.65 s the largest rise,
   unrepeated (its baseline was 4.39 s in an earlier run).
+- An `op` comparing two exact values is that comparison's value, 1 or 0
+  (Lean's `Op.lt`, `le`, `eq`, `ne` on two integers, BoundsCore.lean;
+  the core's `gt` and `ge` ops have no Lean constructor and are `lt` and
+  `le` with the operands swapped), pointer constants included. A null constant passed for a
+  `__counted_by_or_null` parameter lowers to `le ptr 0, 0` (the bounds
+  check's conjuncts over two constants), which had no value, so
+  `sum(0, 4)` and `getcwd(NULL, 0)` were lost (census tmp.7UuBGsn5yT ->
+  tmp.WM0gvjaIzc: 42 lost bounds-check keys gone in each ownership mode,
+  none new; safe-c-nullable-counted.c:18, :19, corpus h063, h064 in
+  accepted programs).
 - No `load`, `store` or `havoc` has a struct, union or array type: the
   one site that builds them (`emit`) turns such an instruction into an
   `unknown` call with its operands, which fired 0 times on the safe-c-*

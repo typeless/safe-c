@@ -220,3 +220,16 @@ int call_takes_slot_address(int i) {
   touch(&i);
   return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
+
+int sum_or_null(const int *_Nullable __counted_by(n) v, unsigned long n);
+
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+2]]:9 'sum_or_null(0, 4)'
+void null_counted_argument(void) {
+  (void)sum_or_null(0, 4);
+}
+
+int comparison_folded_out_of_bounds(void) {
+  int a[1] = {0};
+  int i = 0 < 1;
+  return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+}
