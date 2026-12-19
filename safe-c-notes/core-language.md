@@ -1950,7 +1950,10 @@ fact, expansion of an exact numbered term into its operands, of an exact
 product into its factor, and substitution of a numbered term through an
 upper bound `v - W <= d` for a term of positive coefficient or a lower
 bound `W - v <= d` for one of negative coefficient, called where
-provesLE fails and in `within`; E7, a pointer's offset is a list of
+provesLE fails and in `within` (over the size term, or, from
+2026-12-19, over the constant size of a pointer with offset terms and
+no size term: heatshrink_encoder.c:637's `memmove` from `&buffer[n -
+rem]` of `n + rem` bytes); E7, a pointer's offset is a list of
 addend terms, started where design 12's one term starts (a variable step
 from an offset exactly 0), appended by a variable step and kept by a
 step exactly 0 only; it lives in the pointer register's value and no
@@ -1964,8 +1967,9 @@ pairing. Known defect: a form with no proof costs the whole depth-11
 tree, so v_double_b.c's shape with its guard removed, a program Safe C
 must reject, runs past 60 s from 6 doublings on. A cap of 16384 forms
 with a memo of the failed forms was measured (0.08 s at 40 doublings,
-every key kept) and not built: no requirement at a location bounds the
-check's time (design attorney, round 13). Lean: `op_sub_exact`,
+every key kept) and not built until 2026-12-19, with design 22 below
+(design attorney, round 13: no requirement at a location then bounded
+the check's time). Lean: `op_sub_exact`,
 `op_add_exact` (E3, E8: the range as hypotheses), `op_apply_same`,
 `sum_le_of_le_sub`, `op_add_ptr_twice`; `op_apply_same` assumes equal
 operand values, which E2 supplies, and Lean does not model E2. Encoding:
@@ -2722,6 +2726,21 @@ its 40-doubling form takes 67 s, against 0.08 s with both; with the
 fuel and no memo, v_k4dsti.c is lost at fuel 16384, 65536 and 262144
 (boundaries); a proof at depth 11 found and at 12 not, `exact`
 spending the same steps (boundaries).
+Built 2026-12-19 with heatshrink_encoder.c:637's route in `within`
+(user, 2026-12-19, "Add step limit (Recommended)", to the option "Land
+the heatshrink:637 fix together with the 16384-step limit per linear
+proof", whose question said a correct program whose proof needs more
+steps would be rejected): one limit for each `provesLinear` call,
+shared by its 11 passes. The route took rejected programs with offset
+and size terms to 2-10 s (r_1.c 9.8 s, 754394 forms); the cap brings
+them to 0.06-0.13 s (0.02-0.04 s before the route). `doubled_unguarded`
+ran past 45 s before the route too, design 13's defect above; the cap
+brings it to 0.13 s. The memo leaves the cost of these programs
+unchanged; it keeps two keys the cap alone loses (lit
+safe-c-core-linear.c `tail_grown` and `doubled`, lost at 14600 and
+15400 forms with the memo; 16384 is 5% above the second; design
+attorney, design 22). Lit: `doubled_unguarded` (safe-c-core-linear.c)
+and `window_terms` (safe-c-core-compare.c).
 
 Surface comparison, 2026-12-18 (design 13, trigger (c): how facts on a
 numbered term over a re-bound operand are excluded, E2; by reading).

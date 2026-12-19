@@ -261,3 +261,53 @@ char wrapped_sum(const char *__counted_by(len) p, size_t len, unsigned at,
   // COMPARE: safe-c-core-linear.c:[[@LINE+1]]:10: error: Safe C cannot prove
   return *(p + at + n);
 }
+
+void doubled_unguarded(const char *__counted_by(len) p, size_t len, size_t y,
+                       size_t n) {
+  if (y > 1)
+    return;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  y = y + y;
+  if (y > len)
+    return;
+  // COMPARE: safe-c-core-linear.c:[[@LINE+1]]:3: error: Safe C cannot prove
+  take(p + y, n);
+}

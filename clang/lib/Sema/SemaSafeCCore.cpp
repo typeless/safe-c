@@ -3503,6 +3503,17 @@ constexpr unsigned MaxSweeps = 64;
 constexpr unsigned LinearBudget = 11;
 
 /// Design 13's numbered term: Kind, an `add` or a `sub`, of X and Y in Type.
+/// The most forms one linear proof visits.
+constexpr unsigned LinearFuel = 16384;
+
+/// One linear proof's search: the forms it may still visit, and each form
+/// it failed for with the most steps it had left then (a form fails again
+/// with no more steps, so it is not searched again).
+struct LinearSearch {
+  unsigned Fuel = LinearFuel;
+  std::map<std::vector<uint64_t>, unsigned> Failed;
+};
+
 struct Numbered {
   Arith Kind;
   QualType Type;
@@ -5878,8 +5889,16 @@ private:
     if (std::optional<llvm::APInt> End = plus(P.Offset.Hi, Count->Hi);
         End && End->sle(P.Size))
       return true;
-    if (!P.SizeTerm)
+    if (!P.SizeTerm && P.OffsetTerms.empty())
       return false;
+    if (!P.SizeTerm) {
+      Linear L;
+      L.add(N, llvm::APInt(ProofBits, 1));
+      for (const Term &T : P.OffsetTerms)
+        L.add(T, llvm::APInt(ProofBits, 1));
+      L.C -= P.Size;
+      return provesLinear(St, L);
+    }
     if (const auto *K = std::get_if<llvm::APInt>(&N)) {
       if (P.OffsetTerms.size() == 1 &&
           provesScaledLE(St, P.OffsetTerms[0], *P.SizeTerm, -*K))
@@ -5906,7 +5925,8 @@ private:
   }
   /// N's operation does not wrap in its type in St, by two linear proofs
   /// that its mathematical result lies in the type's range (design 13's E3).
-  bool exact(const State &St, const Numbered &N, unsigned Left) const {
+  bool exact(const State &St, const Numbered &N, unsigned Left,
+             LinearSearch &Search) const {
     std::optional<Interval> Range = typeRange(Ctx, N.Type);
     if (!Range || !Range->Lo || !Range->Hi)
       return false;
@@ -5919,7 +5939,8 @@ private:
     Below.add(N.X, -One);
     Below.add(N.Y, -Sign);
     Below.C = *Range->Lo;
-    return searchLinear(St, Below, Left) && searchLinear(St, Above, Left);
+    return searchLinear(St, Below, Left, Search) &&
+           searchLinear(St, Above, Left, Search);
   }
   /// L <= 0 from constant bounds and from pairs of terms of opposite sign
   /// through a difference fact.
@@ -5961,32 +5982,53 @@ private:
   /// bound for a positive coefficient and a lower bound for a negative one;
   /// the step limit grows from 1 to LinearBudget.
   bool provesLinear(const State &St, const Linear &L) const {
-    for (unsigned Left = 1; Left <= LinearBudget; ++Left)
-      if (searchLinear(St, L, Left))
+    LinearSearch Search;
+    for (unsigned Left = 1; Left <= LinearBudget && Search.Fuel; ++Left)
+      if (searchLinear(St, L, Left, Search))
         return true;
     return false;
   }
   /// One pass of provesLinear's search, with Left steps left.
-  bool searchLinear(const State &St, const Linear &L, unsigned Left) const {
+  bool searchLinear(const State &St, const Linear &L, unsigned Left,
+                    LinearSearch &Search) const {
+    if (Search.Fuel == 0)
+      return false;
+    --Search.Fuel;
     if (closes(St, L))
       return true;
     if (Left == 0)
       return false;
+    auto Words = [](std::vector<uint64_t> &Out, const llvm::APInt &K) {
+      Out.insert(Out.end(), K.getRawData(), K.getRawData() + K.getNumWords());
+    };
+    llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Sorted = L.T;
+    llvm::sort(Sorted,
+               [](const auto &A, const auto &B) { return A.first < B.first; });
+    std::vector<uint64_t> Form;
+    for (const auto &[V, K] : Sorted) {
+      Form.push_back(V);
+      Words(Form, K);
+    }
+    Words(Form, L.C);
+    if (auto It = Search.Failed.find(Form);
+        It != Search.Failed.end() && It->second >= Left)
+      return false;
     for (const auto &[V, K] : L.T) {
       if (auto It = NumberedOperands.find(V);
-          It != NumberedOperands.end() && exact(St, It->second, Left - 1)) {
+          It != NumberedOperands.end() &&
+          exact(St, It->second, Left - 1, Search)) {
         Linear R = L;
         R.add(V, -K);
         R.add(It->second.X, K);
         R.add(It->second.Y, It->second.Kind == Arith::Add ? K : -K);
-        if (searchLinear(St, R, Left - 1))
+        if (searchLinear(St, R, Left - 1, Search))
           return true;
       }
       if (const Product *P = exactProduct(St, Term(V))) {
         Linear R = L;
         R.add(V, -K);
         R.add(P->Factor, K * P->K);
-        if (searchLinear(St, R, Left - 1))
+        if (searchLinear(St, R, Left - 1, Search))
           return true;
       }
       bool Upper = K.isStrictlyPositive();
@@ -6000,10 +6042,12 @@ private:
         R.C += K.abs() * D;
         R.add(V, -K);
         R.add(W, K);
-        if (searchLinear(St, R, Left - 1))
+        if (searchLinear(St, R, Left - 1, Search))
           return true;
       }
     }
+    unsigned &Most = Search.Failed[Form];
+    Most = std::max(Most, Left);
     return false;
   }
   /// The product a register names, where neither it nor its factor's

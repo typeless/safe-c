@@ -159,6 +159,51 @@ int ended_by_negative_step(void) {
 
 struct ended_by_holder { int a[4]; };
 
+void fill_window(unsigned char *__counted_by(n) p, __SIZE_TYPE__ n);
+struct window { unsigned char b[512]; };
+
+// CHECK-NOT: compare {{.*}} 'fill_window(&w->b[n - rem], n + rem)'
+void window_backlog(struct window *w, __SIZE_TYPE__ n, unsigned short msi) {
+  if (n != 256 || msi > 256)
+    return;
+  unsigned short rem = n - msi;
+  fill_window(&w->b[n - rem], n + rem);
+}
+
+// CHECK-NOT: compare {{.*}} 'fill_window(&w->b[n - rem], n + rem + 1)'
+void window_past(struct window *w, __SIZE_TYPE__ n, unsigned short msi) {
+  if (n != 256 || msi > 256)
+    return;
+  unsigned short rem = n - msi;
+  fill_window(&w->b[n - rem], n + rem + 1); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}} 'fill_window(&w->b[n - rem], n + rem)'
+void window_short(struct window *w, __SIZE_TYPE__ n, unsigned short msi) {
+  if (n > 256 || msi > 256)
+    return;
+  unsigned short rem = n - msi;
+  fill_window(&w->b[n - rem], n + rem); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+}
+
+// CHECK-NOT: compare {{.*}} 'fill_window(&w->b[n - rem + 1], n + rem)'
+void window_shifted(struct window *w, __SIZE_TYPE__ n, unsigned short msi) {
+  if (n != 256 || msi > 256)
+    return;
+  unsigned short rem = n - msi;
+  fill_window(&w->b[n - rem + 1], n + rem); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+}
+
+struct window_header { unsigned short pad; unsigned char b[64]; };
+
+// CHECK-NOT: compare {{.*}} 'fill_window(&h->b[c + b + a], c + b)'
+void window_terms(struct window_header *h, unsigned char a, __SIZE_TYPE__ b,
+                  unsigned c) {
+  if (c > 300 || b > 400 || a > 100)
+    return;
+  fill_window(&h->b[c + b + a], c + b); // expected-error {{Safe C cannot prove the buffer passed to 'fill_window'}} expected-note {{}}
+}
+
 // CHECK: compare gained bounds-check {{.*}}safe-c-core-compare.c:[[@LINE+3]]:10 'ended_by_callee(v.a, v.a + 4)'
 int ended_by_member_array(void) {
   struct ended_by_holder v = {{1, 2, 3, 4}};
