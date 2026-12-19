@@ -1998,12 +1998,13 @@ and such a handler can store to an invariant field within its invariant.
 With ownership on, checked code cannot register one (the handler's
 function pointer type has no rule, attorney's r3_printf.c), so the
 handler would come from `__unsafe` code or another translation unit.
-Nine keys stay lost in accepted programs with this cause: r2_memset.c:19
+These nine keys were lost with this cause: r2_memset.c:19
 and q_args10.c:36 after `snprintf`, q_args10.c:9, :12, :15, :18, :21,
-:24 and q_fclose.c:6 after stdio (attorney's probes). Whether the second
-exception of the cut-over criterion (an old proof that is wrong) covers
-a proof wrong only through code outside ownership-checked Safe C is not
-decided. `strto*` needs none: Safe C accepts only a null end pointer,
+:24 and q_fclose.c:6 after stdio (attorney's probes). The user settled
+it on 2026-12-19: such a handler is trusted to keep the program's
+invariants, as `__unsafe` code is, and the eight functions get
+`_Writes` in the libc types file (lit safe-c-core-stdio-rows.c).
+`strto*` needs none: Safe C accepts only a null end pointer,
 and both provers reject the use after `strtol(s, NULL, 10)` (probe,
 2026-12-18), so no key differs. Premise: link 6, design 14. Lean:
 `step_call_frame` with W the objects the arguments point into; that a
@@ -2468,10 +2469,12 @@ itself is the `term-assign` check's.
    pass it to `memcpy` (design attorney's q_unsafe6.c, 2026-12-18):
    trusted, as every `__unsafe` result is; the old prover keeps the
    field there too. A call inside an `__unsafe` region gets no row.
-   stdio's functions and `snprintf` get no row: they may call the
-   program back (funopen; glibc's printf handlers), through code outside
-   ownership-checked Safe C; whether the keys lost there count is not
-   decided (design 14 paragraph). Samples, not a class proof (design
+   stdio's `fclose`, `fflush`, `fread`, `fputc`, `putc`, `fputs`,
+   `fwrite` and `snprintf` get the row from their `_Writes` in the libc
+   types file: a handler the library runs inside one (funopen; glibc's
+   printf handlers), registered through code outside ownership-checked
+   Safe C, is trusted to keep the program's invariants (user,
+   2026-12-19). Samples, not a class proof (design
    attorney's q_addr.c, q_whole.c, q_nested2.c, q_arr.c, q_union.c,
    q_unsafe3.c, r2_memset.c, 2026-12-18).
 

@@ -2216,7 +2216,7 @@ private:
     // A C library function's facts are believed only from its own headers.
     if (C.Pre.empty() && C.Post.empty() && C.PreTerminated.empty() &&
         C.PostTerminated.empty() && C.PostTerminatedIfNonZero.empty() &&
-        !C.HasWrites && safec::isWrittenByLibrary(Ctx, FD))
+        safec::isWrittenByLibrary(Ctx, FD))
       libraryPost(Ctx, FD, C);
     return FnCache[FD] = std::move(C);
   }

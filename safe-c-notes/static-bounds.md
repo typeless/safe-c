@@ -426,7 +426,9 @@ declared in a system header (by name and parameter count, in the prover):
 limit; `getc`, `fgetc`, `getchar` and their `_unlocked` forms return -1
 to 255 (C 7.21.7.1: an unsigned char converted to int, or EOF, which is -1
 in all four). Each holds for glibc, musl, picolibc and Apple's libc (POSIX and C
-say so). `snprintf` gets nothing: it returns the length it would have
+say so). A declaration's own `_Pre` or `_Post` replaces them, except a
+`_Writes`, which states no result (`fread` and `fwrite` carry one in the
+libc types file). `snprintf` gets nothing: it returns the length it would have
 written, which can exceed the buffer, and only "a negative value" on error.
 `strlen`'s result relates to nothing the prover tracks. They are in the
 prover rather than in safec.h because a redeclaration there would have to

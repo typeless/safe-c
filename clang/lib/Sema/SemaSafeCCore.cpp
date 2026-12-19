@@ -74,6 +74,13 @@ struct Leaf {
 /// or none can be named (a copy or a havoc reaches every member's bytes).
 enum class UnionLeaves { FirstMember, Refused };
 
+static bool isWritesAtom(const Expr *E) {
+  const auto *Atom = dyn_cast<CallExpr>(E->IgnoreParens());
+  return Atom &&
+         (Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
+          Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero);
+}
+
 /// T's size in bytes; 0 for a type with no size fixed before the run.
 static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
   if (T->isDependentType() || T->isUndeducedType() || T->isIncompleteType() ||
@@ -2746,13 +2753,6 @@ private:
     if (FD && safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing) {
       Writes = WritesErrno{};
     } else if (FPT && !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
-      auto IsWrites = [](const Expr *E) {
-        const auto *Atom = dyn_cast<CallExpr>(E->IgnoreParens());
-        return Atom &&
-               (Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
-                Atom->getBuiltinCallee() ==
-                    Builtin::BI__builtin_safec_writes_zero);
-      };
       std::optional<llvm::SmallVector<const Expr *, 2>> Named;
       bool Readable = true;
       std::function<void(const Expr *)> Split = [&](const Expr *E) {
@@ -2763,7 +2763,7 @@ private:
           Split(BO->getRHS());
           return;
         }
-        if (!IsWrites(E))
+        if (!isWritesAtom(E))
           return;
         if (!Named)
           Named.emplace();
@@ -2833,8 +2833,16 @@ private:
   void assumeLibraryPost(const CallExpr *CE, const FunctionDecl *FD, Reg R,
                          llvm::ArrayRef<Operand> Args) {
     const auto *FPT = FD->getType()->getAs<FunctionProtoType>();
-    if (FPT && (!FPT->getExtraAttributeInfo().SafeCPre.empty() ||
-                !FPT->getExtraAttributeInfo().SafeCPost.empty()))
+    std::function<bool(const Expr *)> OnlyWrites = [&](const Expr *E) {
+      E = E->IgnoreParens();
+      if (const auto *BO = dyn_cast<BinaryOperator>(E);
+          BO && BO->getOpcode() == BO_LAnd)
+        return OnlyWrites(BO->getLHS()) && OnlyWrites(BO->getRHS());
+      return isWritesAtom(E);
+    };
+    if (FPT &&
+        (!FPT->getExtraAttributeInfo().SafeCPre.empty() ||
+         !llvm::all_of(FPT->getExtraAttributeInfo().SafeCPost, OnlyWrites)))
       return;
     const FunctionDecl *Callee = CE->getDirectCallee();
     if (const auto *AS = Callee->getAttr<AllocSizeAttr>();

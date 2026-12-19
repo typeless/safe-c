@@ -24,7 +24,11 @@
    name (setbuf, setvbuf, setlinebuf, sprintf, vsprintf, tmpnam, gets,
    freopen, getline, getdelim) is left out, since its own error comes first,
    and so is a function no gate program calls (fdopen, fileno, vfprintf and
-   the rest). On a libc without a <stdio.h> this file declares nothing. */
+   the rest). fclose, fflush, fread, fputc, putc, fputs, fwrite and snprintf
+   write only the stream and the buffer they name (_Writes), which the core
+   prover reads as the call's row; a handler the library runs inside one (a
+   printf handler, a funopen stream) is trusted to keep the program's
+   invariants. On a libc without a <stdio.h> this file declares nothing. */
 #pragma once
 #if __has_include_next(<stdio.h>)
 #pragma clang diagnostic push
@@ -48,9 +52,9 @@ FILE *_Nullable (fmemopen)(void *__sized_by_or_null(size) _Nullable buf,
                            const char *__null_terminated _Nonnull mode);
 #endif
 FILE *_Nullable (tmpfile)(void);
-int (fclose)(FILE *_Nonnull f);
+int (fclose)(FILE *_Nonnull f) _Writes(f);
 int (pclose)(FILE *_Nonnull f);
-int (fflush)(FILE *_Nullable f);
+int (fflush)(FILE *_Nullable f) _Writes(f);
 int (fpurge)(FILE *_Nonnull f);
 void (clearerr)(FILE *_Nonnull f);
 void (clearerr_unlocked)(FILE *_Nonnull f);
@@ -83,23 +87,25 @@ char *__counted_by(*len) _Nullable (fgetln)(FILE *_Nonnull f,
                                             size_t *_Nonnull len);
 #endif
 size_t (fread)(void *__sized_by(size *nitems) _Nonnull p, size_t size,
-               size_t nitems, FILE *_Nonnull f);
-int (fputc)(int c, FILE *_Nonnull f);
-int (putc)(int c, FILE *_Nonnull f);
+               size_t nitems, FILE *_Nonnull f) _Writes(p, f);
+int (fputc)(int c, FILE *_Nonnull f) _Writes(f);
+int (putc)(int c, FILE *_Nonnull f) _Writes(f);
 int (putc_unlocked)(int c, FILE *_Nonnull f);
 int (putchar)(int c);
 int (putchar_unlocked)(int c);
-int (fputs)(const char *__null_terminated _Nonnull s, FILE *_Nonnull f);
+int (fputs)(const char *__null_terminated _Nonnull s, FILE *_Nonnull f)
+    _Writes(f);
 int (puts)(const char *__null_terminated _Nonnull s);
 size_t (fwrite)(const void *__sized_by(size *nitems) _Nonnull p, size_t size,
-                size_t nitems, FILE *_Nonnull f);
+                size_t nitems, FILE *_Nonnull f) _Writes(f);
 
 int (printf)(const char *__null_terminated _Nonnull format, ...);
 int (fprintf)(FILE *_Nonnull f, const char *__null_terminated _Nonnull format,
               ...);
 int (dprintf)(int fd, const char *__null_terminated _Nonnull format, ...);
 int (snprintf)(char *__counted_by(n) s, size_t n,
-               const char *__null_terminated _Nonnull format, ...);
+               const char *__null_terminated _Nonnull format, ...)
+    _Writes(s);
 int (asprintf)(char *__null_terminated _Nullable *_Nonnull s,
                const char *__null_terminated _Nonnull format, ...);
 int (vprintf)(const char *__null_terminated _Nonnull format,
