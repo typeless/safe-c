@@ -1487,12 +1487,6 @@ public:
   /// diagnostics belong there, not in DiagnosticSemaKinds.td.
   SemaDiagnosticBuilder SafeCDiag(SourceLocation Loc, StringRef Key);
 
-  /// Safe C: whether any bytes are a valid \p T: no pointers (bytes would
-  /// forge one) and no _Bool (only 0 and 1 are valid, and code relies on it).
-  /// \p VoidIsPlain: treat void (unknown memory) as plain.
-  static bool isSafeCPlainData(const ASTContext &Ctx, QualType T,
-                               bool VoidIsPlain = false);
-
   /// Safe C: reject pointer conversions, implicit or by cast, that can make
   /// memory be read as the wrong type. Allowed: to void; null; fresh
   /// allocations; identical types (nullability counted at every level);

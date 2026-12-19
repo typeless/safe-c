@@ -33,9 +33,15 @@
 // The same machinery serves guard flags (bool ok = p != nullptr; if (ok)),
 // __builtin_assume, and ternary arms.
 //
-// Calls deliberately do not invalidate narrowing, even when a pointer's
-// address escapes: doing so floods common output-parameter idioms with false
-// positives. Clang's ThreadSafety analysis makes the same trade-off.
+// Outside Safe C, calls deliberately do not invalidate narrowing, even when a
+// pointer's address escapes: doing so floods common output-parameter idioms
+// with false positives. Clang's ThreadSafety analysis makes the same
+// trade-off. In Safe C a call drops the narrowing of every place in memory (a
+// global, a local once its address is taken, a pointee, a path through a
+// pointer) unless its _Writes says it writes nothing there, and a store into
+// memory drops the narrowing of every place it may overlap; a test in a chain
+// of && or || holds after the chain only when no later operand may write its
+// place. Nullable facts stay: a call or a store never makes a place non-null.
 //
 // The worklist re-processes a block only when its entry state changes. The
 // lattice is not provably monotone (facts are both inserted and erased), so
@@ -49,7 +55,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "clang/Analysis/Analyses/NullabilitySafety.h"
-#include "clang/Analysis/Analyses/MemberAccessPath.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
@@ -61,10 +66,12 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/AST/ParentMap.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/AST/Type.h"
 #include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
+#include "clang/Analysis/Analyses/MemberAccessPath.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Analysis/CallGraph.h"
@@ -310,6 +317,11 @@ struct NullState {
   using AddrOfTargetMap = llvm::DenseMap<const VarDecl *, const VarDecl *>;
   AddrOfTargetMap AddrOfTargets;
 
+  /// Safe C: the locals whose address has been taken (&v, &v.f, or an array
+  /// that decays). From then on a call or a store through a pointer may write
+  /// them.
+  llvm::DenseSet<const VarDecl *> Escaped;
+
   void markNarrowed(const VarDecl *VD) {
     NarrowedVars.insert(VD);
     NullableVars.erase(VD);
@@ -383,7 +395,7 @@ struct NullState {
            MustNullableMembers == Other.MustNullableMembers &&
            NarrowedPointees == Other.NarrowedPointees &&
            BoolGuards == Other.BoolGuards && Aliases == Other.Aliases &&
-           MemberAliases == Other.MemberAliases &&
+           MemberAliases == Other.MemberAliases && Escaped == Other.Escaped &&
            AddrOfTargets == Other.AddrOfTargets;
   }
   bool operator!=(const NullState &Other) const { return !(*this == Other); }
@@ -442,6 +454,8 @@ static NullState join(const NullState &A, const NullState &B) {
     if (It != B.AddrOfTargets.end() && It->second == TargetVD)
       Result.AddrOfTargets[PtrPtrVD] = TargetVD;
   }
+  Result.Escaped = A.Escaped;
+  Result.Escaped.insert(B.Escaped.begin(), B.Escaped.end());
   // Narrowed wins over a stale nullable entry, so NullableVars does not
   // accumulate across fixpoint iterations.
   for (const auto *VD : Result.NarrowedVars)
@@ -1300,30 +1314,213 @@ static std::optional<PtrRef> smartPtrGetRef(const Expr *E) {
   return smartPtrRef(Obj);
 }
 
+static bool throughPointer(const MemberAccessPath &P) {
+  return P.Root->getType()->isPointerType() ||
+         llvm::any_of(llvm::drop_end(P.Fields), [](const FieldDecl *F) {
+           return F->getType()->isPointerType();
+         });
+}
+
+/// Whether a call or a store through a pointer may write the place R names: a
+/// pointee, a path through a pointer, a global, or a local in Escaped.
+static bool inMemory(const PtrRef &R,
+                     const llvm::DenseSet<const VarDecl *> &Escaped) {
+  if (R.Pointee || (R.Path && throughPointer(*R.Path)))
+    return true;
+  const VarDecl *VD = R.VD ? R.VD : R.Path->Root;
+  return !VD->hasLocalStorage() || Escaped.contains(VD);
+}
+
+/// The variable R lies in, when no pointer is followed to reach it.
+static const VarDecl *directRoot(const PtrRef &R) {
+  if (R.Pointee)
+    return nullptr;
+  if (R.VD)
+    return R.VD;
+  return throughPointer(*R.Path) ? nullptr : R.Path->Root;
+}
+
+/// What says whether a call or a store may write a place: the locals whose
+/// address is taken, and Sema's __unsafe regions (may be null), where a call
+/// is not read by the types of the arguments its _Writes names.
+struct WriteContext {
+  const llvm::DenseSet<const VarDecl *> &Escaped;
+  llvm::function_ref<bool(SourceLocation)> InUnsafeRegion;
+};
+
+/// The places in memory a write may change: none, those that are not
+/// pointers (it writes only plain data), or all.
+enum class MemoryWrite { Nothing, PlainData, Any };
+
+static bool writes(MemoryWrite W, const PtrRef &R,
+                   const llvm::DenseSet<const VarDecl *> &Escaped) {
+  return W != MemoryWrite::Nothing && inMemory(R, Escaped) &&
+         !(W == MemoryWrite::PlainData && R.getType()->isPointerType());
+}
+
+/// What a call other than _Take writes, read from what its contract's
+/// _Writes names: nothing, the objects its arguments point to, or (with no
+/// _Writes) any memory. A compiler builtin writes through its pointer
+/// parameters.
+static MemoryWrite callWrite(const CallExpr *CE, ASTContext &Ctx,
+                             const WriteContext &Writes) {
+  std::optional<llvm::SmallVector<const Expr *, 2>> Named;
+  unsigned BuiltinID = CE->getBuiltinCallee();
+  if (BuiltinID && !Ctx.BuiltinInfo.isPredefinedLibFunction(BuiltinID)) {
+    Named.emplace();
+    const FunctionDecl *Callee = CE->getDirectCallee();
+    for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
+      QualType T = Callee && I < Callee->getNumParams()
+                       ? Callee->getParamDecl(I)->getType()
+                       : CE->getArg(I)->getType();
+      if (T->isPointerType() && !T->getPointeeType().isConstQualified())
+        Named->push_back(CE->getArg(I));
+    }
+  } else {
+    const FunctionProtoType *FPT = safec::contractType(CE);
+    safec::Writes W = safec::writes(FPT);
+    if (W == safec::Writes::Nothing)
+      return MemoryWrite::Nothing;
+    if (W == safec::Writes::Args &&
+        !(Writes.InUnsafeRegion && Writes.InUnsafeRegion(CE->getBeginLoc())))
+      Named = safec::writtenArguments(CE, FPT, Ctx);
+  }
+  if (!Named)
+    return MemoryWrite::Any;
+  if (Named->empty())
+    return MemoryWrite::Nothing;
+  bool PlainData = llvm::all_of(*Named, [&](const Expr *Arg) {
+    QualType Pointee =
+        safec::writtenPointee(ignoreBoundsSafetyWrappers(Arg)->getType());
+    return Pointee.isNull() || safec::isPlainData(Ctx, Pointee);
+  });
+  return PlainData ? MemoryWrite::PlainData : MemoryWrite::Any;
+}
+
+/// The place a store to Place writes, if it is one the analysis names.
+static std::optional<PtrRef> storedPlace(const Expr *Place) {
+  std::optional<PtrRef> Stored = PtrRef::pointeeFromExpr(Place);
+  return Stored ? Stored : PtrRef::fromExpr(Place);
+}
+
+/// Whether a store to Place may change R, a place other than the stored one:
+/// R is in memory and the stored place is not known to be apart from it, as
+/// two variables are, and two fields of one object (the same root and fields
+/// but the last, which differ; a union overlaps). Storing plain data writes no
+/// pointer (C's aliasing rule).
+static bool storeOverlaps(const Expr *Place,
+                          const std::optional<PtrRef> &Stored, const PtrRef &R,
+                          ASTContext &Ctx,
+                          const llvm::DenseSet<const VarDecl *> &Escaped) {
+  if (Stored && !inMemory(*Stored, Escaped))
+    return false;
+  MemoryWrite W = safec::isPlainData(Ctx, Place->getType())
+                      ? MemoryWrite::PlainData
+                      : MemoryWrite::Any;
+  if (!writes(W, R, Escaped))
+    return false;
+  if (!Stored)
+    return true;
+  if (R == *Stored)
+    return false;
+  const VarDecl *StoredRoot = directRoot(*Stored);
+  const VarDecl *Root = directRoot(R);
+  if (StoredRoot && Root && StoredRoot != Root)
+    return false;
+  if (!Stored->Path || !R.Path)
+    return true;
+  const MemberAccessPath &PS = *Stored->Path;
+  const MemberAccessPath &PR = *R.Path;
+  return !(PS.Root == PR.Root && PS.Fields.size() == PR.Fields.size() &&
+           std::equal(PS.Fields.begin(), std::prev(PS.Fields.end()),
+                      PR.Fields.begin()) &&
+           PS.leafField() != PR.leafField() &&
+           !PS.leafField()->getParent()->isUnion());
+}
+
 // Forward declaration: decomposeChain calls analyzeCondition on leaves.
-static void
-analyzeCondition(const Expr *Cond, ASTContext &Ctx,
-                 SmallVectorImpl<ConditionResult> &Results,
-                 const NullState::BoolGuardMap *BoolGuards = nullptr);
+static void analyzeCondition(const Expr *Cond, ASTContext &Ctx,
+                             SmallVectorImpl<ConditionResult> &Results,
+                             const NullState::BoolGuardMap *BoolGuards,
+                             const WriteContext &Writes);
 
 /// Flatten a chain of Op (BO_LAnd or BO_LOr) and analyze each leaf. The &&
 /// form handles !(A && B && C) and guard initializers like ok = a && b; the
-/// || form narrows every operand on the false edge of if (A || B).
+/// || form narrows every operand on the false edge of if (A || B). In Safe C a
+/// leaf's fact holds after the chain only when no later leaf may write its
+/// place: by a store, compound store, ++ or -- to a place that is it, holds
+/// it, or may overlap it, _Take of one, an atomic operation on memory, or a
+/// call that may write it.
 static void decomposeChain(const Expr *E, BinaryOperatorKind Op,
                            ASTContext &Ctx,
                            SmallVectorImpl<ConditionResult> &Results,
-                           const NullState::BoolGuardMap *BoolGuards) {
-  E = E->IgnoreParenImpCasts();
-  if (const auto *EWC = dyn_cast<ExprWithCleanups>(E))
-    E = EWC->getSubExpr()->IgnoreParenImpCasts();
-  if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
-    if (BO->getOpcode() == Op) {
-      decomposeChain(BO->getLHS(), Op, Ctx, Results, BoolGuards);
-      decomposeChain(BO->getRHS(), Op, Ctx, Results, BoolGuards);
-      return;
+                           const NullState::BoolGuardMap *BoolGuards,
+                           const WriteContext &Writes) {
+  SmallVector<const Expr *, 4> Leaves;
+  SmallVector<const Expr *, 4> Pending{E};
+  while (!Pending.empty()) {
+    const Expr *Leaf = Pending.pop_back_val()->IgnoreParenImpCasts();
+    if (const auto *EWC = dyn_cast<ExprWithCleanups>(Leaf))
+      Leaf = EWC->getSubExpr()->IgnoreParenImpCasts();
+    if (const auto *BO = dyn_cast<BinaryOperator>(Leaf);
+        BO && BO->getOpcode() == Op) {
+      Pending.push_back(BO->getRHS());
+      Pending.push_back(BO->getLHS());
+      continue;
+    }
+    Leaves.push_back(Leaf);
+  }
+  for (auto [I, Leaf] : llvm::enumerate(Leaves)) {
+    SmallVector<ConditionResult, 2> Facts;
+    analyzeCondition(Leaf, Ctx, Facts, BoolGuards, Writes);
+    for (ConditionResult &CR : Facts) {
+      const PtrRef &R = CR.Ref;
+      SmallVector<const Stmt *, 8> Work;
+      if (Ctx.getLangOpts().SafeC)
+        Work.append(std::next(Leaves.begin(), I + 1), Leaves.end());
+      bool Written = false;
+      while (!Written && !Work.empty()) {
+        const Stmt *St = Work.pop_back_val();
+        if (!St)
+          continue;
+        const Expr *Place = nullptr;
+        if (const auto *BO = dyn_cast<BinaryOperator>(St);
+            BO && BO->isAssignmentOp())
+          Place = BO->getLHS();
+        else if (const auto *UO = dyn_cast<UnaryOperator>(St);
+                 UO && UO->isIncrementDecrementOp())
+          Place = UO->getSubExpr();
+        else if (const auto *CE = dyn_cast<CallExpr>(St);
+                 CE &&
+                 CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take) {
+          Written = CE->getNumArgs() != 1;
+          Place = Written ? nullptr : CE->getArg(0);
+        } else if (CE) {
+          Written = writes(callWrite(CE, Ctx, Writes), R, Writes.Escaped);
+        } else if (isa<AtomicExpr>(St)) {
+          Written = inMemory(R, Writes.Escaped);
+        }
+        if (Place) {
+          Place = Place->IgnoreParenImpCasts();
+          std::optional<PtrRef> Stored = storedPlace(Place);
+          Written =
+              (Stored && (R == *Stored ||
+                          (!Stored->Pointee &&
+                           ((Stored->Path && R.Path &&
+                             pathHasPrefix(*R.Path, *Stored->Path)) ||
+                            (!Stored->Path &&
+                             (R.VD == Stored->VD ||
+                              (R.Path && R.Path->Root == Stored->VD))))))) ||
+              storeOverlaps(Place, Stored, R, Ctx, Writes.Escaped);
+        }
+        llvm::append_range(Work, St->children());
+        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(St))
+          Work.push_back(OVE->getSourceExpr());
+      }
+      if (!Written)
+        Results.push_back(std::move(CR));
     }
   }
-  analyzeCondition(E, Ctx, Results, BoolGuards);
 }
 
 /// Handle !(A && B). The CFG merges the && operand blocks before the if,
@@ -1332,7 +1529,8 @@ static void decomposeChain(const Expr *E, BinaryOperatorKind Op,
 /// E was handled.
 static bool analyzeNegatedAnd(const Expr *E, bool Negated, ASTContext &Ctx,
                               SmallVectorImpl<ConditionResult> &Results,
-                              const NullState::BoolGuardMap *BoolGuards) {
+                              const NullState::BoolGuardMap *BoolGuards,
+                              const WriteContext &Writes) {
   if (Negated) {
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
       if (BO->getOpcode() == BO_LAnd) {
@@ -1340,7 +1538,7 @@ static bool analyzeNegatedAnd(const Expr *E, bool Negated, ASTContext &Ctx,
         // an outer decomposeChain (if (x && !(a && b))), and the filtering
         // below must not touch them.
         SmallVector<ConditionResult, 4> AndResults;
-        decomposeChain(BO, BO_LAnd, Ctx, AndResults, BoolGuards);
+        decomposeChain(BO, BO_LAnd, Ctx, AndResults, BoolGuards, Writes);
         // Keep only sub-conditions where the pointer is non-null when the
         // sub-condition is true (Negated=false). Flip to Negated=true so
         // narrowing lands on the false edge of the outer !.
@@ -1490,7 +1688,8 @@ analyzeSmartPtrBoolConversion(const CXXMemberCallExpr *MCE, bool Negated,
 /// decomposeChain re-narrows every operand on the IfStmt's false edge.
 static void analyzeCondition(const Expr *Cond, ASTContext &Ctx,
                              SmallVectorImpl<ConditionResult> &Results,
-                             const NullState::BoolGuardMap *BoolGuards) {
+                             const NullState::BoolGuardMap *BoolGuards,
+                             const WriteContext &Writes) {
   if (!Cond)
     return;
 
@@ -1524,7 +1723,7 @@ static void analyzeCondition(const Expr *Cond, ASTContext &Ctx,
   // if ((T*)p) { *p; } narrows p.
   E = lookThroughPtrToPtrCasts(E);
 
-  if (analyzeNegatedAnd(E, Negated, Ctx, Results, BoolGuards))
+  if (analyzeNegatedAnd(E, Negated, Ctx, Results, BoolGuards, Writes))
     return;
 
   if (const auto *BO = dyn_cast<BinaryOperator>(E))
@@ -1596,6 +1795,7 @@ static void analyzeCondition(const Expr *Cond, ASTContext &Ctx,
 /// facts survive), and copies of other guards (bool c = !b).
 static void computeGuardFacts(const Expr *Init, ASTContext &Ctx,
                               const NullState::BoolGuardMap &Guards,
+                              const WriteContext &Writes,
                               SmallVectorImpl<ConditionResult> &Facts) {
   Init = Init->IgnoreParenImpCasts();
   if (const auto *ILE = dyn_cast<InitListExpr>(Init)) {
@@ -1609,7 +1809,7 @@ static void computeGuardFacts(const Expr *Init, ASTContext &Ctx,
     if (TV && FV) {
       if (*TV == *FV)
         return;
-      analyzeCondition(CO->getCond(), Ctx, Facts, &Guards);
+      analyzeCondition(CO->getCond(), Ctx, Facts, &Guards, Writes);
       if (!*TV)
         for (auto &CR : Facts)
           CR.Negated = !CR.Negated;
@@ -1631,7 +1831,7 @@ static void computeGuardFacts(const Expr *Init, ASTContext &Ctx,
     // means neither did.
     SmallVector<ConditionResult, 4> CondFacts;
     decomposeChain(CO->getCond(), FalseFirst ? BO_LOr : BO_LAnd, Ctx, CondFacts,
-                   &Guards);
+                   &Guards, Writes);
     for (ConditionResult &CR : CondFacts) {
       if (CR.Negated != FalseFirst)
         continue;
@@ -1640,7 +1840,7 @@ static void computeGuardFacts(const Expr *Init, ASTContext &Ctx,
     }
     SmallVector<ConditionResult, 4> ArmFacts;
     computeGuardFacts(FalseFirst ? CO->getFalseExpr() : CO->getTrueExpr(), Ctx,
-                      Guards, ArmFacts);
+                      Guards, Writes, ArmFacts);
     for (ConditionResult &CR : ArmFacts)
       if (!CR.Negated)
         Add(std::move(CR));
@@ -1648,13 +1848,13 @@ static void computeGuardFacts(const Expr *Init, ASTContext &Ctx,
   }
   if (const auto *BO = dyn_cast<BinaryOperator>(Init)) {
     if (BO->getOpcode() == BO_LAnd) {
-      decomposeChain(BO, BO_LAnd, Ctx, Facts, &Guards);
+      decomposeChain(BO, BO_LAnd, Ctx, Facts, &Guards, Writes);
       llvm::erase_if(Facts,
                      [](const ConditionResult &CR) { return CR.Negated; });
       return;
     }
   }
-  analyzeCondition(Init, Ctx, Facts, &Guards);
+  analyzeCondition(Init, Ctx, Facts, &Guards, Writes);
 }
 
 /// Narrow a member path, plus every local copied from it
@@ -1844,12 +2044,19 @@ public:
     if (const auto *DRE = dyn_cast<DeclRefExpr>(LHS))
       if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl()))
         handleVarAssign(BO, VD);
+
+    if (Options.SafeC)
+      forgetOverlapped(LHS);
   }
 
   /// *p dereference checks and p++ / p-- arithmetic checks.
   void VisitUnaryOperator(const UnaryOperator *UO) {
     if (UO->getOpcode() == UO_Deref)
       checkPointerOperandDeref(UO, UO->getSubExpr());
+    if (Options.SafeC && UO->getOpcode() == UO_AddrOf)
+      markEscaped(UO->getSubExpr());
+    if (Options.SafeC && UO->isIncrementDecrementOp())
+      forgetOverlapped(UO->getSubExpr()->IgnoreParenImpCasts());
 
     // p++ / --p: arithmetic on a nullable pointer warns, and the pointer now
     // points elsewhere so every fact about its old value is dropped.
@@ -2045,7 +2252,8 @@ public:
     }
   }
 
-  /// Calls never invalidate narrowing; see the file overview for why.
+  /// Outside Safe C, calls never invalidate narrowing; see the file overview
+  /// for why.
   void VisitCallExpr(const CallExpr *CE) {
     if (const auto *Callee = CE->getDirectCallee()) {
       narrowFromBuiltinAssume(CE, Callee);
@@ -2071,6 +2279,87 @@ public:
     }
 
     handleBareStdMove(CE);
+    if (Options.SafeC)
+      forgetCallWrites(CE);
+  }
+
+  void VisitImplicitCastExpr(const ImplicitCastExpr *ICE) {
+    if (Options.SafeC && ICE->getCastKind() == CK_ArrayToPointerDecay)
+      markEscaped(ICE->getSubExpr());
+  }
+
+  /// The local whose object Object is, or a member of, escapes.
+  void markEscaped(const Expr *Object) {
+    while (true) {
+      Object = Object->IgnoreParens();
+      const auto *ME = dyn_cast<MemberExpr>(Object);
+      if (!ME || ME->isArrow())
+        break;
+      Object = ME->getBase();
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(Object);
+    if (const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+        VD && VD->hasLocalStorage())
+      State.Escaped.insert(VD);
+  }
+
+  WriteContext writeContext() const {
+    return {State.Escaped, Options.InUnsafeRegion};
+  }
+
+  /// Drop the narrowing of every place Written holds for, and the guards and
+  /// aliases that name one. Nullable facts stay.
+  void forgetWritten(llvm::function_ref<bool(const PtrRef &)> Written) {
+    State.NarrowedVars.remove_if(
+        [&](const VarDecl *VD) { return Written(PtrRef::var(VD)); });
+    State.NarrowedMembers.remove_if(
+        [&](const MemberAccessPath &P) { return Written(PtrRef{nullptr, P}); });
+    State.NarrowedPointees.remove_if(
+        [&](const VarDecl *VD) { return Written(PtrRef::pointee(VD)); });
+    State.Aliases.remove_if([&](const auto &Entry) {
+      return Written(PtrRef::var(Entry.first)) ||
+             Written(PtrRef::var(Entry.second));
+    });
+    State.MemberAliases.remove_if([&](const auto &Entry) {
+      return Written(PtrRef::var(Entry.first)) ||
+             Written(PtrRef{nullptr, Entry.second});
+    });
+    State.BoolGuards.remove_if([&](const auto &Entry) {
+      return Written(Entry.first) ||
+             llvm::any_of(Entry.second, [&](const ConditionResult &CR) {
+               return Written(CR.Ref);
+             });
+    });
+  }
+
+  /// A store to Place: the narrowing of each other place in memory it may
+  /// overlap is dropped.
+  void forgetOverlapped(const Expr *Place) {
+    std::optional<PtrRef> Stored = storedPlace(Place);
+    forgetWritten([&](const PtrRef &R) {
+      return storeOverlaps(Place, Stored, R, Ctx, State.Escaped);
+    });
+  }
+
+  /// A call writes what callWrite says; _Take(place) stores null into place.
+  void forgetCallWrites(const CallExpr *CE) {
+    if (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take &&
+        CE->getNumArgs() == 1) {
+      const Expr *Place = CE->getArg(0)->IgnoreParenImpCasts();
+      if (std::optional<PtrRef> R = storedPlace(Place)) {
+        if (R->Path)
+          invalidateMembersWithPrefix(*R->Path);
+        else if (!R->Pointee)
+          forgetFactsAbout(R->VD);
+        State.markNullable(*R);
+      }
+      forgetOverlapped(Place);
+      return;
+    }
+    MemoryWrite W = callWrite(CE, Ctx, writeContext());
+    if (W == MemoryWrite::Nothing)
+      return;
+    forgetWritten([&](const PtrRef &R) { return writes(W, R, State.Escaped); });
   }
 
   /// Check constructor arguments against parameter nullability, same as
@@ -2279,7 +2568,8 @@ private:
   void recordGuardInit(const VarDecl *VD) {
     if (VD->getType()->isIntegerType() && VD->hasInit()) {
       SmallVector<ConditionResult, 2> Facts;
-      computeGuardFacts(VD->getInit(), Ctx, State.BoolGuards, Facts);
+      computeGuardFacts(VD->getInit(), Ctx, State.BoolGuards, writeContext(),
+                        Facts);
       if (!Facts.empty())
         State.BoolGuards[PtrRef::var(VD)] = std::move(Facts);
     }
@@ -2352,7 +2642,7 @@ private:
       return;
     SmallVector<ConditionResult, 4> Facts;
     decomposeChain(CO->getCond(), TrueIsNull ? BO_LOr : BO_LAnd, Ctx, Facts,
-                   &State.BoolGuards);
+                   &State.BoolGuards, writeContext());
     // A '?:' bounds safety rebuilt (a counted initializer) is not in the
     // parent map the mutation analyzer walks, which then crashes (round 7 of
     // the blind thread attack). Without the analyzer no fact is implied, which
@@ -2381,7 +2671,7 @@ private:
         CE->getNumArgs() >= 1) {
       const Expr *Arg = CE->getArg(0)->IgnoreParenImpCasts();
       SmallVector<ConditionResult, 2> Results;
-      analyzeCondition(Arg, Ctx, Results, &State.BoolGuards);
+      analyzeCondition(Arg, Ctx, Results, &State.BoolGuards, writeContext());
       for (const auto &CR : Results)
         if (!CR.Negated)
           applyNarrowing(State, CR);
@@ -2808,7 +3098,8 @@ private:
     // variable.
     if (FD->getType()->isIntegerType()) {
       SmallVector<ConditionResult, 2> Facts;
-      computeGuardFacts(BO->getRHS(), Ctx, State.BoolGuards, Facts);
+      computeGuardFacts(BO->getRHS(), Ctx, State.BoolGuards, writeContext(),
+                        Facts);
       if (!Facts.empty())
         State.BoolGuards[PtrRef{nullptr, LhsPath}] = std::move(Facts);
       return;
@@ -2831,7 +3122,8 @@ private:
       State.BoolGuards.erase(PtrRef::var(VD));
       if (BO->getOpcode() == BO_Assign) {
         SmallVector<ConditionResult, 2> Facts;
-        computeGuardFacts(BO->getRHS(), Ctx, State.BoolGuards, Facts);
+        computeGuardFacts(BO->getRHS(), Ctx, State.BoolGuards, writeContext(),
+                          Facts);
         if (!Facts.empty())
           State.BoolGuards[PtrRef::var(VD)] = std::move(Facts);
       }
@@ -3381,7 +3673,7 @@ private:
     if (!ArmRef)
       return false;
     SmallVector<ConditionResult, 2> Results;
-    analyzeCondition(Cond, Ctx, Results, &State.BoolGuards);
+    analyzeCondition(Cond, Ctx, Results, &State.BoolGuards, writeContext());
     for (const auto &CR : Results) {
       // A true-branch arm needs the pointer non-null when Cond is true
       // (Negated == false); a false-branch arm when Cond is false.
@@ -3740,8 +4032,8 @@ static NullState seedEntryState(const Decl *D) {
 /// the operands first merge into one value, and the per-operand narrowing is
 /// lost unless it is recovered here.
 static void narrowWholeCondition(const Expr *Cond, const NullState &State,
-                                 ASTContext &Ctx, NullState &TrueState,
-                                 NullState &FalseState) {
+                                 ASTContext &Ctx, const WriteContext &Writes,
+                                 NullState &TrueState, NullState &FalseState) {
   if (!Cond)
     return;
   const Expr *E = Cond;
@@ -3758,13 +4050,13 @@ static void narrowWholeCondition(const Expr *Cond, const NullState &State,
     return;
   if (BO->getOpcode() == BO_LAnd) {
     SmallVector<ConditionResult, 2> AndResults;
-    decomposeChain(BO, BO_LAnd, Ctx, AndResults, &State.BoolGuards);
+    decomposeChain(BO, BO_LAnd, Ctx, AndResults, &State.BoolGuards, Writes);
     for (const auto &CR : AndResults)
       if (!CR.Negated)
         applyNarrowing(TrueState, CR);
   } else if (BO->getOpcode() == BO_LOr) {
     SmallVector<ConditionResult, 2> OrResults;
-    decomposeChain(BO, BO_LOr, Ctx, OrResults, &State.BoolGuards);
+    decomposeChain(BO, BO_LOr, Ctx, OrResults, &State.BoolGuards, Writes);
     for (const auto &CR : OrResults)
       if (CR.Negated)
         applyNarrowing(FalseState, CR);
@@ -3776,8 +4068,8 @@ static void narrowWholeCondition(const Expr *Cond, const NullState &State,
 /// the terminator's condition (an if, loop, &&/||, or ?:) narrows its pointer
 /// on the edge where the fact holds.
 static void narrowOnTerminator(const CFGBlock *Block, const NullState &State,
-                               ASTContext &Ctx, NullState &TrueState,
-                               NullState &FalseState) {
+                               ASTContext &Ctx, const WriteContext &Writes,
+                               NullState &TrueState, NullState &FalseState) {
   const Stmt *Term = Block->getTerminatorStmt();
   if (!Term)
     return;
@@ -3793,7 +4085,7 @@ static void narrowOnTerminator(const CFGBlock *Block, const NullState &State,
     WholeCond = DS->getCond();
   else if (const auto *CO = dyn_cast<AbstractConditionalOperator>(Term))
     WholeCond = CO->getCond(); // Covers GNU p ?: q as well.
-  narrowWholeCondition(WholeCond, State, Ctx, TrueState, FalseState);
+  narrowWholeCondition(WholeCond, State, Ctx, Writes, TrueState, FalseState);
 
   const Expr *Cond = nullptr;
   if (WholeCond)
@@ -3804,7 +4096,7 @@ static void narrowOnTerminator(const CFGBlock *Block, const NullState &State,
 
   if (Cond) {
     SmallVector<ConditionResult, 2> Results;
-    analyzeCondition(Cond, Ctx, Results, &State.BoolGuards);
+    analyzeCondition(Cond, Ctx, Results, &State.BoolGuards, Writes);
     for (const auto &CR : Results)
       applyNarrowing(CR.Negated ? FalseState : TrueState, CR);
   }
@@ -4387,7 +4679,9 @@ void clang::runNullabilitySafetyAnalysis(
 
     NullState TrueState = State;
     NullState FalseState = State;
-    narrowOnTerminator(Block, State, Ctx, TrueState, FalseState);
+    narrowOnTerminator(Block, State, Ctx,
+                       {State.Escaped, Options.InUnsafeRegion}, TrueState,
+                       FalseState);
 
     for (const auto &[SucIdx, Succ] : llvm::enumerate(Block->succs())) {
       if (const CFGBlock *SuccBlock = Succ) {

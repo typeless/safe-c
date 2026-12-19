@@ -74,13 +74,6 @@ struct Leaf {
 /// or none can be named (a copy or a havoc reaches every member's bytes).
 enum class UnionLeaves { FirstMember, Refused };
 
-static bool isWritesAtom(const Expr *E) {
-  const auto *Atom = dyn_cast<CallExpr>(E->IgnoreParens());
-  return Atom &&
-         (Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
-          Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero);
-}
-
 /// T's size in bytes; 0 for a type with no size fixed before the run.
 static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
   if (T->isDependentType() || T->isUndeducedType() || T->isIncompleteType() ||
@@ -560,7 +553,7 @@ private:
       if (P->getOriginalType()->isVariablyModifiedType())
         lowerVariablyModified(P->getOriginalType());
     const auto *FD = dyn_cast<FunctionDecl>(F.D);
-    if (const FunctionProtoType *FPT = FD ? contractType(FD) : nullptr)
+    if (const FunctionProtoType *FPT = FD ? safec::contractType(FD) : nullptr)
       for (Cond &C : conjuncts(
                FPT->getExtraAttributeInfo().SafeCPre,
                Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
@@ -696,21 +689,6 @@ private:
       return Range;
     Range.push_back(Compare{Cmp::Le, UT, N, constant(UT, int64_t(Most))});
     return Range;
-  }
-
-  static const FunctionProtoType *contractType(const FunctionDecl *FD) {
-    return FD->getCanonicalDecl()->getType()->getAs<FunctionProtoType>();
-  }
-  static const FunctionProtoType *contractType(const CallExpr *CE) {
-    if (const FunctionDecl *FD = CE->getDirectCallee())
-      return contractType(FD);
-    QualType T = CE->getCallee()->getType().getCanonicalType();
-    if (T->isPointerType())
-      T = T->getPointeeType().getCanonicalType();
-    const auto *FPT = dyn_cast<FunctionProtoType>(T.getTypePtr());
-    if (!FPT || !FPT->getExtraAttributeInfo().hasSafeCContract())
-      return nullptr;
-    return FPT;
   }
 
   void addJoin(const Stmt *St) {
@@ -1271,7 +1249,7 @@ private:
     if (isRecord(RV->getType()))
       V = copyOut(RS, RV->getType(), V);
     if (const auto *FD = dyn_cast<FunctionDecl>(F.D))
-      if (const FunctionProtoType *FPT = contractType(FD);
+      if (const FunctionProtoType *FPT = safec::contractType(FD);
           FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty()) {
         llvm::SmallVector<Operand, 4> Params;
         for (unsigned I = 0; I < F.NumParams; ++I)
@@ -2768,7 +2746,7 @@ private:
       check(Compare{Cmp::Le, AT, Args[0], constant(AT, 255)}, CheckKind::Ctype,
             CE);
     }
-    const FunctionProtoType *FPT = contractType(CE);
+    const FunctionProtoType *FPT = safec::contractType(CE);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPre.empty())
       for (Cond &C : conjuncts(
                FPT->getExtraAttributeInfo().SafeCPre,
@@ -2786,51 +2764,19 @@ private:
     AssumeSource Believed = FD && safec::isWrittenByLibrary(Ctx, FD)
                                 ? AssumeSource::LibraryFact
                                 : AssumeSource::PostAfterCall;
-    if (FD && safeCWrites(FD) == SafeCWrites::Nothing) {
+    if (safec::writes(FPT) == safec::Writes::Nothing) {
       Writes = WritesErrno{Errno, Believed};
     } else if (FPT && !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
-      std::optional<llvm::SmallVector<const Expr *, 2>> Named;
-      bool Readable = true;
-      std::function<void(const Expr *)> Split = [&](const Expr *E) {
-        E = E->IgnoreParens();
-        if (const auto *BO = dyn_cast<BinaryOperator>(E);
-            BO && BO->getOpcode() == BO_LAnd) {
-          Split(BO->getLHS());
-          Split(BO->getRHS());
-          return;
-        }
-        if (!isWritesAtom(E))
-          return;
-        if (!Named)
-          Named.emplace();
-        for (const Expr *P : cast<CallExpr>(E)->arguments()) {
-          const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
-          const auto *PVD =
-              DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
-          if (!PVD || PVD->getFunctionScopeIndex() >= CE->getNumArgs()) {
-            Readable = false;
-            return;
-          }
-          const Expr *Arg = CE->getArg(PVD->getFunctionScopeIndex());
-          if (!Arg->isNullPointerConstant(Ctx,
-                                          Expr::NPC_ValueDependentIsNotNull))
-            Named->push_back(Arg);
-        }
-      };
-      for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
-        Split(C);
-      if (Named && Readable && Named->empty()) {
+      std::optional<llvm::SmallVector<const Expr *, 2>> Named =
+          safec::writtenArguments(CE, FPT, Ctx);
+      if (Named && Named->empty()) {
         Writes = WritesErrno{Errno, Believed};
-      } else if (Named && Readable) {
+      } else if (Named) {
         WritesArgs Written{{}, Believed};
         for (const Expr *Arg : *Named) {
-          QualType T = safeCAsWritten(Arg)->getType();
-          QualType Pointee =
-              T->isPointerType() ? T->getPointeeType()
-              : T->isArrayType()
-                  ? QualType(T->getPointeeOrArrayElementType(), 0)
-                  : QualType();
-          if (!Pointee.isNull() && !Pointee.isConstQualified())
+          if (QualType Pointee =
+                  safec::writtenPointee(safeCAsWritten(Arg)->getType());
+              !Pointee.isNull())
             Written.Types.push_back(Pointee);
         }
         Writes = std::move(Written);
@@ -2903,15 +2849,14 @@ private:
       if (!FD || K >= FD->getNumParams() || !safec::isWrittenByLibrary(Ctx, FD))
         return false;
       QualType RT = CE->getType();
-      if (RT->isPointerType() &&
-          Sema::isSafeCPlainData(Ctx, RT->getPointeeType(),
-                                 /*VoidIsPlain=*/true))
+      if (RT->isPointerType() && safec::isPlainData(Ctx, RT->getPointeeType(),
+                                                    /*VoidIsPlain=*/true))
         return false;
       for (const ParmVarDecl *Other : FD->parameters()) {
         QualType T = Other->getType();
         if (T->isPointerType() && !T->getPointeeType().isConstQualified() &&
-            !Sema::isSafeCPlainData(Ctx, T->getPointeeType(),
-                                    /*VoidIsPlain=*/false))
+            !safec::isPlainData(Ctx, T->getPointeeType(),
+                                /*VoidIsPlain=*/false))
           return false;
       }
       const Expr *Arg = CE->getArg(K);
@@ -2922,15 +2867,15 @@ private:
             ->getType()
             ->getPointeeType()
             .isConstQualified();
-      if (!Names(Arg) || !Sema::isSafeCPlainData(Ctx, RT, /*VoidIsPlain=*/true))
+      if (!Names(Arg) || !safec::isPlainData(Ctx, RT, /*VoidIsPlain=*/true))
         return false;
-      const FunctionProtoType *FPT = contractType(CE);
+      const FunctionProtoType *FPT = safec::contractType(CE);
       std::function<bool(const Expr *)> Writes = [&](const Expr *E) {
         E = E->IgnoreParens();
         if (const auto *BO = dyn_cast<BinaryOperator>(E);
             BO && BO->getOpcode() == BO_LAnd)
           return Writes(BO->getLHS()) || Writes(BO->getRHS());
-        return isWritesAtom(E) &&
+        return safec::isWritesAtom(E) &&
                llvm::any_of(cast<CallExpr>(E)->arguments(), [&](const Expr *P) {
                  const auto *R = dyn_cast<DeclRefExpr>(safeCAsWritten(P));
                  const auto *PVD =
@@ -2988,7 +2933,7 @@ private:
       if (const auto *BO = dyn_cast<BinaryOperator>(E);
           BO && BO->getOpcode() == BO_LAnd)
         return OnlyWrites(BO->getLHS()) && OnlyWrites(BO->getRHS());
-      return isWritesAtom(E);
+      return safec::isWritesAtom(E);
     };
     if (FPT &&
         (!FPT->getExtraAttributeInfo().SafeCPre.empty() ||
@@ -4587,7 +4532,7 @@ private:
         });
       if (F && F->Ty->isPointerType())
         return llvm::any_of(A->Types, [&](QualType T) {
-          return !Sema::isSafeCPlainData(Ctx, T, /*VoidIsPlain=*/false);
+          return !safec::isPlainData(Ctx, T, /*VoidIsPlain=*/false);
         });
       return true;
     }
@@ -5042,7 +4987,7 @@ private:
       return;
     }
     bool StoresPlainData =
-        Sema::isSafeCPlainData(Ctx, I.Type, /*VoidIsPlain=*/false);
+        safec::isPlainData(Ctx, I.Type, /*VoidIsPlain=*/false);
     auto KeptWithin = [&](const Place &Q) {
       const auto *G = std::get_if<FieldPlace>(&Q);
       if (G && G->Ty->isPointerType() && StoresPlainData)

@@ -12,6 +12,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -585,6 +586,135 @@ bool returnsOwner(const FunctionDecl *F) {
     return false;
   Lib K = libraryContract(F->getName());
   return K == Lib::Owner || K == Lib::ZeroedOwner || K == Lib::Reallocs;
+}
+
+const FunctionProtoType *contractType(const FunctionDecl *FD) {
+  return FD->getCanonicalDecl()->getType()->getAs<FunctionProtoType>();
+}
+
+const FunctionProtoType *contractType(const CallExpr *CE) {
+  if (const FunctionDecl *FD = CE->getDirectCallee())
+    return contractType(FD);
+  QualType T = CE->getCallee()->getType().getCanonicalType();
+  if (T->isPointerType())
+    T = T->getPointeeType().getCanonicalType();
+  const auto *FPT = dyn_cast<FunctionProtoType>(T.getTypePtr());
+  if (!FPT || !FPT->getExtraAttributeInfo().hasSafeCContract())
+    return nullptr;
+  return FPT;
+}
+
+bool isWritesAtom(const Expr *E) {
+  const auto *Atom = dyn_cast<CallExpr>(E->IgnoreParens());
+  return Atom &&
+         (Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
+          Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero);
+}
+
+Writes writes(const FunctionProtoType *FPT) {
+  Writes W = Writes::Unknown;
+  if (!FPT)
+    return W;
+  std::function<void(const Expr *)> Read = [&](const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_LAnd) {
+      Read(BO->getLHS());
+      Read(BO->getRHS());
+      return;
+    }
+    if (!isWritesAtom(E))
+      return;
+    W = cast<CallExpr>(E)->getNumArgs() || W == Writes::Args ? Writes::Args
+                                                             : Writes::Nothing;
+  };
+  for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+    Read(C);
+  return W;
+}
+
+QualType writtenPointee(QualType AsWritten) {
+  QualType Pointee =
+      AsWritten->isPointerType() ? AsWritten->getPointeeType()
+      : AsWritten->isArrayType()
+          ? QualType(AsWritten->getPointeeOrArrayElementType(), 0)
+          : QualType();
+  if (Pointee.isNull() || Pointee.isConstQualified())
+    return QualType();
+  return Pointee;
+}
+
+std::optional<llvm::SmallVector<const Expr *, 2>>
+writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
+                 ASTContext &Ctx) {
+  std::optional<llvm::SmallVector<const Expr *, 2>> Named;
+  bool Readable = true;
+  std::function<void(const Expr *)> Split = [&](const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_LAnd) {
+      Split(BO->getLHS());
+      Split(BO->getRHS());
+      return;
+    }
+    if (!isWritesAtom(E))
+      return;
+    if (!Named)
+      Named.emplace();
+    for (const Expr *P : cast<CallExpr>(E)->arguments()) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
+      const auto *PVD = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+      if (!PVD || PVD->getFunctionScopeIndex() >= CE->getNumArgs()) {
+        Readable = false;
+        return;
+      }
+      const Expr *Arg = CE->getArg(PVD->getFunctionScopeIndex());
+      if (!Arg->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull))
+        Named->push_back(Arg);
+    }
+  };
+  if (FPT)
+    for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+      Split(C);
+  if (!Readable)
+    return std::nullopt;
+  return Named;
+}
+
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
+  // A terminated array is not any bytes: one of them is the terminator.
+  if (T->getAs<ValueTerminatedType>())
+    return false;
+  T = Ctx.getCanonicalType(T).getUnqualifiedType();
+  // Types whose values are fewer than their bytes, as 'bool'.
+  if (const auto *ED = T->getAsEnumDecl())
+    if (const EnumDecl *Def = ED->getDefinition();
+        Def && !Def->getIntegerType().isNull())
+      return isPlainData(Ctx, Def->getIntegerType(), VoidIsPlain);
+  if (const auto *BT = T->getAs<BitIntType>())
+    if (BT->getNumBits() % 8)
+      return false;
+  if (const auto *AT = T->getAs<AtomicType>())
+    return isPlainData(Ctx, AT->getValueType(), VoidIsPlain);
+  if (T->isVoidType())
+    return VoidIsPlain;
+  if (T->isPointerType() || T->isBlockPointerType() ||
+      T->isObjCObjectPointerType() || T->isFunctionType() || T->isBooleanType())
+    return false;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
+  if (const auto *RD = T->getAsRecordDecl()) {
+    // Not every byte pattern satisfies an invariant.
+    if (const RecordDecl *Def = RD->getDefinition();
+        Def && Def->hasAttr<SafeCInvariantAttr>())
+      return false;
+    for (const FieldDecl *F : RD->fields())
+      if (!isPlainData(Ctx, F->getType(), VoidIsPlain))
+        return false;
+    return true;
+  }
+  // Integers, enums, floating point, complex and vector values.
+  return true;
 }
 
 } // namespace clang::safec

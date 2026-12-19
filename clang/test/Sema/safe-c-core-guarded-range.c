@@ -66,7 +66,7 @@ int get_after_call(struct vec *v, __SIZE_TYPE__ i) {
   if (!v->p || i >= v->cap)
     return 0;
   touch();
-  // COMPARE: safe-c-core-guarded-range.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  // COMPARE: safe-c-core-guarded-range.c:[[#AFTER_CALL:@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
   return v->p[i];
 }
 
@@ -93,3 +93,4 @@ int untested_signed(struct svec *v) {
   // COMPARE: safe-c-core-guarded-range.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
   return a[7];
 }
+// COMPARE: safe-c-core-guarded-range.c:[[#AFTER_CALL]]:10: error: dereference of nullable pointer

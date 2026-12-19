@@ -333,6 +333,8 @@ void buf_put_after_call(struct tbuf *b, char c) {
   if (!b->p || b->len >= b->cap)
     return;
   touch_tbuf(b);
+  if (!b->p)
+    return;
   b->p[b->len] = c; // expected-error {{Safe C cannot prove 'b->len < b->cap' for 'b->p[b->len]'}} expected-note {{}}
 }
 

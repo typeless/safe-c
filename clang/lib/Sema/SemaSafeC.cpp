@@ -1231,8 +1231,8 @@ static const FieldDecl *pointerUnionMember(const ASTContext &Ctx,
   if (Tag.empty())
     return nullptr;
   for (const FieldDecl *M : U->fields())
-    if (!Sema::isSafeCPlainData(const_cast<ASTContext &>(Ctx), M->getType(),
-                                /*VoidIsPlain=*/true))
+    if (!safec::isPlainData(const_cast<ASTContext &>(Ctx), M->getType(),
+                            /*VoidIsPlain=*/true))
       return F;
   return nullptr;
 }
@@ -1806,7 +1806,7 @@ public:
         // means. (Not isEvaluatable: it asserts on a syntactic init list.)
         if (Des.isArrayRangeDesignator() &&
             (D->getInit()->HasSideEffects(S.Context) ||
-             !S.isSafeCPlainData(S.Context, D->getInit()->getType(), true))) {
+             !safec::isPlainData(S.Context, D->getInit()->getType(), true))) {
           S.SafeCDiag(D->getBeginLoc(), "range-designator");
           break;
         }
@@ -2337,7 +2337,7 @@ public:
       return true;
     // A pointer to nothing (null) or to pointer-free data is harmless.
     QualType T = From->getPointeeType();
-    if (!S.isSafeCPlainData(S.Context, T, /*VoidIsPlain=*/true)) {
+    if (!safec::isPlainData(S.Context, T, /*VoidIsPlain=*/true)) {
       S.SafeCDiag(C->getExprLoc(), "void-over-pointers") << T;
       noteSafeCInvariantBytes(S, C->getExprLoc(), T);
     }
@@ -2362,7 +2362,7 @@ public:
       S.SafeCDiag(VD->getLocation(), "library-field") << VD->getType();
     if (const auto *VLA = S.Context.getAsVariableArrayType(VD->getType());
         VLA && VD->isLocalVarDecl() &&
-        !S.isSafeCPlainData(S.Context, VLA->getElementType(), true)) {
+        !safec::isPlainData(S.Context, VLA->getElementType(), true)) {
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
       noteSafeCInvariantBytes(S, VD->getLocation(), VLA->getElementType());
     }

@@ -5036,7 +5036,7 @@ static QualType safeCOriginalPointee(const Expr *E) {
 /// into it cannot forge one. Unknown (void) counts as pointer-free: the
 /// conversion to 'void *' is where Safe C stops tracking.
 static bool safeCHoldsNoPointers(ASTContext &Ctx, QualType T) {
-  return Sema::isSafeCPlainData(Ctx, T, /*VoidIsPlain=*/true);
+  return safec::isPlainData(Ctx, T, /*VoidIsPlain=*/true);
 }
 
 /// The C library name behind a call, without the fortify and bounds-safety
@@ -5269,9 +5269,8 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           Bad |= TheCall->getArg(I)->getType()->isAnyPointerType() ||
                  TheCall->getArg(I)->getType()->isArrayType() ||
                  (TheCall->getArg(I)->getType()->isRecordType() &&
-                  !Sema::isSafeCPlainData(S.Context,
-                                          TheCall->getArg(I)->getType(),
-                                          /*VoidIsPlain=*/false));
+                  !safec::isPlainData(S.Context, TheCall->getArg(I)->getType(),
+                                      /*VoidIsPlain=*/false));
       // Mach calls take addresses as integers and counts in other units.
       Bad |= S.getSourceManager()
                  .getFilename(S.getSourceManager().getSpellingLoc(
@@ -5286,7 +5285,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           QualType T = P->getType();
           if (!T->isPointerType()) {
             Bad |= T->isRecordType() &&
-                   !Sema::isSafeCPlainData(S.Context, T, /*VoidIsPlain=*/false);
+                   !safec::isPlainData(S.Context, T, /*VoidIsPlain=*/false);
             continue;
           }
           if (T->isBoundsAttributedType() || T->isValueTerminatedType() ||
@@ -5321,7 +5320,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
             continue;
           if (T->isSinglePointerType() && !Pointee->isVoidType() &&
               !Pointee->isCharType() &&
-              Sema::isSafeCPlainData(S.Context, Pointee, /*VoidIsPlain=*/false))
+              safec::isPlainData(S.Context, Pointee, /*VoidIsPlain=*/false))
             continue;
           // An unannotated parameter, by what is passed: nothing, a
           // terminated string for `const char *`, or a whole variable of
@@ -5355,12 +5354,11 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
             continue;
           const auto *UO = dyn_cast<UnaryOperator>(A);
           if (KnownLibc && UO && UO->getOpcode() == UO_AddrOf &&
-              isa<DeclRefExpr, MemberExpr>(
-                  UO->getSubExpr()->IgnoreParens()) &&
+              isa<DeclRefExpr, MemberExpr>(UO->getSubExpr()->IgnoreParens()) &&
               S.Context.hasSameUnqualifiedType(UO->getSubExpr()->getType(),
                                                Pointee) &&
-              (Sema::isSafeCPlainData(S.Context, Pointee,
-                                      /*VoidIsPlain=*/false) ||
+              (safec::isPlainData(S.Context, Pointee,
+                                  /*VoidIsPlain=*/false) ||
                llvm::is_contained({"tm", "_opaque_pthread_mutex_t"},
                                   RD ? RD->getName() : StringRef())))
             continue;

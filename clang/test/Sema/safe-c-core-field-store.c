@@ -151,7 +151,7 @@ int drops_pointer(struct owner *o, struct owner *other, unsigned i) {
   other->items = 0;
   if (i >= o->cap)
     return 0;
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-field-store.c:[[@LINE+1]]:10 'o->items[i]'
+  // COMPARE: compare lost subscript {{.*}}safe-c-core-field-store.c:[[#DROPS:@LINE+1]]:10 'o->items[i]'
   return o->items[i];
 }
 
@@ -186,3 +186,4 @@ unsigned *_Nullable count_of(struct owner *o) {
 }
 // COMPARE: [[@LINE-2]]:10: error: field referred to by '__counted_by_or_null' cannot be pointed to
 // COMPARE: [[@LINE-3]]:14: error: 'cap' is the count of another field
+// COMPARE: safe-c-core-field-store.c:[[#DROPS]]:10: error: dereference of nullable pointer

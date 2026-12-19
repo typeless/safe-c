@@ -183,7 +183,7 @@ int pointer_copied_over(struct view *v, const struct view *c) {
   if (!v->p)
     return 0;
   memcpy(v, c, sizeof *v);
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-call-args.c:[[@LINE+1]]:10 'v->p[0]'
+  // COMPARE: compare lost subscript {{.*}}safe-c-core-call-args.c:[[#COPIED:@LINE+1]]:10 'v->p[0]'
   return v->p[0];
 }
 
@@ -306,6 +306,13 @@ int pointer_writes_nothing(struct pair *p, int *__counted_by(4) small,
 // COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
 // COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
 
+// CHECK-LABEL: core pointer_writes_nothing_unsafe
+// CHECK: call indirect<{{.*}}>({{.*}}) writes errno post-after-call{{$}}
+int pointer_writes_nothing_unsafe(size_t (*count)(size_t k) _Writes()) {
+  __unsafe { count(3); }
+  return 0;
+}
+
 long parse_number(const char *__null_terminated s,
                   char *__null_terminated _Nullable *_Nullable end)
     _Writes(end);
@@ -321,3 +328,4 @@ int null_end_writes_nothing(struct pair *p, int *__counted_by(4) small,
 }
 // COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
 // COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
+// COMPARE: safe-c-core-call-args.c:[[#COPIED]]:10: error: dereference of nullable pointer

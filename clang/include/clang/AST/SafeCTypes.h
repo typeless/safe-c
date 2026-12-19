@@ -9,13 +9,18 @@
 #define LLVM_CLANG_AST_SAFECTYPES_H
 
 #include "clang/AST/Type.h"
+#include "llvm/ADT/SmallVector.h"
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace clang {
+class ASTContext;
+class CallExpr;
 class Expr;
 class FunctionDecl;
+class FunctionProtoType;
 class ValueDecl;
 class VarDecl;
 namespace safec {
@@ -134,6 +139,36 @@ Lib libraryContract(llvm::StringRef N);
 /// the table says allocates, or a declaration names its free function
 /// (GCC's 'malloc(dealloc, 1)', Clang's 'ownership_returns').
 bool returnsOwner(const FunctionDecl *F);
+
+/// The type whose contract a call of FD is checked against: FD's first
+/// declaration's, onto which every later declaration's contract is merged.
+const FunctionProtoType *contractType(const FunctionDecl *FD);
+/// The type whose contract CE is checked against: its direct callee's, or the
+/// pointed-to function type's when that carries a contract; null otherwise.
+const FunctionProtoType *contractType(const CallExpr *CE);
+
+/// What a call writes besides the callee's own state, as the _Writes of FPT's
+/// contract says: Unknown, no _Writes (or no FPT); Nothing, one that names
+/// nothing (the call writes at most errno); Args, one that names arguments.
+enum class Writes { Unknown, Nothing, Args };
+/// Whether E is one _Writes(...) of a contract.
+bool isWritesAtom(const Expr *E);
+Writes writes(const FunctionProtoType *FPT);
+/// The arguments of CE that the _Writes of FPT's contract names, null pointer
+/// constants left out: nullopt when there is no _Writes, or when one names
+/// something other than a parameter.
+std::optional<llvm::SmallVector<const Expr *, 2>>
+writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
+                 ASTContext &Ctx);
+/// What a call writes through an argument whose as-written type is
+/// \p AsWritten: the pointee or element type, or null when it is const or the
+/// type is neither a pointer nor an array.
+QualType writtenPointee(QualType AsWritten);
+
+/// Whether any bytes are a valid \p T: no pointers (bytes would forge one) and
+/// no _Bool (only 0 and 1 are valid, and code relies on it). \p VoidIsPlain:
+/// treat void (unknown memory) as plain.
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain = false);
 
 } // namespace safec
 } // namespace clang

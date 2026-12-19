@@ -3970,46 +3970,8 @@ static const Expr *unwrapBoundsSafety(const Expr *E) {
 
 /// Whether values of \p T contain no pointers at any depth: reinterpreting
 /// such memory as another pointer-free type cannot forge a pointer.
-bool Sema::isSafeCPlainData(const ASTContext &Ctx, QualType T,
-                            bool VoidIsPlain) {
-  // A terminated array is not any bytes: one of them is the terminator.
-  if (T->getAs<ValueTerminatedType>())
-    return false;
-  T = Ctx.getCanonicalType(T).getUnqualifiedType();
-  // Types whose values are fewer than their bytes, as 'bool'.
-  if (const auto *ED = T->getAsEnumDecl())
-    if (const EnumDecl *Def = ED->getDefinition();
-        Def && !Def->getIntegerType().isNull())
-      return isSafeCPlainData(Ctx, Def->getIntegerType(), VoidIsPlain);
-  if (const auto *BT = T->getAs<BitIntType>())
-    if (BT->getNumBits() % 8)
-      return false;
-  if (const auto *AT = T->getAs<AtomicType>())
-    return isSafeCPlainData(Ctx, AT->getValueType(), VoidIsPlain);
-  if (T->isVoidType())
-    return VoidIsPlain;
-  if (T->isPointerType() || T->isBlockPointerType() ||
-      T->isObjCObjectPointerType() || T->isFunctionType() ||
-      T->isBooleanType())
-    return false;
-  if (const auto *AT = Ctx.getAsArrayType(T))
-    return isSafeCPlainData(Ctx, AT->getElementType(), VoidIsPlain);
-  if (const auto *RD = T->getAsRecordDecl()) {
-    // Not every byte pattern satisfies an invariant.
-    if (const RecordDecl *Def = RD->getDefinition();
-        Def && Def->hasAttr<SafeCInvariantAttr>())
-      return false;
-    for (const FieldDecl *F : RD->fields())
-      if (!isSafeCPlainData(Ctx, F->getType(), VoidIsPlain))
-        return false;
-    return true;
-  }
-  // Integers, enums, floating point, complex and vector values.
-  return true;
-}
-
 static bool isPointerFree(ASTContext &Ctx, QualType T) {
-  return Sema::isSafeCPlainData(Ctx, T);
+  return safec::isPlainData(Ctx, T);
 }
 
 /// Identical types, with nullability counted at every pointer level (the
@@ -4180,7 +4142,7 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           const Expr *Old = unwrapBoundsSafety(CE->getArg(0));
           if (Old->isNullPointerConstant(Context,
                                          Expr::NPC_ValueDependentIsNotNull)) {
-            if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
+            if (!safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
               noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
             }
@@ -4190,7 +4152,7 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
             if (isSameTypeDeep(Context, OldPT->getPointeeType(), D)) {
               // The bytes realloc adds are whatever was there before: as
               // pointers they would be forged ones.
-              if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
+              if (!safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
                 SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
                 noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
               }
@@ -4205,7 +4167,7 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           if (Name == "aligned_alloc" || FD->hasAttr<AllocSizeAttr>()) {
             if ((Name == "aligned_alloc" ||
                  safec::isLibraryFunction(Context, FD)) &&
-                !isSafeCPlainData(Context, D, /*VoidIsPlain=*/true)) {
+                !safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "alloc-pointers") << FD << D;
               noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
             } else {

@@ -2,13 +2,16 @@
 // address, 'void frame_free(struct frame **f)' (FFmpeg's av_frame_free): the
 // program's redeclaration says 'T *_Owned _Nullable *_Empties f', and to the
 // caller 'frame_free(&f)' is 'free(f); f = NULL;'. The maker names it with
-// 'malloc(frame_free, 1)', so no other free may take what it made.
+// 'malloc(frame_free, 1)', so no other free may take what it made. After
+// 'frame_free(&f)', 'f' may be null: the nullability analysis rejects a use
+// (null.c) before the ownership check runs.
 // REQUIRES: system-darwin
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -ferror-limit=0 -Xclang -verify %t/a.c
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/body.c
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/wide.c
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/bare.c
+// RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/null.c
 
 //--- sys/frame.h
 struct frame { int width; };
@@ -41,13 +44,6 @@ void twice(void) {
 int leaked(void) {
   struct frame *__single _Owned _Nullable f = frame_alloc();
   return f ? 1 : 0; // expected-error {{'f' still owns memory when the function returns}}
-}
-int used_after(void) {
-  struct frame *__single _Owned _Nullable f = frame_alloc();
-  if (!f)
-    return 0;
-  frame_free(&f);
-  return f->width; // expected-error {{'f' may be null after the call to 'frame_free'}}
 }
 void wrong_free(void) {
   struct frame *__single _Owned _Nullable f = frame_alloc();
@@ -85,4 +81,14 @@ void f(void) {
   struct frame *f = frame_alloc(); // expected-note {{declare it as 'struct frame *__single f;'}}
   // expected-note@frame.h:3 {{passing argument to parameter 'f' here}}
   frame_free(&f); // expected-error {{incompatible nested pointer type}}
+}
+
+//--- null.c
+#include "contract.h"
+int used_after(void) {
+  struct frame *__single _Owned _Nullable f = frame_alloc();
+  if (!f)
+    return 0;
+  frame_free(&f);
+  return f->width; // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
 }

@@ -2432,12 +2432,15 @@ itself is the `term-assign` check's.
    argument out, and p's bounds reach its terminator, as below. The
    conversion's operand is non-null the same way: the conversion
    reports an operand that may be null as a dereference. For both, and
-   for `*p`, an explicit cast to `_Nonnull` is trusted as well, and so
-   is the analysis's fact that a tested member path (`n->name`) or
-   `*pp` stays non-null across an unknown call and a store through an
-   alias (review round 90: `if (!n->name) return; wr(n);` then the
-   conversion of `n->name`, with `wr` storing null, has no error and
-   faults in strlen; cJSON.c:1660 has this shape). A null operand
+   for `*p`, an explicit cast to `_Nonnull` is trusted as well. Until
+   design 26 so was the analysis's fact that a tested member path
+   (`n->name`) or `*pp` stays non-null across an unknown call and a
+   store through an alias (review round 90: `if (!n->name) return;
+   wr(n);` then the conversion of `n->name`, with `wr` storing null,
+   had no error and faulted in strlen; cJSON.c:1660 has this shape);
+   in Safe C the analysis now drops such a fact where the call or the
+   store may write it, and what it keeps rests on the call's `_Writes`
+   (link 6's call row) and on design 14's plain-data premise. A null operand
    there faults in the conversion's own read, before any access the
    length proves runs. Lean's `strLen` reads only the cells
    inside p's bounds and is 0 when they hold no 0, so it is C's strlen
@@ -2824,6 +2827,75 @@ safe-c-core-call-args.c (`writes_nothing`, `pointer_writes_nothing`,
 `null_end_writes_nothing`), safe-c-core-strlen-own-declaration.c,
 safe-c-libc-types-ctype-errno.c (link and route pins, C99 and GNU
 inline), safe-c-libc-strings.c's compare run.
+
+Design 26, 2026-12-19: the nullability gap ("tested field/*pp kept
+non-null across calls": the user chose, 2026-12-17, "fixing the gap after
+the remaining lost groups"; with ownership on, the d33 census has no lost
+key in an accepted program). In Safe C the flow-sensitive nullability
+analysis (NullabilitySafety.cpp) keeps a non-null fact only while nothing
+may write the place. A place is in memory when it is a global, a `*pp`, a
+member path through a pointer, or a local once its address is taken (`&v`,
+`&v.f`, or an array that decays; the state's `Escaped` set, joined by
+union, so a call before the address is taken keeps the local's tests). A
+call drops the narrowing of every place in memory, read from its row as
+the core reads it: `_Writes()` writes nothing; `_Writes(args)` outside
+`__unsafe` writes through the arguments it names (all null: nothing), and
+when each as-written pointee (`safec::writtenPointee`, the core's rule) is
+plain data only places that are not pointers drop (the guards), as the
+core's `writes args(T)` erases a pointer field only for a type that is not
+plain data; no `_Writes` writes any memory. A compiler builtin writes
+through its non-const pointer parameters (the old prover's rule); `_Take`
+stores null. A store, compound store, `++` or `--` into memory drops the
+narrowing of every other place in memory it may overlap, keeping two
+variables reached with no pointer and two different fields of one object (a
+union overlaps); plain data drops only the guards. The core keeps pointer
+places across a plain store only on another base; the analysis keeps them
+on the same base too, which no program reaches: a plain-data object holds
+no pointer place, and Safe C rejects reading a pointer from a union whose
+members have different types. A chain of `&&` or `||` read as a whole (a
+guard `ok = a && b`, `!(a && b)`, a bool cast, a `?:` condition) keeps an
+operand's fact only when no later operand may write its place, by the rules
+above: a store, `++` or `--` to the place, to one that holds it, or to one
+that may overlap it (so `p && ((p = 0), 1)` drops the test of a local `p`
+and `n->name && i++ < k` keeps it); `_Take` of such a place; an atomic on
+memory; a call whose row may write it. The walk enters an `OpaqueValueExpr`'s
+source, where a `__sized_by` call such as memset sits when its result is
+used. Before, the whole condition's facts were applied after it, so
+`if (n->name && chk(n)) strlen(n->name)` passed with `chk` freeing the name
+and crashed in strlen (pair round 135), and so did
+`n->name && memset(n, 0, sizeof *n) != 0` (round 136). Nullable facts stay. The row reader
+is shared: `safec::writes`, `safec::writtenArguments` (the core's reader,
+moved), `safec::writtenPointee`, `safec::contractType`, `safec::isWritesAtom`
+and `safec::isPlainData` moved to the AST library, and the analysis learns
+`__unsafe` regions from Sema (`NullabilitySafetyOptions::InUnsafeRegion`).
+Declared change in the core: an indirect call through a `_Writes()`
+pointer inside `__unsafe` now has the row `writes errno`, as a direct one
+had (`contractType(CE)` reads the pointer's contract; it was `Any`).
+Correct programs this rejects, all with no census instance and each a
+change to a premise the user accepted, so open: a call with no `_Writes`
+between the test and the use (printf, puts and putchar, which write
+stdout's FILE that no argument names, and a program function with no
+row); fputs, fprintf and the other stream calls, whose FILE holds pointers,
+so both provers drop pointer places; and a store of `_Bool`, an invariant
+struct or a terminated array, which `isPlainData` refuses though none holds
+a pointer. Census against d33 (d42; d43 and d44 differ only in inlined functions
+and comments, with the same diagnostics on 235 probes): with ownership on,
+lost 952 and gained 27908 keys in both, the same keys but for a 2-line shift
+in safe-c-static-bounds-reject.c, no status change, and no lost key in an
+accepted program. With ownership off, lost keys in accepted programs fall
+from 330 to 306, and 136 programs that were accepted are rejected: 129 in
+attack4/own, a8_null2, a8_null30 and a8_null31, core/w o15 and o15b, and
+holes void/v12.c and frees/oo7.c. With ownership on, d33 already rejects all 136; in each, a
+call frees or re-takes a tested owner and a store or use through it
+follows (`if (l.h) l.h->s = g(&l)` with `g` doing `free(_Take(l->h))`).
+CPU against d33 over the 10883 compare jobs: +1.21% in a parallel
+run, +0.08% in a serial minimum-of-3 run over 300 sampled jobs; the
+jobs with the largest parallel deltas run within 1% serially. A nullability error stops the
+ownership check for its translation unit, so ownership's "may be null after
+the call" programs in safe-c-owner-out.c and safe-c-owner-out-empties.c
+moved to their own split files, which expect the nullability error. Lit:
+safe-c-nullability-memory.c, safe-c-core-call-args.c
+(`pointer_writes_nothing_unsafe`).
 
 Surface comparison, 2026-12-18 (design 13, trigger (c): how facts on a
 numbered term over a re-bound operand are excluded, E2; by reading).

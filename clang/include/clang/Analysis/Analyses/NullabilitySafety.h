@@ -142,6 +142,10 @@ struct NullabilitySafetyOptions {
   /// region (recorded by Sema; the pragma state is gone by the time the TU is
   /// analyzed). May be null.
   const llvm::SmallPtrSetImpl<const Decl *> *AssumeNonnullDefs = nullptr;
+  /// -fsafe-c: whether a location is inside an __unsafe region (recorded by
+  /// Sema). Its casts can hide what an argument points to, so a call there is
+  /// not read by the types of the arguments its _Writes names. May be null.
+  llvm::function_ref<bool(SourceLocation)> InUnsafeRegion;
 
   static NullabilitySafetyOptions fromLangOptions(const LangOptions &LO);
 };

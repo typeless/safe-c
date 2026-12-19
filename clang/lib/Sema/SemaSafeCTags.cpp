@@ -468,7 +468,7 @@ void clang::checkSafeCTaggedAccess(Sema &S, Decl *Fn, Stmt *Body) {
         return true;
       bool Pointers = false;
       for (const FieldDecl *M : U->fields())
-        Pointers |= !S->isSafeCPlainData(S->Context, M->getType(), true);
+        Pointers |= !safec::isPlainData(S->Context, M->getType(), true);
       if (!Pointers)
         return true;
       auto V = BO->getRHS()->getIntegerConstantExpr(S->Context);

@@ -129,19 +129,6 @@ struct SafeCLibraryCount {
 /// _Post (static-bounds.md, "Library facts").
 using SafeCLibraryPost = std::variant<SafeCLibraryByte, SafeCLibraryCount>;
 
-/// What a C library function writes besides errno and its own state.
-/// Nothing: it reads or allocates or frees (free ends the object's life,
-/// so nothing reads it after). Args: only what its pointer arguments
-/// point to. Each calls no code of the program's (not stdio: funopen
-/// streams call the program back), on glibc, musl, picolibc and Apple's
-/// libc. Unknown: any other function, or a declaration not the library's.
-enum class SafeCWrites { Unknown, Nothing, Args };
-
-/// What FD's _Writes, merged over its declarations, says a call writes: no
-/// _Writes, one that names nothing (the call writes at most errno), or one that
-/// names arguments.
-SafeCWrites safeCWrites(const FunctionDecl *FD);
-
 /// FD's library fact, if FD is a C library function Safe C knows the result
 /// of; true for glibc, musl, picolibc and Apple's libc. The caller decides
 /// whether FD's declaration is the library's.

@@ -2,12 +2,17 @@
 // caller's, as 'h->v' is for 'struct { T *_Owned _Nullable v; } *h'. The
 // callee may free or replace it; the call ends the caller's borrows of what
 // it owned (safe-c-lean/OUTARGS.md, rules 14 and 15, and rule 9 for owner
-// out arguments). One rejected program per Lean counterexample.
+// out arguments). One rejected program per Lean counterexample. A test
+// before a call that may write the owner holds no more after it: the
+// nullability analysis rejects those programs (null.c, lib-null.c) before
+// the ownership check runs.
 // REQUIRES: system-darwin
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -ferror-limit=0 -Xclang -verify %t/a.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -isystem %t/sys -fsyntax-only -ferror-limit=0 -Xclang -verify %t/lib.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -ferror-limit=0 -Xclang -verify %t/global.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -fsyntax-only -ferror-limit=0 -Xclang -verify %t/null.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=runtime -isystem %t/sys -fsyntax-only -ferror-limit=0 -Xclang -verify %t/lib-null.c
 
 //--- a.c
 #include <stdlib.h>
@@ -124,21 +129,6 @@ int see(const void *v);
 int pass_p(int *_Owned _Nullable *p) {
   return see(p); // expected-error {{a pointer conversion between different types has no ownership rule}}
 }
-int relay_untested(int *_Owned _Nullable *p) {
-  if (*p) {
-    relay(p);
-    return **p; // expected-error-re {{'*p' may be null after the call to 'relay' on line {{[0-9]+}}, which may free it; test it ('if (*p)') before using it}}
-  }
-  return 0;
-}
-int tests_p_not_star_p(int *_Owned _Nullable *p) {
-  if (*p) {
-    relay(p);
-    if (p)
-      return **p; // expected-error-re {{'*p' may be null after the call to 'relay' on line {{[0-9]+}}, which may free it; test it ('if (*p)') before using it}}
-  }
-  return 0;
-}
 // What '*p' points to must stay what its type says: the nullability analysis
 // does not check it through an owner out parameter passed on.
 void nonnull_to_nullable(int *_Owned *p) {
@@ -146,14 +136,6 @@ void nonnull_to_nullable(int *_Owned *p) {
 }
 void nullable_to_nonnull(int *_Owned _Nullable *p) {
   bump(p); // expected-error {{'*p' may be null, and 'bump' takes a non-null owner; pass it only to an owner out parameter that is '_Nullable' too}}
-}
-void untested_to_nonnull(void) {
-  int *_Owned _Nullable __single x = malloc(sizeof(int));
-  if (x) {
-    drop(&x);
-    bump(&x); // expected-error-re {{'x' may be null after the call to 'drop' on line {{[0-9]+}}, and 'bump' takes a non-null owner; test it ('if (x)') first}}
-  }
-  free(_Take(x));
 }
 // need_noEscapeChecked_oout, in the callee: a borrow is returned only from
 // the first parameter that is not '_Owned'.
@@ -168,27 +150,6 @@ int ends_owned(void) {
   drop(&x); // expected-note {{'drop' may change what 'x' owns, which can move or free what 'b' points to}}
   int r = b ? *b : 0; // expected-error-re {{'b' is tested after the call to 'drop' on line {{[0-9]+}}}} expected-note {{get 'b' again from 'x' after the call}}
   free(_Take(x));
-  return r;
-}
-// After the call x may be null, though it was tested before.
-int null_after(void) {
-  int *_Owned _Nullable __single x = malloc(sizeof(int));
-  int r = 0;
-  if (x) {
-    drop(&x);
-    r = *x; // expected-error-re {{'x' may be null after the call to 'drop' on line {{[0-9]+}}, which may free it; test it ('if (x)') before using it}}
-  }
-  free(_Take(x));
-  return r;
-}
-int null_after_take(void) {
-  int *_Owned _Nullable __single x = malloc(sizeof(int));
-  int r = 0;
-  if (x) {
-    drop(&x);
-    free(_Take(x));
-    r = *x; // expected-error-re {{'x' may be null after the call to 'drop' on line {{[0-9]+}}, which may free it; test it ('if (x)') before using it}}
-  }
   return r;
 }
 
@@ -291,13 +252,6 @@ int lib_leaks(void) {
   pkt_free(&x);
   return 0; // expected-error {{'x' still owns memory when the function returns}}
 }
-int lib_null(void) {
-  struct pkt *_Owned _Nullable __single x = pkt_alloc();
-  if (!x)
-    return 0;
-  pkt_free(&x);
-  return x->size; // expected-error-re {{'x' may be null after the call to 'pkt_free' on line {{[0-9]+}}, which may free it; test it ('if (x)') before using it}}
-}
 int lib_borrow(void) {
   struct pkt *_Owned _Nullable __single x = pkt_alloc();
   if (!x)
@@ -314,3 +268,63 @@ int lib_borrow(void) {
 void drop(int *_Owned _Nullable *p) { free(_Take(*p)); }
 int *_Owned _Nullable g; // expected-error {{can be changed by any thread}} expected-error {{'g' is shared by the whole program and holds a pointer; if it never changes put 'const' after the '*', otherwise keep it in a struct that main owns and pass that}}
 void global_arg(void) { drop(&g); }
+
+//--- null.c
+#include <stdlib.h>
+void drop(int *_Owned _Nullable *p);
+void relay(int *_Owned _Nullable *p);
+void bump(int *_Owned *p);
+int relay_untested(int *_Owned _Nullable *p) {
+  if (*p) {
+    relay(p);
+    return **p; // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
+  }
+  return 0;
+}
+int tests_p_not_star_p(int *_Owned _Nullable *p) {
+  if (*p) {
+    relay(p);
+    if (p)
+      return **p; // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
+  }
+  return 0;
+}
+void untested_to_nonnull(void) {
+  int *_Owned _Nullable __single x = malloc(sizeof(int));
+  if (x) {
+    drop(&x);
+    bump(&x); // expected-error {{passing the address of 'x', which may be null, to a parameter whose pointee is nonnull}} expected-note {{add a null check}}
+  }
+  free(_Take(x));
+}
+// After the call x may be null, though it was tested before.
+int null_after(void) {
+  int *_Owned _Nullable __single x = malloc(sizeof(int));
+  int r = 0;
+  if (x) {
+    drop(&x);
+    r = *x; // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
+  }
+  free(_Take(x));
+  return r;
+}
+int null_after_take(void) {
+  int *_Owned _Nullable __single x = malloc(sizeof(int));
+  int r = 0;
+  if (x) {
+    drop(&x);
+    free(_Take(x));
+    r = *x; // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
+  }
+  return r;
+}
+
+//--- lib-null.c
+#include "pkt_types.h"
+int lib_null(void) {
+  struct pkt *_Owned _Nullable __single x = pkt_alloc();
+  if (!x)
+    return 0;
+  pkt_free(&x);
+  return x->size; // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
+}

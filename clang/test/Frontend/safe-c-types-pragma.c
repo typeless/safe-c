@@ -32,7 +32,7 @@ int main(void) {
   struct clock c = {0};
   if (clock_now(&c) || !c.zone)
     return 1;
-  return clock_name()[0] == c.zone[0] && wcslen(L"ab") == 2;
+  return c.zone[0] == clock_name()[0] && wcslen(L"ab") == 2;
 }
 
 //--- restate.c
