@@ -1084,7 +1084,70 @@ private:
     return A;
   }
 
+  /// An initializer of a struct with an _Invariant of its own, whose values
+  /// are constants and the values of variables of scalar type, is lowered
+  /// into a staging slot, checked there, and copied to A: the check reads
+  /// cells the prover keeps even where A's object escapes, and with no
+  /// memory read or written inside the list the staged order and C's
+  /// in-place order give the same values.
   void lowerInitList(Operand A, QualType T, const InitListExpr *ILE,
+                     bool Static) {
+    std::function<bool(const Expr *)> ReadsNoMemory = [&](const Expr *E) {
+      E = E->IgnoreParens();
+      auto ChildrenReadNoMemory = [&] {
+        return llvm::all_of(E->children(), [&](const Stmt *C) {
+          return !C || (isa<Expr>(C) && ReadsNoMemory(cast<Expr>(C)));
+        });
+      };
+      if (const auto *L = dyn_cast<InitListExpr>(E))
+        return llvm::all_of(L->inits(), ReadsNoMemory) &&
+               (!L->hasArrayFiller() || ReadsNoMemory(L->getArrayFiller()));
+      if (isa<ImplicitValueInitExpr, IntegerLiteral, CharacterLiteral,
+              FloatingLiteral>(E))
+        return true;
+      if (const auto *CE = dyn_cast<CastExpr>(E)) {
+        if (CE->getCastKind() == CK_ArrayToPointerDecay)
+          if (const auto *DRE =
+                  dyn_cast<DeclRefExpr>(CE->getSubExpr()->IgnoreParens()))
+            return isa<VarDecl>(DRE->getDecl()) &&
+                   DRE->getType()->isConstantArrayType();
+        const auto *EC = dyn_cast<ExplicitCastExpr>(CE);
+        return (!EC || !EC->getTypeAsWritten()->isVariablyModifiedType()) &&
+               ReadsNoMemory(CE->getSubExpr());
+      }
+      if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
+        return !TE->getTypeOfArgument()->isVariablyModifiedType();
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+        return isa<EnumConstantDecl>(DRE->getDecl()) ||
+               (isa<VarDecl>(DRE->getDecl()) &&
+                DRE->getType()->isScalarType() &&
+                !DRE->getType().isVolatileQualified());
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+        return OVE->getSourceExpr() && ReadsNoMemory(OVE->getSourceExpr());
+      if (const auto *BO = dyn_cast<BinaryOperator>(E))
+        return !BO->isAssignmentOp() && ChildrenReadNoMemory();
+      if (const auto *UO = dyn_cast<UnaryOperator>(E))
+        return !UO->isIncrementDecrementOp() && UO->getOpcode() != UO_Deref &&
+               UO->getOpcode() != UO_AddrOf && ChildrenReadNoMemory();
+      if (isa<ConditionalOperator, BoundsCheckExpr, MaterializeSequenceExpr,
+              AssumptionExpr, BoundsSafetyPointerPromotionExpr, GetBoundExpr>(
+              E))
+        return ChildrenReadNoMemory();
+      return false;
+    };
+    const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
+    llvm::SmallVector<Leaf, 8> Ls;
+    if (Static || !RD || safeCInvariantIn(Ctx, ILE->getType()) != RD ||
+        !ReadsNoMemory(ILE) || !leaves(T, 0, UnionLeaves::Refused, Ls)) {
+      storeInitList(A, T, ILE, Static);
+      return;
+    }
+    Operand Stage = slotAddr(slotFor(ILE, T), src(ILE));
+    storeInitList(Stage, T, ILE, Static);
+    copyLeaves(A, Stage, T, ILE);
+  }
+
+  void storeInitList(Operand A, QualType T, const InitListExpr *ILE,
                      bool Static) {
     if (!T->isAggregateType() && !T->isUnionType() && ILE->getNumInits() == 1) {
       emit(Store{T, A, lower(ILE->getInit(0))});
@@ -1129,8 +1192,32 @@ private:
           unknown(I, {I});
       }
     }
-    if (!Static && safeCInvariantIn(Ctx, ILE->getType()))
+    if (Static || !safeCInvariantIn(Ctx, ILE->getType()))
+      return;
+    auto ZeroBreaks = [&](QualType ET) {
+      return safeCInvariantZeroFails(Ctx, ET) != nullptr;
+    };
+    bool LeftZeroBreaks =
+        llvm::any_of(ILE->inits(),
+                     [&](const Expr *I) {
+                       return isa<ImplicitValueInitExpr>(I) &&
+                              ZeroBreaks(I->getType());
+                     }) ||
+        (ILE->hasArrayFiller() && ZeroBreaks(ILE->getArrayFiller()->getType()));
+    const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
+    RD = RD ? RD->getDefinition() : nullptr;
+    if (RD && !RD->isUnion()) {
+      unsigned I = 0;
+      for (const FieldDecl *FD : RD->fields())
+        if (!FD->isUnnamedBitField() && I++ >= ILE->getNumInits())
+          LeftZeroBreaks = LeftZeroBreaks || ZeroBreaks(FD->getType());
+    }
+    if (LeftZeroBreaks)
+      checkUnexpressed(CheckKind::InvInit, ILE);
+    else if (RD && RD->hasAttr<SafeCInvariantAttr>())
       checkInvariantOf(A, ILE->getType(), CheckKind::InvInit, ILE);
+    else
+      checkTrue(constant(Ctx.IntTy, 1), CheckKind::InvInit, ILE);
   }
 
   void lowerField(Operand Base, const FieldDecl *FD, const Expr *Init,

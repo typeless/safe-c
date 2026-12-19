@@ -37,7 +37,7 @@ int use(struct counted *p);
 int take(struct counted c);
 
 // CHECK-NOT: one-sided
-// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:22 '{q, n, 0}'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+2]]:22 '{q, n, 0}'
 int counted_declaration(const char *__counted_by(n) q, unsigned long n) {
   struct counted c = {q, n, 0};
   return use(&c);
@@ -64,7 +64,7 @@ int counted_assignment(const char *__counted_by(n) q, unsigned long n) {
 }
 
 // CHECK-NOT: one-sided
-// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+2]]:31 '{q, n, 0}'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+2]]:31 '{q, n, 0}'
 int counted_literal(const char *__counted_by(n) q, unsigned long n) {
   return use(&(struct counted){q, n, 0});
 }
@@ -77,7 +77,7 @@ struct optional {
 int use_optional(struct optional *o);
 
 // CHECK-NOT: one-sided
-// CHECK: compare lost inv-init {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{0}'
+// CHECK-NOT: compare {{.*}}safe-c-core-compare.c:[[@LINE+3]]:23 '{0}'
 // CHECK-NOT: compare {{.*}} '&o'
 int optional_zero(void) {
   struct optional o = {0};

@@ -284,7 +284,64 @@ Step 2 as built (decisions taken while building; each can be reversed):
   leaves an init list leaves out (`char buf[4096] = ""` is 4096 stores;
   the core has no range store). A union copy, an uninitialized union or
   VLA, and a bit-field in an aggregate are `unknown`; a bit-field read
-  is a `havoc`.
+  is a `havoc`. An init list of a struct with an `_Invariant` of its
+  own, whose values read no memory and whose leaf walk succeeds, is
+  lowered into a staging slot (the list's own frame slot), checked there
+  (`inv-init`), and copied leaf by leaf to the object (2026-12-19): the
+  check reads cells the prover keeps, where the object's own cells hold
+  nothing once its address escapes (`T o = {...}; use(&o);`; census
+  tmp.dbrnqklCkB -> tmp.7UuBGsn5yT, ownership on, with the zero rule
+  below: 44 lost inv-init keys gone, no lost or gained key new, 20 of
+  them in accepted programs: heatshrink_encoder.c:214,
+  heatshrink_decoder.c:147, json.c:43, :44, json.h:131, tsort.c:84,
+  :152, text.c:34, :52, file_args.c:10, pool.c:39, vec_map.c:22, :35,
+  :40, vec_owned.c:31, :53, edit.c:349). Surface compare picked this
+  over returning each stored operand to the check (seven lowering sites
+  would each have to keep "the recorded operand is the field's value",
+  and a miss proves a false check; here a write that may reach the slot
+  escapes it and the check goes unproven). The staged order (every
+  value, then every store) and C's in-place order (each store as its
+  value is ready) give the same object only when no value in the list
+  reads or writes memory that may be the object, which on re-entry of
+  the declaration by `goto` any pointer may reach. So a list is staged
+  only when each value is a literal, an enum constant, a `sizeof` of a
+  type that is not variably modified, the value of a non-volatile
+  variable of scalar type (never the struct), a local array's decay to
+  its address, a cast to a type that is not variably modified,
+  arithmetic, a comparison or a `?:` over those, or a bounds-safety
+  wrapper of them; anything else (a call, an assignment, `*p`, `p->f`,
+  `a[i]`, a VLA `sizeof` or cast, a compound literal) is stored in
+  place. Review found two false proofs that a weaker guard (clang's
+  `HasSideEffects`) let through, each shown at run time: a call writing
+  the object, `again:; out o = {.cap = 3, .n = g ? lower(g) : 0}; if
+  (!g) { g = &o; goto again; }` with `lower` setting `g->cap = g->n` and
+  returning 3 (the built program ends with `cap` 0, `n` 3), and a read
+  through an alias, `out o = {.cap = 1, .n = g->cap - 10};` after `if
+  (g->cap != 10) return;` with `g == &o` on re-entry (the built program
+  ends with `n` = 2^64 - 9). The old prover proves the second too; its
+  key stays lost, as one where the old proof is wrong. The `inv-init`
+  check asks, as the old prover's `proveInvInit` does, that no member a
+  list leaves out be one zero breaks (Sema's `safeCInvariantZeroFails`;
+  else the check is a `havoc`), and then the record's own `_Invariant`;
+  a list whose type has none, a struct around invariant members or an
+  array of them, is checked as the constant 1, since a nested list has
+  its own key and a member given a value of its type holds its invariant
+  (`struct pair p = {.first = *q}`). A recursion into the fields, built
+  first, checked each nested value again from the outer cells and lost
+  the value-member and array keys; the zero rule also removed a false
+  gain on a struct with its own `_Invariant` and a member left zero that
+  zero breaks (`struct both b = {.n = 0}`, which the old prover
+  rejects). Left lost: an escaped struct with its own `_Invariant` and a
+  union or a bit-field, or whose list reads memory (`{.cap = room(), .n
+  = 0}`, `.n = (*k)++`, `.cap = port` with `port` volatile, `.n =
+  g->cap`), in correct programs too; Safe C keeps a local's address out
+  of memory only with ownership on (`warn_safe_c_stack_escape`), so the
+  core cannot assume that an unknown call or a pointer misses the
+  object. The CBPV core's effect rows would give the list's read and
+  write rows in place of the syntactic test. Cost: one load and one
+  store more per leaf; the census's 10883 jobs took 674.1 s before and
+  672.6 s after, heatshrink_encoder.c 4.21 -> 4.65 s the largest rise,
+  unrepeated (its baseline was 4.39 s in an earlier run).
 - No `load`, `store` or `havoc` has a struct, union or array type: the
   one site that builds them (`emit`) turns such an instruction into an
   `unknown` call with its operands, which fired 0 times on the safe-c-*
