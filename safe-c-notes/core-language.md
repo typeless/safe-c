@@ -2654,6 +2654,46 @@ holds a fact on a term over a re-bound operand, checked on states
 (laws); E2 against Lean's `op_apply_same`, not modelled
 (equivalences); the nine `n_stale` negatives (cases).
 
+Design 16, 2026-12-19 (typed stores): a `store` keeps a field place an
+`_Invariant` names unless `Within`, the type of the object it writes
+within, may hold the field's struct (`safeCMayHold`). `Within` is the
+struct whose field the store's lvalue names, else the lvalue's type
+(`writtenWithin`); `void`, which every struct may be in, in an
+`__unsafe` region and where no lvalue is written (parameters,
+initializers, join slots, havocs), so those stores erase as before. A
+struct assignment passes its left-hand side's `Within` to every leaf
+store; `_Take` passes the member's struct to the pointer and count
+stores. `Store` has a constructor that takes `Within`, so each of the 19
+sites states it. A store through a FieldPlace keeps another base's
+place by the same rule; a place on the same base that it overlaps is
+erased. Premise: design 14's (link 6); Lean, with no types on cells,
+cannot state it. The old prover's rule (`killIntStore` with
+`storePath`) is not the reference where it differs: it keeps
+`a->head` across `arr[k].head = 7`, `(*b).head = 7` and `b[0].head =
+7`, and the built programs read out of bounds (attorney's ring8.c,
+ring3.c: exits 113 and 46 at -O0 where an in-bounds read gives 65-68),
+so the core leaves those keys lost. Coarser than the old rule: a store
+to another field of the same struct (`b->tag = 7`) erases. An element of
+a member array (`b->buf[2] = 7`) writes within the element's type, and
+its bounds check keeps it inside the array (attorney's t4.c: every store
+that could reach `head` from a member array has its own bounds error).
+Residual: an element of an array an `_Invariant` names with `each` is
+sound only because an element place carries no `Invariant` mark (the
+mark is on `fieldAddress`'s register alone); marking element places
+would let `y->order[j] = 3`, `Within` = `int`, keep `x->order[j]`. The pointer field leg
+(a plain-data store keeps a pointer field) is not built: it needs the
+`__unsafe` premise widened from a byte pointer to any plain-data
+pointer (asked, 2026-12-19). Design attorney: round 1 MINIMAL with
+findings (the store's own type proves false keys); round 2 OVER-BUILT,
+the counter-design (one `Within` field, `void` for `__unsafe`, over a
+variant `Unsafe | Checked{Within}`) built; the fresh-allocation rule B
+fails vec.h:123, whose loop also stores through `v->p`. Round 3, as
+built: no charge, MINIMAL. Census
+tmp.nktNfxmMpl -> tmp.uONrFRfRMt: 3 lost keys gone in each ownership
+mode (vec.h:123, :129 in accepted programs; stb_image.h), none new.
+Still lost: pool's `n[i]` and `p->used = used` (the `p->cap ? p->cap *
+2 : 8` join) and `p->slots[i]` (the pointer leg).
+
 Design 14, 2026-12-18: A (a field an `_Invariant` names kept under a
 typed write) over B (a fresh destination: an argument rows call whose
 every written argument derives from an allocation not yet escaped writes

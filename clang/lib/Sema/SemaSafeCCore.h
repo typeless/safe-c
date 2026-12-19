@@ -160,11 +160,17 @@ struct Load {
   Operand Address;
 };
 
-/// store τ a v.
+/// store τ a v, which writes within an object of type Within: the struct
+/// whose member the store's lvalue names, else the lvalue's type; void in an
+/// __unsafe region and where no lvalue is written.
 struct Store {
+  Store(QualType Type, Operand Address, Operand Value, QualType Within)
+      : Type(Type), Address(std::move(Address)), Value(std::move(Value)),
+        Within(Within) {}
   QualType Type;
   Operand Address;
   Operand Value;
+  QualType Within;
 };
 
 /// r := slot s: the address of frame slot s.

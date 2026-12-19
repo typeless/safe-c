@@ -433,7 +433,7 @@ private:
     if (New)
       F.Slots.push_back(Slot{src(At), T, FixedSize{sizeOfFixed(Ctx, T)}});
     Operand A = slotAddr(It->second, src(At));
-    copyLeaves(A, Src, T, At);
+    copyLeaves(A, Src, T, At, Ctx.VoidTy);
     return A;
   }
   /// The address of a slot holding E's struct or union value, whose scalar
@@ -544,7 +544,7 @@ private:
       if (isRecord(P->getType()))
         storeHavoc(A, P->getType(), src(P));
       else
-        emit(Store{P->getType(), A, Reg{I}});
+        emit(Store{P->getType(), A, Reg{I}, Ctx.VoidTy});
     }
     for (unsigned I = 0; I < Params.size(); ++I)
       assumeTypeRange(Reg{I}, Params[I]->getType());
@@ -746,11 +746,12 @@ private:
     if (isa<BinaryOperator>(J))
       emit(Store{
           Ctx.IntTy, A,
-          op(Cmp::Ne, Arm->getType(), V, constant(Arm->getType(), 0), src(J))});
+          op(Cmp::Ne, Arm->getType(), V, constant(Arm->getType(), 0), src(J)),
+          Ctx.VoidTy});
     else if (isRecord(J->getType()))
-      copyLeaves(A, V, J->getType(), J);
+      copyLeaves(A, V, J->getType(), J, Ctx.VoidTy);
     else
-      emit(Store{J->getType(), A, V});
+      emit(Store{J->getType(), A, V, Ctx.VoidTy});
   }
 
   void lowerBlock(const CFGBlock &B) {
@@ -969,7 +970,8 @@ private:
               std::move(Base), sizeConstant(L.Offset), Src);
   }
   /// The object of type T at Dst gets the scalar objects of the one at Src.
-  void copyLeaves(Operand Dst, Operand Src, QualType T, const Stmt *Construct) {
+  void copyLeaves(Operand Dst, Operand Src, QualType T, const Stmt *Construct,
+                  QualType Within) {
     llvm::SmallVector<Leaf, 8> Ls;
     if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
       CallWrites Writes = WritesAny{};
@@ -985,7 +987,7 @@ private:
       QualType LT = L.Type.getUnqualifiedType();
       Operand From = leafAddress(Src, L, src(Construct));
       Operand V = load(L.Type, From, src(Construct));
-      emit(Store{LT, leafAddress(Dst, L, src(Construct)), V});
+      emit(Store{LT, leafAddress(Dst, L, src(Construct)), V, Within});
     }
   }
   void storeZero(Operand A, QualType T, const Stmt *Construct) {
@@ -996,7 +998,8 @@ private:
     }
     for (const Leaf &L : Ls) {
       QualType LT = L.Type.getUnqualifiedType();
-      emit(Store{LT, leafAddress(A, L, src(Construct)), constant(LT, 0)});
+      emit(Store{LT, leafAddress(A, L, src(Construct)), constant(LT, 0),
+                 Ctx.VoidTy});
     }
   }
   void storeHavoc(Operand A, QualType T, Source Src) {
@@ -1008,7 +1011,7 @@ private:
     for (const Leaf &L : Ls) {
       QualType LT = L.Type.getUnqualifiedType();
       Operand V = uncomputed(LT, Src);
-      emit(Store{LT, leafAddress(A, L, Src), V});
+      emit(Store{LT, leafAddress(A, L, Src), V, Ctx.VoidTy});
     }
   }
 
@@ -1055,16 +1058,29 @@ private:
       uint64_t Units = SL->getLength();
       for (uint64_t K = 0; K < N; ++K)
         emit(Store{ET, elementAddress(A, ET, K, src(SL)),
-                   constant(ET, K < Units ? SL->getCodeUnit(K) : 0)});
+                   constant(ET, K < Units ? SL->getCodeUnit(K) : 0),
+                   Ctx.VoidTy});
       return;
     }
     if (isRecord(T)) {
-      copyLeaves(A, lower(Init), T, E);
+      copyLeaves(A, lower(Init), T, E, Ctx.VoidTy);
       return;
     }
-    emit(Store{T, A, lower(Init)});
+    emit(Store{T, A, lower(Init), Ctx.VoidTy});
   }
 
+  /// The type of the object a store to LV writes within: void in an __unsafe
+  /// region, the struct whose field LV names, else LV's type.
+  QualType writtenWithin(const Expr *LV) const {
+    if (S.isInSafeCUnsafeRegion(LV->getBeginLoc()))
+      return Ctx.VoidTy;
+    if (const auto *ME = dyn_cast<MemberExpr>(LV->IgnoreParens())) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      return FD ? QualType(Ctx.getCanonicalTagType(FD->getParent()))
+                : Ctx.VoidTy;
+    }
+    return LV->getType();
+  }
   Operand elementAddress(Operand Base, QualType ET, uint64_t K, Source Src) {
     uint64_t Off = K * sizeOfFixed(Ctx, ET);
     if (!Off)
@@ -1144,16 +1160,16 @@ private:
     }
     Operand Stage = slotAddr(slotFor(ILE, T), src(ILE));
     storeInitList(Stage, T, ILE, Static);
-    copyLeaves(A, Stage, T, ILE);
+    copyLeaves(A, Stage, T, ILE, Ctx.VoidTy);
   }
 
   void storeInitList(Operand A, QualType T, const InitListExpr *ILE,
                      bool Static) {
     if (!T->isAggregateType() && !T->isUnionType() && ILE->getNumInits() == 1) {
-      emit(Store{T, A, lower(ILE->getInit(0))});
+      emit(Store{T, A, lower(ILE->getInit(0)), Ctx.VoidTy});
     } else if (!T->isAggregateType() && !T->isUnionType() &&
                ILE->getNumInits() == 0) {
-      emit(Store{T, A, constant(T, 0)});
+      emit(Store{T, A, constant(T, 0), Ctx.VoidTy});
     } else {
       lower(ILE);
       if (const auto *RD = T->getAsRecordDecl()) {
@@ -1277,7 +1293,8 @@ private:
       if (Join) {
         Operand A = slotAddr(ExprSlots.lookup(Join), src(Join));
         emit(Store{Ctx.IntTy, A,
-                   constant(Ctx.IntTy, BO->getOpcode() == BO_LOr ? 1 : 0)});
+                   constant(Ctx.IntTy, BO->getOpcode() == BO_LOr ? 1 : 0),
+                   Ctx.VoidTy});
       }
     }
     if (const auto *SS = dyn_cast_or_null<SwitchStmt>(T)) {
@@ -1926,7 +1943,7 @@ private:
       Operand A = lower(Sub);
       Operand Old = load(T.getUnqualifiedType(), A, src(UO));
       Operand New = havoc(T.getUnqualifiedType(), src(UO));
-      emit(Store{T.getUnqualifiedType(), A, New});
+      emit(Store{T.getUnqualifiedType(), A, New, writtenWithin(Sub)});
       emitWriteChecks(UO, Sub);
       return UO->isPrefix() ? New : Old;
     }
@@ -1956,8 +1973,10 @@ private:
       check(Compare{Down ? Cmp::Le : Cmp::Ge, Ctx.IntTy, constant(Ctx.IntTy, 1),
                     constant(Ctx.IntTy, 0)},
             CheckKind::IndexableArith, UO);
-    emit(Store{T.getUnqualifiedType(), A,
-               Unsequenced.Stores.count(UO) ? unsequencedValue(UO, T, New) : New});
+    emit(
+        Store{T.getUnqualifiedType(), A,
+              Unsequenced.Stores.count(UO) ? unsequencedValue(UO, T, New) : New,
+              writtenWithin(Sub)});
     emitWriteChecks(UO, Sub);
     return UO->isPrefix() ? New : Old;
   }
@@ -2390,11 +2409,12 @@ private:
       emit(Call{newReg(src(BO)), Unknown{src(BO)}, {V}});
       storeHavoc(A, T, src(BO));
     } else if (Unsequenced.Stores.count(BO))
-      emit(Store{T.getUnqualifiedType(), A, unsequencedValue(BO, T, V)});
+      emit(Store{T.getUnqualifiedType(), A, unsequencedValue(BO, T, V),
+                 writtenWithin(L)});
     else if (isRecord(T))
-      copyLeaves(A, V, T, BO);
+      copyLeaves(A, V, T, BO, writtenWithin(L));
     else
-      emit(Store{T.getUnqualifiedType(), A, V});
+      emit(Store{T.getUnqualifiedType(), A, V, writtenWithin(L)});
     emitWriteChecks(BO, L);
     return isRecord(T) ? A : V;
   }
@@ -2424,7 +2444,7 @@ private:
       load(UT, A, src(CAO));
       lower(R);
       Operand New = havoc(UT, src(CAO));
-      emit(Store{UT, A, New});
+      emit(Store{UT, A, New, writtenWithin(L)});
       emitWriteChecks(CAO, L);
       return New;
     }
@@ -2455,7 +2475,8 @@ private:
     emitTerminatedAssign(CAO, L);
     emit(Store{UT, A,
                Unsequenced.Stores.count(CAO) ? unsequencedValue(CAO, T, New)
-                                             : New});
+                                             : New,
+               writtenWithin(L)});
     emitWriteChecks(CAO, L);
     return New;
   }
@@ -2652,10 +2673,11 @@ private:
     Operand V = load(Taken->getType(), A, src(CE));
     if (ME)
       assumeFieldPointer(V, Taken->getType(), ME);
-    emit(Store{PT, A, constant(PT, 0)});
+    emit(Store{PT, A, constant(PT, 0), writtenWithin(Taken)});
     for (const FieldDecl *Count : Counts) {
       QualType CT = Count->getType().getUnqualifiedType();
-      emit(Store{CT, fieldAddress(*Object, Count, src(CE)), constant(CT, 0)});
+      emit(Store{CT, fieldAddress(*Object, Count, src(CE)), constant(CT, 0),
+                 writtenWithin(Taken)});
     }
     if (Named != Counts.end())
       for (Cond &C :
@@ -4735,11 +4757,21 @@ private:
       }
       return;
     }
+    auto KeptWithin = [&](const Place &Q) {
+      const auto *G = std::get_if<FieldPlace>(&Q);
+      return G && G->Invariant && !I.Within.isNull() &&
+             !safeCMayHold(Ctx, I.Within, G->Invariant);
+    };
     std::optional<Place> P = placeAt(I.Address, I.Type);
     const auto *F = P ? std::get_if<FieldPlace>(&*P) : nullptr;
     uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
     if (!F || Bytes == 0) {
-      dropWritten(AnyWrite{SlotsOf[A->Id]});
+      AnyWrite Written{SlotsOf[A->Id]};
+      for (auto It = S->Cells.begin(); It != S->Cells.end();)
+        if (!KeptWithin(It->first) && writes(Written, It->first))
+          It = S->Cells.erase(It);
+        else
+          ++It;
       return;
     }
     int64_t End = F->Offset + int64_t(Bytes);
@@ -4750,7 +4782,7 @@ private:
                               (G->Offset >= End ||
                                G->Offset + int64_t(KeptBytes) <= F->Offset)
                         : std::holds_alternative<Cell>(It->first);
-      if (Disjoint)
+      if (Disjoint || (G && G->Base != F->Base && KeptWithin(It->first)))
         ++It;
       else
         It = S->Cells.erase(It);
