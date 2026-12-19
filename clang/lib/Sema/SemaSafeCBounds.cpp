@@ -2493,6 +2493,14 @@ private:
                : nullptr;
   }
 
+  /// What FD's _Writes says a call writes, where the declaration the call names
+  /// is one the library wrote: a program's own declaration gets no library fact
+  /// (eccc1c7), and its _Writes is read through calleeContractDecl instead.
+  SafeCWrites libraryWrites(const FunctionDecl *FD) const {
+    return FD && safec::isWrittenByLibrary(Ctx, FD) ? safeCWrites(FD)
+                                                    : SafeCWrites::Unknown;
+  }
+
   /// What a call writes, for the facts on paths. Every call may write errno
   /// or a C library buffer a local pointer points into, so '*p' paths die.
   void callEffect(const CallExpr *CE) {
@@ -2500,19 +2508,19 @@ private:
     if (FD && FD->getBuiltinID() == Builtin::BI__builtin_safec_take &&
         CE->getNumArgs() == 1)
       return takeEffect(CE->getArg(0));
-    SafeCLibcWrites W = safeCLibcWrites(Ctx, FD);
+    SafeCWrites W = libraryWrites(FD);
     // A local struct whose address is never taken is out of every callee's
     // reach.
     if (InUnsafeCode) {
       killNuls();
-    } else if (W == SafeCLibcWrites::Unknown) {
+    } else if (W == SafeCWrites::Unknown) {
       killNulsMeeting(callWrites(CE, calleeContractDecl(CE)));
       if (!safeCOwnershipChecked())
         for (const Expr *Arg : CE->arguments())
           if (Arg->getType()->isPointerType())
             escape(objsOf(Arg));
     }
-    if (W == SafeCLibcWrites::Unknown || InUnsafeCode)
+    if (W == SafeCWrites::Unknown || InUnsafeCode)
       return killPaths(
           [&](const VarInfo &I) {
             return InUnsafeCode || !privatePath(I);
@@ -2520,7 +2528,7 @@ private:
           KillCause::CallOrStore);
     killPaths([](const VarInfo &I) { return I.Deref; },
               KillCause::CallOrStore);
-    if (W == SafeCLibcWrites::Nothing)
+    if (W == SafeCWrites::Nothing)
       return;
     for (const Expr *Arg : CE->arguments()) {
       const Expr *A = safeCAsWritten(Arg);
@@ -3683,13 +3691,11 @@ private:
     if (const auto *CE = dyn_cast<CallExpr>(E)) {
       const FunctionDecl *FD = CE->getDirectCallee();
       if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
-          CE->getNumArgs() == 1 &&
-          safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing)
+          CE->getNumArgs() == 1 && libraryWrites(FD) == SafeCWrites::Nothing)
         if (auto L = strLenOf(CE->getArg(0)))
           return Term::var(*L);
       if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
-          CE->getNumArgs() == 1 &&
-          safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing) {
+          CE->getNumArgs() == 1 && libraryWrites(FD) == SafeCWrites::Nothing) {
         const Expr *A = stripOpaque(CE->getArg(0));
         if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(A)) {
           PtrVal P = evalPtr(TFI->getPointer());
@@ -4838,8 +4844,7 @@ private:
     const auto *CE = dyn_cast<CallExpr>(S);
     const FunctionDecl *FD = CE ? CE->getDirectCallee() : nullptr;
     if (!FD || !FD->getIdentifier() || FD->getName() != "snprintf" ||
-        CE->getNumArgs() < 3 ||
-        safeCLibcWrites(Ctx, FD) != SafeCLibcWrites::Args ||
+        CE->getNumArgs() < 3 || libraryWrites(FD) != SafeCWrites::Args ||
         !CE->getType()->isSpecificBuiltinType(BuiltinType::Int))
       return;
     const VarDecl *VD = arrayOf(CE->getArg(0));
@@ -4909,13 +4914,12 @@ private:
     if (!CE)
       return;
     const FunctionDecl *FD = CE->getDirectCallee();
-    SafeCLibcWrites W =
-        FD && FD->getBuiltinID() != Builtin::BI__builtin_safec_take
-            ? safeCLibcWrites(Ctx, FD)
-            : SafeCLibcWrites::Unknown;
-    if (W == SafeCLibcWrites::Nothing)
+    SafeCWrites W = FD && FD->getBuiltinID() != Builtin::BI__builtin_safec_take
+                        ? libraryWrites(FD)
+                        : SafeCWrites::Unknown;
+    if (W == SafeCWrites::Nothing)
       return;
-    bool Arrays = W == SafeCLibcWrites::Unknown;
+    bool Arrays = W == SafeCWrites::Unknown;
     for (const Expr *Arg : CE->arguments()) {
       QualType T = safeCAsWritten(Arg)->getType();
       if (!T->isPointerType() && !T->isArrayType())
@@ -5532,8 +5536,7 @@ private:
               return;
             }
           }
-        if (safeCLibcWrites(Ctx, Callee) != SafeCLibcWrites::Nothing &&
-            !CompilerBuiltin) {
+        if (!CompilerBuiltin) {
           const FnContracts &CC = contracts(Callee);
           if (!CC.HasWrites) {
             Bad = CE;
@@ -8977,58 +8980,32 @@ bool clang::checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T) {
   return false;
 }
 
-SafeCLibcWrites clang::safeCLibcWrites(const ASTContext &Ctx,
-                                       const FunctionDecl *FD) {
-  if (!FD || !FD->getIdentifier() || !FD->isExternC() ||
-      !safec::isWrittenByLibrary(Ctx, FD))
-    return SafeCLibcWrites::Unknown;
-  StringRef N = FD->getName();
-  if (llvm::is_contained({"strlen",
-                          "strnlen",
-                          "strcmp",
-                          "strncmp",
-                          "memcmp",
-                          "memchr",
-                          "strchr",
-                          "strrchr",
-                          "strstr",
-                          "malloc",
-                          "calloc",
-                          "aligned_alloc",
-                          "free",
-                          "abs",
-                          "labs",
-                          "llabs",
-                          "fopen",
-                          "rename",
-                          "remove",
-                          "isalnum",
-                          "isalpha",
-                          "isblank",
-                          "iscntrl",
-                          "isdigit",
-                          "isgraph",
-                          "islower",
-                          "isprint",
-                          "ispunct",
-                          "isspace",
-                          "isupper",
-                          "isxdigit",
-                          "tolower",
-                          "toupper",
-                          "__error",
-                          "__errno_location"},
-                         N))
-    return SafeCLibcWrites::Nothing;
-  if (llvm::is_contained(
-          {"fwrite", "fread", "fclose", "fflush", "fputs", "fputc", "putc"}, N))
-    return SafeCLibcWrites::Args;
-  if (llvm::is_contained({"memcpy", "memmove", "memset", "snprintf", "strtol",
-                          "strtoul", "strtoll", "strtoull", "strtod", "strtof",
-                          "strtold"},
-                         N))
-    return SafeCLibcWrites::Args;
-  return SafeCLibcWrites::Unknown;
+SafeCWrites clang::safeCWrites(const FunctionDecl *FD) {
+  const auto *FPT =
+      FD ? FD->getCanonicalDecl()->getType()->getAs<FunctionProtoType>()
+         : nullptr;
+  SafeCWrites W = SafeCWrites::Unknown;
+  if (!FPT)
+    return W;
+  std::function<void(const Expr *)> Read = [&](const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_LAnd) {
+      Read(BO->getLHS());
+      Read(BO->getRHS());
+      return;
+    }
+    const auto *CE = dyn_cast<CallExpr>(E);
+    unsigned ID = CE ? CE->getBuiltinCallee() : 0;
+    if (ID != Builtin::BI__builtin_safec_writes &&
+        ID != Builtin::BI__builtin_safec_writes_zero)
+      return;
+    W = CE->getNumArgs() || W == SafeCWrites::Args ? SafeCWrites::Args
+                                                   : SafeCWrites::Nothing;
+  };
+  for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+    Read(C);
+  return W;
 }
 
 std::optional<SafeCLibraryPost>

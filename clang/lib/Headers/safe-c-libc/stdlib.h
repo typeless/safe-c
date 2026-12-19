@@ -47,10 +47,10 @@
 
 #include "safe-c-free.h"
 
-void *_Nullable (malloc)(size_t size);
-void *_Nullable (calloc)(size_t count, size_t size);
+void *_Nullable (malloc)(size_t size) _Writes();
+void *_Nullable (calloc)(size_t count, size_t size) _Writes();
 void *_Nullable (realloc)(void *_Nullable __unsafe_indexable p, size_t size);
-void *_Nullable (aligned_alloc)(size_t alignment, size_t size);
+void *_Nullable (aligned_alloc)(size_t alignment, size_t size) _Writes();
 
 void (abort)(void);
 void (exit)(int status);
@@ -66,29 +66,32 @@ int (getsubopt)(
     char *__null_terminated _Nullable *_Nonnull value);
 int (posix_openpt)(int flags);
 
-int (abs)(int n);
-long (labs)(long n);
-long long (llabs)(long long n);
+int (abs)(int n) _Writes();
+long (labs)(long n) _Writes();
+long long (llabs)(long long n) _Writes();
 div_t (div)(int a, int b);
 ldiv_t (ldiv)(long a, long b);
 
 double (atof)(const char *__null_terminated _Nonnull s);
 double (strtod)(const char *__null_terminated _Nonnull s,
-                char *__null_terminated _Nullable *_Nullable end);
+                char *__null_terminated _Nullable *_Nullable end) _Writes(end);
 float (strtof)(const char *__null_terminated _Nonnull s,
-               char *__null_terminated _Nullable *_Nullable end);
+               char *__null_terminated _Nullable *_Nullable end) _Writes(end);
 long double (strtold)(const char *__null_terminated _Nonnull s,
-                      char *__null_terminated _Nullable *_Nullable end);
+                      char *__null_terminated _Nullable *_Nullable end)
+    _Writes(end);
 long (strtol)(const char *__null_terminated _Nonnull s,
-              char *__null_terminated _Nullable *_Nullable end, int base);
+              char *__null_terminated _Nullable *_Nullable end, int base)
+    _Writes(end);
 unsigned long (strtoul)(const char *__null_terminated _Nonnull s,
                         char *__null_terminated _Nullable *_Nullable end,
-                        int base);
+                        int base) _Writes(end);
 long long (strtoll)(const char *__null_terminated _Nonnull s,
-                    char *__null_terminated _Nullable *_Nullable end, int base);
+                    char *__null_terminated _Nullable *_Nullable end, int base)
+    _Writes(end);
 unsigned long long (strtoull)(const char *__null_terminated _Nonnull s,
                               char *__null_terminated _Nullable *_Nullable end,
-                              int base);
+                              int base) _Writes(end);
 long long (strtoq)(const char *__null_terminated _Nonnull s,
                    char *__null_terminated _Nullable *_Nullable end, int base);
 long (a64l)(const char *__null_terminated _Nonnull s);

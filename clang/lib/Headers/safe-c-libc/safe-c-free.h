@@ -10,6 +10,6 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-extension"
 
-void (free)(void *_Nullable __unsafe_indexable p);
+void (free)(void *_Nullable __unsafe_indexable p) _Writes();
 
 #pragma clang diagnostic pop

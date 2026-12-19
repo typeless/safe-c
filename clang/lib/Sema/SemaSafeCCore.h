@@ -226,11 +226,13 @@ using Callee = std::variant<Direct, Indirect, Unknown>;
 enum class ErrnoAddress { Refused, Accepted };
 
 /// What a call writes besides the callee's own state: any memory, only errno
-/// (a library fact), or only what the arguments its _Writes names point to, as
-/// the types written there, believed for Why.
+/// (a _Writes that names nothing), or only what the arguments its _Writes
+/// names point to, as the types written there; each but the first believed for
+/// Why.
 struct WritesAny {};
 struct WritesErrno {
   ErrnoAddress Address;
+  AssumeSource Why;
 };
 struct WritesArgs {
   llvm::SmallVector<QualType, 2> Types;

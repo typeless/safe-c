@@ -2783,6 +2783,48 @@ value differ. Lean: `op_sub_exact` holds for any two values. Lit
 rejected beside a proven `64 - k` call, which a key without the
 constant's words fails.
 
+Design 25, 2026-12-19: a call's write effect is read from `_Writes`,
+merged over the callee's declarations, and the old prover's name table
+(`safeCLibcWrites`) is gone ("we should have the effect annotations
+written in the types file as well"). `safeCWrites` (SemaSafeCBounds.h)
+reads the merged contract: no `_Writes` is `Unknown`, one that names
+nothing is `Nothing` (the call writes at most errno), one that names an
+argument is `Args`. The core gives `Nothing` the row `writes errno`,
+and a `_Writes(p)` call whose named arguments are all null pointer
+constants the same row (`strtol(s, 0, 10)`); its source is
+`library-fact` where a declaration the library wrote is the callee,
+else `post-after-call`. Every table entry is now a `_Writes` in a
+types file or safec.h: string.h, stdlib.h, stdio.h, safe-c-free.h,
+and new ctype.h, _ctype.h, errno.h and sys/errno.h, each placed in the
+header its libc declares the function in, as _strings.h is (Apple's
+ctype functions in _ctype.h, its `__error` in sys/errno.h). Apple
+defines its ctype functions inline; their restatements take its
+`__DARWIN_CTYPE_TOP_inline` under its own condition, since a
+restatement without `inline` makes the definition external (C99
+6.7.4p7) and two translation units then fail to link (pair round 133).
+The old prover believes a length or a write effect only from a
+declaration the library wrote (`libraryWrites`, the eccc1c7 rule), so
+a program's own `strlen` gets no length fact
+(safe-c-core-strlen-own-declaration.c) and a library-written
+`_Writes(args)` function takes its `Args` path. Declared change: a
+function the table named has no row on a route no types file restates:
+a call with no types file at all, and Apple's private headers included
+alone, `_stdlib.h`, `_string.h`, `_stdio.h` and `malloc/_malloc.h`,
+each of which only its public header includes in the SDK (`_stdio.h`
+also from xlocale's, whose routes give d30's errors), so a program
+that includes one of them loses the key d30 proved (pair round 134). The compare
+census's lit jobs now take lit's own `%clang_cc1` include flags (the
+resource directory), where they took `-I clang/lib/Headers` and so
+read safec.h as a program header whose restatements of no library
+declaration are dropped. Census, in that form and over the same headers: d30 and
+d33 give equal keys (lost 952 with ownership on, 944 off, gained 27908)
+and equal statuses; in the old form against HEAD's headers, lost
+954 → 953 and 946 → 945. CPU, d30 to d33 over 10883 jobs: +0.72% (660.04 s to 664.81 s). Lit:
+safe-c-core-call-args.c (`writes_nothing`, `pointer_writes_nothing`,
+`null_end_writes_nothing`), safe-c-core-strlen-own-declaration.c,
+safe-c-libc-types-ctype-errno.c (link and route pins, C99 and GNU
+inline), safe-c-libc-strings.c's compare run.
+
 Surface comparison, 2026-12-18 (design 13, trigger (c): how facts on a
 numbered term over a re-bound operand are excluded, E2; by reading).
 Candidates: A, the kill at the event: `define` erases every Bounds key

@@ -135,10 +135,12 @@ using SafeCLibraryPost = std::variant<SafeCLibraryByte, SafeCLibraryCount>;
 /// point to. Each calls no code of the program's (not stdio: funopen
 /// streams call the program back), on glibc, musl, picolibc and Apple's
 /// libc. Unknown: any other function, or a declaration not the library's.
-enum class SafeCLibcWrites { Unknown, Nothing, Args };
+enum class SafeCWrites { Unknown, Nothing, Args };
 
-/// What FD writes, if FD is a C library function Safe C knows.
-SafeCLibcWrites safeCLibcWrites(const ASTContext &Ctx, const FunctionDecl *FD);
+/// What FD's _Writes, merged over its declarations, says a call writes: no
+/// _Writes, one that names nothing (the call writes at most errno), or one that
+/// names arguments.
+SafeCWrites safeCWrites(const FunctionDecl *FD);
 
 /// FD's library fact, if FD is a C library function Safe C knows the result
 /// of; true for glibc, musl, picolibc and Apple's libc. The caller decides

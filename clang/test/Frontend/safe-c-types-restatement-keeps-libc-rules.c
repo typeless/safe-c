@@ -61,7 +61,7 @@ int vprintf(const char *fmt, va_list ap) __attribute__((format(printf, 1, 0)));
 void *valloc(size_t n) __attribute__((alloc_size(1)));
 char *gets(char *s);
 int puts(const char *s);
-size_t strlen(const char *s);
+size_t strlen(const char *s) _Writes();
 int lib_open(const char *path);
 int helper(void);
 int consume(const char *__null_terminated s, int k);
@@ -80,7 +80,8 @@ struct S { int n; int a[4]; };
 int reads(struct S *p, const char *__null_terminated s) {
   if (p->n >= 0 && p->n < 4) {
     (void)strlen(s);
-    return p->a[p->n];
+    return p->a[p->n]; // header-error {{Safe C cannot prove '0 <= p->n && p->n < 4'}} \
+                     // header-note {{check it before the access}}
   }
   return 0;
 }

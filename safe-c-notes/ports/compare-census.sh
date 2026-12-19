@@ -3,9 +3,9 @@ R=$(cd "$(dirname "$0")" && pwd); F=$(cd "$R/../.." && pwd); C=${CLANG:-$F/build
 [ -x "$C" ] || { echo "compare-census: no compiler at $C" >&2; exit 1; }
 O=$(mktemp -d); N=$(sysctl -n hw.ncpu)
 export C F O
-python3 - "$F" "$O" "$SDK" "$R/compare-census-tus.txt" >"$O/jobs" <<'PY' || exit 1
+python3 - "$F" "$O" "$SDK" "$R/compare-census-tus.txt" "$("$C" -print-resource-dir)" >"$O/jobs" <<'PY' || exit 1
 import glob, os, re, shlex, subprocess, sys
-F, O, SDK, TUS = sys.argv[1:]
+F, O, SDK, TUS, RES = sys.argv[1:]
 H = F + '/clang/utils/safe-c/holes'
 SRC = O + '/src'
 def job(group, name, args):
@@ -43,7 +43,7 @@ for f in sorted(glob.glob(F + '/clang/test/Sema/safe-c-*.c')):
     cmd = cmd.split('|')[0].split('%clang_cc1', 1)[1]
     cmd = cmd.replace('%s', f).replace('%S', os.path.dirname(f)).replace('%t', t)
     args = [a for a in shlex.split(cmd) if not a.startswith('-verify') and a != '-o' and a != '-fsafe-c-bounds=runtime']
-    job('lit', os.path.basename(f), ['-cc1', '-I', F + '/clang/lib/Headers'] + args)
+    job('lit', os.path.basename(f), ['-cc1', '-internal-isystem', RES + '/include', '-nostdsysteminc'] + args)
 driver = ['-fsafe-c', '-isysroot', SDK, '-w', '-fsyntax-only', '-ferror-limit=0', '-fno-crash-diagnostics']
 for l in open(TUS):
     label, f, flags = l.rstrip('\n').split('|')

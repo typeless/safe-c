@@ -209,8 +209,6 @@ int library_writes(struct span *s, char *__counted_by(n) d, size_t n,
   fill_text(d, n, 0);
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 // CHECK-LABEL: core library_clears
 // CHECK: call clear_tail({{.*}}) writes args(char) library-fact
@@ -221,8 +219,6 @@ int library_clears(struct span *s, char *__counted_by(n) d, size_t n,
   clear_tail(0, d, n);
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 // CHECK-LABEL: core program_writes
 // CHECK: call program_fill({{.*}}) writes args(char) post-after-call
@@ -284,3 +280,44 @@ int pointer_writes(struct span *s, char *__counted_by(n) d, size_t n,
 }
 // COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
 // COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
+
+size_t count_up(size_t k) _Writes();
+
+// CHECK-LABEL: core writes_nothing
+// CHECK: call count_up(3) writes errno post-after-call{{$}}
+int writes_nothing(struct pair *p, int *__counted_by(4) small) {
+  if (p->a < 0 || p->a >= 4)
+    return 0;
+  count_up(3);
+  return small[p->a];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
+
+// CHECK-LABEL: core pointer_writes_nothing
+// CHECK: call indirect<{{.*}}>({{.*}}) writes errno post-after-call{{$}}
+int pointer_writes_nothing(struct pair *p, int *__counted_by(4) small,
+                           size_t (*count)(size_t k) _Writes()) {
+  if (p->a < 0 || p->a >= 4)
+    return 0;
+  count(3);
+  return small[p->a];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
+
+long parse_number(const char *__null_terminated s,
+                  char *__null_terminated _Nullable *_Nullable end)
+    _Writes(end);
+
+// CHECK-LABEL: core null_end_writes_nothing
+// CHECK: call parse_number({{.*}}, 0) writes errno post-after-call{{$}}
+int null_end_writes_nothing(struct pair *p, int *__counted_by(4) small,
+                            const char *__null_terminated s) {
+  if (p->a < 0 || p->a >= 4)
+    return 0;
+  parse_number(s, 0);
+  return small[p->a];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'

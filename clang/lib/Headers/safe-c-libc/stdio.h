@@ -40,7 +40,7 @@
 #pragma clang diagnostic ignored "-Wnullability-extension"
 
 FILE *_Nullable (fopen)(const char *__null_terminated _Nonnull path,
-                        const char *__null_terminated _Nonnull mode);
+                        const char *__null_terminated _Nonnull mode) _Writes();
 FILE *_Nullable (popen)(const char *__null_terminated _Nonnull command,
                         const char *__null_terminated _Nonnull mode);
 #if __has_include_next(<_stdio.h>)
@@ -123,9 +123,9 @@ int (sscanf)(const char *__null_terminated _Nonnull s,
              const char *__null_terminated _Nonnull format, ...);
 
 void (perror)(const char *__null_terminated _Nullable s);
-int (remove)(const char *__null_terminated _Nonnull path);
+int (remove)(const char *__null_terminated _Nonnull path) _Writes();
 int (rename)(const char *__null_terminated _Nonnull from,
-             const char *__null_terminated _Nonnull to);
+             const char *__null_terminated _Nonnull to) _Writes();
 
 #if defined(L_ctermid) && !__has_include_next(<_ctermid.h>)
 char *__null_terminated (ctermid)(

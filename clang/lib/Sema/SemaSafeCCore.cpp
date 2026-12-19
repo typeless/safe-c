@@ -2783,8 +2783,11 @@ private:
     }
     Reg R = newReg(src(CE));
     CallWrites Writes = WritesAny{};
-    if (FD && safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing) {
-      Writes = WritesErrno{Errno};
+    AssumeSource Believed = FD && safec::isWrittenByLibrary(Ctx, FD)
+                                ? AssumeSource::LibraryFact
+                                : AssumeSource::PostAfterCall;
+    if (FD && safeCWrites(FD) == SafeCWrites::Nothing) {
+      Writes = WritesErrno{Errno, Believed};
     } else if (FPT && !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
       std::optional<llvm::SmallVector<const Expr *, 2>> Named;
       bool Readable = true;
@@ -2808,16 +2811,18 @@ private:
             Readable = false;
             return;
           }
-          Named->push_back(CE->getArg(PVD->getFunctionScopeIndex()));
+          const Expr *Arg = CE->getArg(PVD->getFunctionScopeIndex());
+          if (!Arg->isNullPointerConstant(Ctx,
+                                          Expr::NPC_ValueDependentIsNotNull))
+            Named->push_back(Arg);
         }
       };
       for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
         Split(C);
-      if (Named && Readable) {
-        WritesArgs Written{{},
-                           FD && safec::isWrittenByLibrary(Ctx, FD)
-                               ? AssumeSource::LibraryFact
-                               : AssumeSource::PostAfterCall};
+      if (Named && Readable && Named->empty()) {
+        Writes = WritesErrno{Errno, Believed};
+      } else if (Named && Readable) {
+        WritesArgs Written{{}, Believed};
         for (const Expr *Arg : *Named) {
           QualType T = safeCAsWritten(Arg)->getType();
           QualType Pointee =
@@ -3350,7 +3355,7 @@ private:
     }
     OS << ")";
     if (const auto *E = std::get_if<WritesErrno>(&I.Writes))
-      OS << " writes errno library-fact"
+      OS << " writes errno " << kind(E->Why)
          << (E->Address == ErrnoAddress::Refused ? " separate-region" : "");
     if (const auto *A = std::get_if<WritesArgs>(&I.Writes)) {
       OS << " writes args(";

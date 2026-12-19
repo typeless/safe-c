@@ -124,6 +124,41 @@
 #define __unsafe_null_terminated_from_indexable(P, ...) (P)
 #endif
 
+/* Contracts, proven at compile time (safe-c-notes/static-bounds.md):
+     _Pre(cond)        on a function: each caller proves cond, with its
+                       arguments for the parameters; the body starts with it.
+     _Post(cond)       on a function, 'return' naming the result: each return
+                       proves it; a caller knows it of the call's result.
+     _Invariant(cond)  after a struct's closing brace: each write to a field it
+                       names proves it still holds; every such struct (a
+                       parameter, a pointer's target) is known to satisfy it.
+     _Invariant(cond); at the top level of a loop body: proven where it is
+                       written, from the code before the loop and after each
+                       pass; known after it. It names locals, parameters and
+                       fields reached from them.
+   A condition is comparisons joined by '&&' of sums and differences of
+   parameters, 'return' or fields, and integer constants or sizeof, read as
+   mathematical integers ('off + 4 <= n' does not wrap). Contracts are checked
+   only by the static bounds prover; under -fsafe-c-bounds=runtime nothing
+   relies on them. Code in '__unsafe' is trusted to keep them.
+   Safe C also knows these C library results, as if they had a _Post: read,
+   pread, recv and recvfrom return at most their count and at least -1; fread
+   and fwrite at most their element count; strnlen at most its limit. */
+#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
+#define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
+#define _Post(...) __attribute__((safec_post(__VA_ARGS__)))
+#define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
+#define _Terminated(p) __builtin_safec_terminated(p)
+#define _Writes(...) _Post(__builtin_safec_writes(__VA_ARGS__))
+#define _WritesZero(...) _Post(__builtin_safec_writes_zero(__VA_ARGS__))
+#else
+#define _Writes(...)
+#define _WritesZero(...)
+#define _Pre(...)
+#define _Post(...)
+#define _Invariant(...)
+#endif
+
 /* libc string functions. The system headers leave their `const char *`
    parameters unannotated, so bounds safety would hand any buffer to them
    unchecked, and strlen() of an unterminated buffer reads past its end. These
@@ -145,18 +180,20 @@ typedef __SIZE_TYPE__ __safec_size_t;
 #endif
 /* The read-only scans are also marked pure, so Safe C code marked
    __attribute__((pure)) may call them. */
-__attribute__((__pure__)) __safec_size_t strlen(const char *__null_terminated);
+__attribute__((__pure__)) __safec_size_t strlen(const char *__null_terminated)
+    _Writes();
 __attribute__((__pure__)) int strcmp(const char *__null_terminated,
-                                     const char *__null_terminated);
+                                     const char *__null_terminated) _Writes();
 __attribute__((__pure__)) int strncmp(const char *__null_terminated,
                                       const char *__null_terminated,
-                                      __safec_size_t);
+                                      __safec_size_t) _Writes();
 __attribute__((__pure__)) char *__null_terminated
-strchr(const char *__null_terminated, int);
+strchr(const char *__null_terminated, int) _Writes();
 __attribute__((__pure__)) char *__null_terminated
-strrchr(const char *__null_terminated, int);
+strrchr(const char *__null_terminated, int) _Writes();
 __attribute__((__pure__)) char *__null_terminated
-strstr(const char *__null_terminated, const char *__null_terminated);
+strstr(const char *__null_terminated, const char *__null_terminated)
+    _Writes();
 char *strcpy(char *, const char *__null_terminated);
 char *strcat(char *, const char *__null_terminated);
 char *__null_terminated strdup(const char *__null_terminated);
@@ -189,13 +226,13 @@ char *__null_terminated getenv(const char *__null_terminated);
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wbuiltin-requires-header"
-void *__sized_by_or_null(__size) malloc(__safec_size_t __size);
+void *__sized_by_or_null(__size) malloc(__safec_size_t __size) _Writes();
 void *__sized_by_or_null(__count *__size)
-    calloc(__safec_size_t __count, __safec_size_t __size);
+    calloc(__safec_size_t __count, __safec_size_t __size) _Writes();
 void *__sized_by_or_null(__size)
     realloc(void *__unsafe_indexable __ptr, __safec_size_t __size);
 void *__sized_by_or_null(__size)
-    aligned_alloc(__safec_size_t __alignment, __safec_size_t __size);
+    aligned_alloc(__safec_size_t __alignment, __safec_size_t __size) _Writes();
 char *__null_terminated strndup(const char *__counted_by(__n) __s1,
                                 __safec_size_t __n);
 /* String parameters that are not const, so not strings by default. */
@@ -254,41 +291,6 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
                              "vla-bound")))
 #else
 #define _No_bounds_checks
-#endif
-
-/* Contracts, proven at compile time (safe-c-notes/static-bounds.md):
-     _Pre(cond)        on a function: each caller proves cond, with its
-                       arguments for the parameters; the body starts with it.
-     _Post(cond)       on a function, 'return' naming the result: each return
-                       proves it; a caller knows it of the call's result.
-     _Invariant(cond)  after a struct's closing brace: each write to a field it
-                       names proves it still holds; every such struct (a
-                       parameter, a pointer's target) is known to satisfy it.
-     _Invariant(cond); at the top level of a loop body: proven where it is
-                       written, from the code before the loop and after each
-                       pass; known after it. It names locals, parameters and
-                       fields reached from them.
-   A condition is comparisons joined by '&&' of sums and differences of
-   parameters, 'return' or fields, and integer constants or sizeof, read as
-   mathematical integers ('off + 4 <= n' does not wrap). Contracts are checked
-   only by the static bounds prover; under -fsafe-c-bounds=runtime nothing
-   relies on them. Code in '__unsafe' is trusted to keep them.
-   Safe C also knows these C library results, as if they had a _Post: read,
-   pread, recv and recvfrom return at most their count and at least -1; fread
-   and fwrite at most their element count; strnlen at most its limit. */
-#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
-#define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
-#define _Post(...) __attribute__((safec_post(__VA_ARGS__)))
-#define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
-#define _Terminated(p) __builtin_safec_terminated(p)
-#define _Writes(...) _Post(__builtin_safec_writes(__VA_ARGS__))
-#define _WritesZero(...) _Post(__builtin_safec_writes_zero(__VA_ARGS__))
-#else
-#define _Writes(...)
-#define _WritesZero(...)
-#define _Pre(...)
-#define _Post(...)
-#define _Invariant(...)
 #endif
 
 /* Nullability qualifiers are Clang keywords; other compilers do not have them. */

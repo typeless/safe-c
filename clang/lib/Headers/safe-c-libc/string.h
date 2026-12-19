@@ -45,8 +45,9 @@ void *__sized_by(n) memmove(void *__sized_by(n) _Nonnull d,
 void *__sized_by(n) memset(void *__sized_by(n) _Nonnull b, int c, size_t n)
     _Writes(b);
 int memcmp(const void *__sized_by(n) _Nonnull a,
-           const void *__sized_by(n) _Nonnull b, size_t n);
-void *_Nullable memchr(const void *__sized_by(n) _Nonnull s, int c, size_t n);
+           const void *__sized_by(n) _Nonnull b, size_t n) _Writes();
+void *_Nullable memchr(const void *__sized_by(n) _Nonnull s, int c, size_t n)
+    _Writes();
 void memset_pattern4(void *__sized_by(n) _Nonnull b,
                      const void *__sized_by(4) _Nonnull pattern, size_t n);
 void memset_pattern8(void *__sized_by(n) _Nonnull b,
@@ -55,21 +56,21 @@ void memset_pattern16(void *__sized_by(n) _Nonnull b,
                       const void *__sized_by(16) _Nonnull pattern, size_t n);
 int memset_s(void *__sized_by(smax) _Nonnull s, size_t smax, int c, size_t n);
 
-size_t strlen(const char *__null_terminated _Nonnull s);
-size_t strnlen(const char *__counted_by(n) _Nonnull s, size_t n);
+size_t strlen(const char *__null_terminated _Nonnull s) _Writes();
+size_t strnlen(const char *__counted_by(n) _Nonnull s, size_t n) _Writes();
 int strcmp(const char *__null_terminated _Nonnull a,
-           const char *__null_terminated _Nonnull b);
+           const char *__null_terminated _Nonnull b) _Writes();
 int strcoll(const char *__null_terminated _Nonnull a,
             const char *__null_terminated _Nonnull b);
 char *__null_terminated _Nullable strchr(
-    const char *__null_terminated _Nonnull s, int c);
+    const char *__null_terminated _Nonnull s, int c) _Writes();
 char *__null_terminated _Nullable strrchr(
-    const char *__null_terminated _Nonnull s, int c);
+    const char *__null_terminated _Nonnull s, int c) _Writes();
 char *__null_terminated strchrnul(const char *__null_terminated _Nonnull s,
                                   int c);
 char *__null_terminated _Nullable strstr(
     const char *__null_terminated _Nonnull big,
-    const char *__null_terminated _Nonnull little);
+    const char *__null_terminated _Nonnull little) _Writes();
 char *__null_terminated _Nullable strcasestr(
     const char *__null_terminated _Nonnull big,
     const char *__null_terminated _Nonnull little);
@@ -118,7 +119,7 @@ char *__null_terminated strcpy(char *__unsafe_indexable _Nonnull d,
 char *__null_terminated strcat(char *__unsafe_indexable _Nonnull d,
                                const char *__null_terminated _Nonnull s);
 int strncmp(const char *__unsafe_indexable _Nonnull a,
-            const char *__unsafe_indexable _Nonnull b, size_t n);
+            const char *__unsafe_indexable _Nonnull b, size_t n) _Writes();
 void *__unsafe_indexable _Nullable memmem(
     const void *__sized_by(n) _Nonnull big, size_t n,
     const void *__sized_by(m) _Nonnull little, size_t m);
@@ -126,7 +127,7 @@ void *__unsafe_indexable _Nullable memmem(
 char *strcpy(char *_Nonnull d, const char *__null_terminated _Nonnull s);
 char *strcat(char *_Nonnull d, const char *__null_terminated _Nonnull s);
 int strncmp(const char *__null_terminated _Nonnull a,
-            const char *__null_terminated _Nonnull b, size_t n);
+            const char *__null_terminated _Nonnull b, size_t n) _Writes();
 void *_Nullable memmem(const void *__sized_by(n) _Nonnull big, size_t n,
                        const void *__sized_by(m) _Nonnull little, size_t m);
 #endif
