@@ -88,8 +88,15 @@ struct LeOrNull {
   Operand LHS, RHS;
 };
 
-using Cond =
-    std::variant<Compare, InBounds, InBoundsOrNull, Terminated, LeOrNull>;
+/// Result is below 0, or Pointer is Terminated (Lean's Cond.terminatedOrNeg):
+/// what snprintf promises its buffer, with Result its result.
+struct TerminatedOrNeg {
+  Operand Pointer;
+  Operand Result;
+};
+
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull, Terminated,
+                          LeOrNull, TerminatedOrNeg>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {

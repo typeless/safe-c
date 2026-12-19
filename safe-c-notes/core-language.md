@@ -2286,6 +2286,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14, and that the callee writes only W is link 6 for a library's `_Writes`, `checkWrites` for a program's (design 18) |
+| `assume terminated_or_neg(p, r)` after `snprintf` | `.terminatedOrNeg p r` | `assume`; `Cond.terminatedOrNeg_nonneg` gives `.terminated p` where `0 <= r`; `Cond.terminatedOrNeg_frame` keeps it where p, r and p's window are unchanged | the prover records it under p's slot and keeps it across a store or call it shows writes no byte of the slot; that no other pointer reaches the slot is link 6, design 20 (BoundsCoreTerminated.lean: `snprintfQ_ok` with the test of r, `snprintfQ_unguarded_rejected` without) |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
 | `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
@@ -2479,6 +2480,31 @@ itself is the `term-assign` check's.
    2026-12-19). Samples, not a class proof (design
    attorney's q_addr.c, q_whole.c, q_nested2.c, q_arr.c, q_union.c,
    q_unsafe3.c, r2_memset.c, 2026-12-18).
+
+   And design 20's `terminated_or_neg(p, r) library-fact` after
+   `snprintf` into a local char array with a constant size from 1 to
+   the array's: the array holds a 0 unless the result r is below 0
+   (C11 7.21.6.5p2-3). The prover keeps the fact across every call and
+   store that writes no byte of the array, on the premise that no
+   pointer to the array exists outside the registers derived from its
+   slot. The lowering emits the assume only when every evaluated use
+   of the array is an argument of a direct call of a C library
+   function, at a parameter its `_Writes` names where the result holds
+   no pointer, or, converted to a terminated pointer, at a parameter
+   whose pointee is const where the result is no pointer to plain data
+   or void, and where no parameter of the function is a pointer to a
+   writable type that may hold a pointer (`strtol`'s `end`, a stream).
+   The function holds no variably modified type: a size expression in
+   one is evaluated and no AST child holds it (`va_arg`, a cast). The
+   premise trusts that such a function keeps no pointer to that
+   argument past the call (`pthread_setspecific` takes `const void *`
+   and keeps it: the walk refuses a direct const argument, and a
+   conversion to a terminated pointer goes only to string
+   parameters). A types file that declares a function with a const
+   string parameter and a result that holds a writable pointer into
+   that string breaks the premise, and the walk cannot tell it from
+   `fopen`'s `FILE *` (design attorney's q1f.c, 2026-12-19): trusted,
+   as every types file's declaration is.
 
 ## Decisions
 
@@ -2844,3 +2870,36 @@ thresholds and facts follow a comparison held as a value through `!= 0`,
 a conversion takes its source's comparison); a lemma for each comparison
 kind at a store (`guarded_store`) and for a conversion. MINIMAL.
 
+
+Design 20, 2026-12-19 (snprintf's terminator): after `snprintf` into a
+local char array, `assume terminated_or_neg(buf, r) library-fact`
+(Lean `Cond.terminatedOrNeg`), recorded under the array's slot and
+kept across every store and call the prover shows writes no byte of
+it, on link 6's premise (design 20). It closes file.h:44:36, :51:20
+and :54:10 in programs/edit.c and tests/file_args.c (R1,
+core-language.md:565-566). Rejected: the old prover's rule, which keeps
+the fact across a call whose writable arguments all point to
+pointer-holding types (`nonTermAfter`): `fmemopen(tmp)` before the
+snprintf, then `fwrite` and `fclose` on that stream, write over the 0
+(native run `nul=0`), and the old prover still proves `fopen(tmp)`;
+with ownership on fmemopen has no ownership contract, so that program
+is rejected. Design attorney, round 1 OVER-BUILT: the counter-design K
+built (no size field, no subscript or direct-const clause, no
+`__unsafe` guard, the conversion's row `args()` with `writes()`
+unchanged); round 1's F2-F4 (`&tmp[0]` kept in a pointer, `fread` into
+the array in `__unsafe`, `pthread_setspecific`) closed by K's walk and
+kills. Round 2 MINIMAL with two routes: a `_Writes` function whose
+result holds the array (closed: that clause needs a plain-data
+result) and a size expression in a `va_arg` type (closed: the walk
+refuses any variably modified type). The other-parameter clause
+(`strtol(tmp, &end, 10)` hands `end` a pointer into the array) and the
+`sizeof` of a VLA type came from a sibling search and a security
+review. Lit safe-c-core-snprintf.c holds the key, every route as a
+negative, and the fmemopen key pinned lost; a gained bounds key on
+`memset(p, ...)` after a `va_arg` VLA type, where the old prover
+errors, is pinned there as a lowering gap (the size expression of a
+`va_arg` type is not lowered). Census tmp.dOY9T3TETL ->
+tmp.hogCAtRl9z: 6 lost keys gone in each ownership mode, none new,
+gained keys and errors unchanged. Lean: `terminatedOrNeg_nonneg`,
+`terminatedOrNeg_frame`, and BoundsCoreTerminated.lean's `snprintfQ_ok`
+and `snprintfQ_unguarded_rejected`.

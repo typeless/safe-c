@@ -1,6 +1,8 @@
 -- The `terminated` condition in use: a string literal's global holds "abc" and its 0 (`a`, global 0, 4 cells),
 -- the literal's `assume terminated` stands for that, and `check(terminated(q))` with `q = narrow(a, n)` is
--- accepted for `n = 4` and rejected for `n = 3`, whose window leaves the 0 out.
+-- accepted for `n = 4` and rejected for `n = 3`, whose window leaves the 0 out. And snprintf's
+-- `terminatedOrNeg`: a check of its buffer is accepted behind a test that the result is at least 0, and
+-- rejected without one.
 import SafeC.BoundsCoreCheck
 
 namespace SafeC.BoundsCore
@@ -42,5 +44,49 @@ theorem literalQ_short_rejected : ∀ esc pred, ¬ Checked Rules.full (oneFn (li
   rejected hp.1 hp.2.1 hp.2.2 (ω := ω0) (n := 2) (f := 0) rfl (args := []) (st := abc) trivial
     ⟨fun x _ hm => by simp only [abc] at hm; split at hm <;> exact (hm : False).elim,
      fun _ hv => by simp at hv⟩ (by decide +kernel)
+
+/-- `a = buf; r = snprintf(...); assume terminatedOrNeg(a, r);`, then with `guarded` `if (0 <= r) check(terminated(a));`,
+without it `check(terminated(a));`: the result stands for a `havoc`. -/
+def snprintfQ (guarded : Bool) : Fn :=
+  ⟨0, fun _ => 0, fun _ => 0, 0,
+    [⟨[.global 0 0, .havoc 1, .assume (.terminatedOrNeg (.reg 0) (.reg 1))],
+      if guarded then .condBr (.le (.lit 0) (.reg 1)) 1 2 else .br 1⟩,
+     ⟨[.check (.terminated (.reg 0))], .ret (.lit 0)⟩,
+     ⟨[], .ret (.lit 0)⟩],
+    fun _ => True, fun _ _ => True⟩
+
+/-- The buffer's cells hold no 0: only a negative result lets the `assume` hold. -/
+def ones : St := ⟨fun _ => .int 0, fun _ => .int 1, 0⟩
+
+/-- Block 1 runs only where the buffer is terminated. -/
+def snprintfPred : List Val → Nat → Assn := fun _ b st =>
+  b = 1 → st.reg 0 = .ptr 0 0 4 ∧ (Cond.terminated (.reg 0)).eval st = true
+
+theorem snprintfQ_premises (g : Bool) :
+    Described (oneFn (snprintfQ g) 4) ∧ Layout (oneFn (snprintfQ g) 4) ∧ NoRec (oneFn (snprintfQ g) 4) fun _ => 0 :=
+  oneFn_premises rfl (by cases g <;> simp [snprintfQ])
+
+theorem snprintfQ_ok : FnOk Rules.full (oneFn (snprintfQ true) 4) (snprintfQ true) escNone snprintfPred := by
+  refine ⟨escNone_closed fun blk hb i hi r s => ?_, by decide, fun _ _ _ h => by simp at h, fun args b blk hb => ?_⟩
+  · simp [snprintfQ] at hb
+    rcases hb with rfl | rfl | rfl <;> simp at hi <;> (try rcases hi with rfl | rfl | rfl) <;> simp_all
+  · rcases b with _ | _ | _ | b <;> simp [snprintfQ] at hb <;> subst hb
+    · refine ⟨fun st => st.reg 0 = .ptr 0 0 4 ∧ (Cond.terminatedOrNeg (.reg 0) (.reg 1)).eval st = true, ?_, ?_⟩
+      · refine .cons (B := fun st => st.reg 0 = .ptr 0 0 4)
+          (.conseq (fun _ _ => by simp [Prog.globalPtr, oneFn]) .global fun _ h => h) ?_
+        refine .cons (B := fun st => st.reg 0 = .ptr 0 0 4)
+          (.conseq (fun st h z => by simp [St.set, upd, h]) .havoc fun _ h => h) ?_
+        exact .cons (.conseq (fun _ h => h) .assume fun _ h => h) .nil
+      · refine ⟨Or.inr ⟨by decide, fun st h _ _ => ⟨h.1.1, ?_⟩⟩, Or.inr ⟨by decide, fun _ _ _ h => by simp at h⟩⟩
+        exact Cond.terminatedOrNeg_nonneg h.1.2 h.2
+    · exact ⟨_, .cons (.check fun st h _ => (h rfl).2) .nil, Or.inr fun _ _ _ => trivial⟩
+    · exact ⟨_, .nil, Or.inr fun _ _ _ => trivial⟩
+
+/-- Without the test of the result, a result of -1 over cells that hold no 0 meets the `assume` and fails the
+`check`, so no certificate and predicates are accepted. -/
+theorem snprintfQ_unguarded_rejected : ∀ esc pred, ¬ Checked Rules.full (oneFn (snprintfQ false) 4) esc pred :=
+  have hp := snprintfQ_premises false
+  rejected hp.1 hp.2.1 hp.2.2 (ω := fun _ => -1) (n := 3) (f := 0) rfl (args := []) (st := ones) trivial
+    ⟨fun _ _ hm => (hm : False).elim, fun _ hv => by simp at hv⟩ (by decide +kernel)
 
 end SafeC.BoundsCore

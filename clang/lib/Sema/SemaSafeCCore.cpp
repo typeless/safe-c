@@ -1611,7 +1611,8 @@ private:
       else
         checkUnexpressed(CheckKind::TermFromIndexable, E);
       Reg R = newReg(src(E));
-      emit(Call{R, Unknown{E}, std::move(Args)});
+      emit(Call{R, Unknown{E}, std::move(Args),
+                WritesArgs{{}, AssumeSource::StringLength}});
       return R;
     }
     if (const auto *BE = dyn_cast<BlockExpr>(E)) {
@@ -2828,6 +2829,118 @@ private:
     return R;
   }
 
+  /// The local char array a call of snprintf writes, when its size argument
+  /// is a constant from 1 to the array's size and its result is an int.
+  const VarDecl *snprintfBuffer(const CallExpr *CE,
+                                const FunctionDecl *FD) const {
+    if (!FD->getIdentifier() || FD->getName() != "snprintf" ||
+        CE->getNumArgs() < 3 ||
+        !CE->getType()->isSpecificBuiltinType(BuiltinType::Int))
+      return nullptr;
+    const auto *DRE = dyn_cast<DeclRefExpr>(safeCAsWritten(CE->getArg(0)));
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    const auto *CAT = VD && isLocalVar(VD)
+                          ? Ctx.getAsConstantArrayType(VD->getType())
+                          : nullptr;
+    Expr::EvalResult N;
+    if (!CAT || Ctx.getTypeSize(CAT->getElementType()) != Ctx.getCharWidth() ||
+        !CE->getArg(1)->EvaluateAsInt(N, Ctx) || N.Val.getInt() < 1 ||
+        N.Val.getInt() > Ctx.getTypeSizeInChars(CAT).getQuantity())
+      return nullptr;
+    return VD;
+  }
+  /// Every evaluated use of VD is an argument of a direct call of a C library
+  /// function none of whose parameters points to a writable type that may
+  /// hold a pointer: at a parameter its _Writes names, where the result holds
+  /// no pointer, or converted to a terminated pointer at a parameter whose
+  /// pointee is const, where the result is no pointer to plain data or void.
+  /// The function holds no variably modified type, whose size expressions
+  /// no child reaches. No pointer to VD outlives such a call.
+  bool onlyLibraryArgument(const VarDecl *VD) const {
+    auto Names = [&](const Expr *E) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(safeCAsWritten(E));
+      return DRE && DRE->getDecl() == VD;
+    };
+    auto Admitted = [&](const CallExpr *CE, unsigned K) {
+      const FunctionDecl *FD = CE->getDirectCallee();
+      if (!FD || K >= FD->getNumParams() || !safec::isWrittenByLibrary(Ctx, FD))
+        return false;
+      QualType RT = CE->getType();
+      if (RT->isPointerType() &&
+          Sema::isSafeCPlainData(Ctx, RT->getPointeeType(),
+                                 /*VoidIsPlain=*/true))
+        return false;
+      for (const ParmVarDecl *Other : FD->parameters()) {
+        QualType T = Other->getType();
+        if (T->isPointerType() && !T->getPointeeType().isConstQualified() &&
+            !Sema::isSafeCPlainData(Ctx, T->getPointeeType(),
+                                    /*VoidIsPlain=*/false))
+          return false;
+      }
+      const Expr *Arg = CE->getArg(K);
+      const auto *TFI =
+          dyn_cast<TerminatedByFromIndexableExpr>(Arg->IgnoreParenImpCasts());
+      if (TFI && Names(TFI->getPointer()) && !TFI->getPointerToTerminator())
+        return FD->getParamDecl(K)
+            ->getType()
+            ->getPointeeType()
+            .isConstQualified();
+      if (!Names(Arg) || !Sema::isSafeCPlainData(Ctx, RT, /*VoidIsPlain=*/true))
+        return false;
+      const FunctionProtoType *FPT = contractType(CE);
+      std::function<bool(const Expr *)> Writes = [&](const Expr *E) {
+        E = E->IgnoreParens();
+        if (const auto *BO = dyn_cast<BinaryOperator>(E);
+            BO && BO->getOpcode() == BO_LAnd)
+          return Writes(BO->getLHS()) || Writes(BO->getRHS());
+        return isWritesAtom(E) &&
+               llvm::any_of(cast<CallExpr>(E)->arguments(), [&](const Expr *P) {
+                 const auto *R = dyn_cast<DeclRefExpr>(safeCAsWritten(P));
+                 const auto *PVD =
+                     R ? dyn_cast<ParmVarDecl>(R->getDecl()) : nullptr;
+                 return PVD && PVD->getFunctionScopeIndex() == K;
+               });
+      };
+      return FPT &&
+             llvm::any_of(FPT->getExtraAttributeInfo().SafeCPost, Writes);
+    };
+    std::function<bool(const Stmt *)> Only = [&](const Stmt *S) {
+      if (!S)
+        return true;
+      if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(S))
+        return !UE->getTypeOfArgument()->isVariablyModifiedType();
+      if (const auto *E = dyn_cast<Expr>(S);
+          E && E->getType()->isVariablyModifiedType())
+        return false;
+      if (const auto *DS = dyn_cast<DeclStmt>(S);
+          DS && llvm::any_of(DS->decls(), [](const Decl *D) {
+            const auto *VD = dyn_cast<ValueDecl>(D);
+            const auto *TD = dyn_cast<TypedefNameDecl>(D);
+            return (VD && VD->getType()->isVariablyModifiedType()) ||
+                   (TD && TD->getUnderlyingType()->isVariablyModifiedType());
+          }))
+        return false;
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(S))
+        return DRE->getDecl() != VD;
+      if (const auto *CE = dyn_cast<CallExpr>(S)) {
+        if (!Only(CE->getCallee()))
+          return false;
+        for (unsigned K = 0; K < CE->getNumArgs(); ++K)
+          if (!Admitted(CE, K) && !Only(CE->getArg(K)))
+            return false;
+        return true;
+      }
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+        return Only(OVE->getSourceExpr());
+      if (const auto *BCE = dyn_cast<BoundsCheckExpr>(S))
+        return Only(BCE->getGuardedExpr());
+      if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(S))
+        return Only(MSE->getWrappedExpr());
+      return llvm::all_of(S->children(), Only);
+    };
+    return Only(F.D->getBody());
+  }
+
   /// A C library function with no contract of its own: what Safe C knows
   /// of its result R, as the old prover reads it (libraryPost).
   void assumeLibraryPost(const CallExpr *CE, const FunctionDecl *FD, Reg R,
@@ -2867,6 +2980,9 @@ private:
     }
     if (!safec::isWrittenByLibrary(Ctx, FD))
       return;
+    if (const VarDecl *Buffer = snprintfBuffer(CE, FD);
+        Buffer && onlyLibraryArgument(Buffer))
+      emit(Assume{TerminatedOrNeg{Args[0], R}, AssumeSource::LibraryFact});
     std::optional<SafeCLibraryPost> Fact = safeCLibraryPost(Ctx, FD);
     if (!Fact)
       return;
@@ -3112,6 +3228,14 @@ private:
     if (const auto *T = std::get_if<Terminated>(&C)) {
       OS << "terminated(";
       operand(T->Pointer);
+      OS << ")";
+      return;
+    }
+    if (const auto *T = std::get_if<TerminatedOrNeg>(&C)) {
+      OS << "terminated_or_neg(";
+      operand(T->Pointer);
+      OS << ", ";
+      operand(T->Result);
       OS << ")";
       return;
     }
@@ -3555,12 +3679,14 @@ struct State {
   Facts Bounds;
   std::set<unsigned> NotZero;
   std::map<unsigned, llvm::APInt> ZeroWithin;
+  std::map<unsigned, unsigned> ZeroUnlessNegative;
   std::map<unsigned, Term> SizedBy;
   std::vector<GuardedLE> Guarded;
   std::map<unsigned, std::optional<Facts>> WhereNotZero;
   bool operator==(const State &O) const {
     return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
-           ZeroWithin == O.ZeroWithin && SizedBy == O.SizedBy &&
+           ZeroWithin == O.ZeroWithin &&
+           ZeroUnlessNegative == O.ZeroUnlessNegative && SizedBy == O.SizedBy &&
            Guarded == O.Guarded && WhereNotZero == O.WhereNotZero;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
@@ -3706,6 +3832,9 @@ private:
         U.push_back(&G->Pointer);
         U.push_back(&G->LHS);
         U.push_back(&G->RHS);
+      } else if (const auto *T = std::get_if<TerminatedOrNeg>(&C)) {
+        U.push_back(&T->Pointer);
+        U.push_back(&T->Result);
       } else {
         U.push_back(&std::get<Terminated>(C).Pointer);
       }
@@ -4255,6 +4384,10 @@ private:
     if (S) {
       S->NotZero.erase(Var);
       S->ZeroWithin.erase(Var);
+      for (auto It = S->ZeroUnlessNegative.begin();
+           It != S->ZeroUnlessNegative.end();)
+        It =
+            It->second == Var ? S->ZeroUnlessNegative.erase(It) : std::next(It);
       llvm::erase_if(S->Guarded, [&](const GuardedLE &G) {
         return G.Guard == Var || G.LHS == Term(Var) || G.RHS == Term(Var);
       });
@@ -4787,10 +4920,16 @@ private:
       }
     const auto *A = std::get_if<Reg>(&I.Address);
     if (!A) {
+      S->ZeroUnlessNegative.clear();
       dropWritten(AnyWrite{});
       return;
     }
-    if (std::optional<Cell> C = cellAt(I.Address, I.Type)) {
+    std::optional<Cell> C = cellAt(I.Address, I.Type);
+    if (C)
+      S->ZeroUnlessNegative.erase(C->Slot);
+    else
+      S->ZeroUnlessNegative.clear();
+    if (C) {
       dropWritten(
           CellWrite{*C, C->Offset + int64_t(sizeOfFixed(Ctx, I.Type))});
       if (std::optional<Term> V = term(I.Value)) {
@@ -4861,6 +5000,14 @@ private:
   }
   void inst(const Call &I) {
     S->ZeroWithin.clear();
+    if (std::holds_alternative<WritesAny>(I.Writes))
+      S->ZeroUnlessNegative.clear();
+    else if (const auto *A = std::get_if<WritesArgs>(&I.Writes);
+             A && !A->Types.empty())
+      for (const Operand &Arg : I.Args)
+        if (const auto *R = std::get_if<Reg>(&Arg))
+          for (unsigned Sl : SlotsOf[R->Id])
+            S->ZeroUnlessNegative.erase(Sl);
     if (std::holds_alternative<WritesErrno>(I.Writes))
       dropWritten(ErrnoWrite{});
     else if (const auto *A = std::get_if<WritesArgs>(&I.Writes))
@@ -4870,6 +5017,16 @@ private:
     define(I.Result, {});
   }
   void inst(const Assume &I) {
+    if (const auto *T = std::get_if<TerminatedOrNeg>(&I.Fact)) {
+      const auto *P = std::get_if<Reg>(&T->Pointer);
+      std::optional<Term> Result = term(T->Result);
+      const auto *Var = Result ? std::get_if<unsigned>(&*Result) : nullptr;
+      if (!P || !Var || !S || SlotsOf[P->Id].size() != 1 ||
+          !atSlotStart(value(T->Pointer)))
+        return;
+      S->ZeroUnlessNegative.insert_or_assign(SlotsOf[P->Id].front(), *Var);
+      return;
+    }
     if (const auto *T = std::get_if<Terminated>(&I.Fact)) {
       std::optional<Term> P = term(T->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
@@ -5445,6 +5602,13 @@ private:
             return It != A->ZeroWithin.end() && It->second == Entry.second;
           }))
         J.ZeroWithin.insert(Entry);
+    for (const auto &Entry : Arms[0]->ZeroUnlessNegative)
+      if (!isNameOf(B, Entry.second) && llvm::all_of(Arms, [&](const State *A) {
+            auto It = A->ZeroUnlessNegative.find(Entry.first);
+            return It != A->ZeroUnlessNegative.end() &&
+                   It->second == Entry.second;
+          }))
+        J.ZeroUnlessNegative.insert(Entry);
     for (const auto &Entry : Arms[0]->SizedBy)
       if (!isNameOf(B, Entry.first) && !isNameOf(B, Entry.second) &&
           llvm::all_of(Arms, [&](const State *A) {
@@ -5614,6 +5778,13 @@ private:
         ++It;
       else
         It = New.ZeroWithin.erase(It);
+    for (auto It = New.ZeroUnlessNegative.begin();
+         It != New.ZeroUnlessNegative.end();)
+      if (auto B = Before.ZeroUnlessNegative.find(It->first);
+          B != Before.ZeroUnlessNegative.end() && B->second == It->second)
+        ++It;
+      else
+        It = New.ZeroUnlessNegative.erase(It);
     for (auto It = New.SizedBy.begin(); It != New.SizedBy.end();)
       if (auto B = Before.SizedBy.find(It->first);
           B != Before.SizedBy.end() && B->second == It->second)
@@ -5817,6 +5988,28 @@ private:
                     llvm::APIntOps::RoundingSDiv(C, PY->K,
                                                  llvm::APInt::Rounding::DOWN));
   }
+  static bool atSlotStart(const Value &V) {
+    const auto *Ptr = std::get_if<PointerValue>(&V);
+    return Ptr && Ptr->Offset.Lo && Ptr->Offset.Hi &&
+           Ptr->Offset.Lo->isZero() && Ptr->Offset.Hi->isZero() &&
+           Ptr->OffsetTerms.empty();
+  }
+  /// P points to the start of a slot snprintf ended with a 0, at least the
+  /// slot's size long, and snprintf's result is at least 0 here.
+  bool terminatedBySnprintf(const Operand &P) const {
+    const auto *R = std::get_if<Reg>(&P);
+    if (!R || SlotsOf[R->Id].size() != 1)
+      return false;
+    unsigned Sl = SlotsOf[R->Id].front();
+    auto It = S->ZeroUnlessNegative.find(Sl);
+    const auto *Fixed = std::get_if<FixedSize>(&F.Slots[Sl].Size);
+    Value V = value(P);
+    const auto *Ptr = std::get_if<PointerValue>(&V);
+    return It != S->ZeroUnlessNegative.end() && Fixed && atSlotStart(V) &&
+           Ptr->Size.uge(Fixed->Bytes) &&
+           provesLE(*S, llvm::APInt(ProofBits, 0), It->second,
+                    llvm::APInt(ProofBits, 0));
+  }
   bool proves(const Cond &C) const {
     if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
       Value P = value(B->Pointer);
@@ -5839,7 +6032,11 @@ private:
       std::optional<Term> N = term(B->Size);
       return Ptr && N && S && within(*S, *Ptr, *N);
     }
+    if (std::holds_alternative<TerminatedOrNeg>(C))
+      return false;
     if (const auto *T = std::get_if<Terminated>(&C)) {
+      if (S && terminatedBySnprintf(T->Pointer))
+        return true;
       std::optional<Term> P = term(T->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
       if (!Var || !S)

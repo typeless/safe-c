@@ -63,6 +63,8 @@ inductive Cond where
   | terminated (p : Opd)
   /-- `p` is null (`.int 0`), or `le a b` holds: a count's range where its pointer is not null. -/
   | leOrNull (p a b : Opd)
+  /-- `r` is below 0, or `terminated p` holds: what `snprintf` promises its buffer, with `r` its result. -/
+  | terminatedOrNeg (p r : Opd)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
@@ -152,6 +154,11 @@ def Cond.eval (st : St) : Cond → Bool
     | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
     | _ => false
   | .leOrNull p a b => decide (p.eval st = .int 0) || decide ((a.eval st).toInt ≤ (b.eval st).toInt)
+  | .terminatedOrNeg p r =>
+    decide ((r.eval st).toInt < 0) ||
+      match p.eval st with
+      | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
+      | _ => false
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
@@ -454,6 +461,29 @@ theorem Cond.leOrNull_bounds {st : St} {p a b : Opd} {n : Opd} (h : (Cond.leOrNu
   · rw [h] at hb
     simp at hb
   · exact h
+
+/-- A terminator that holds where a result is not below 0, with the result at least 0, holds. -/
+theorem Cond.terminatedOrNeg_nonneg {st : St} {p r : Opd} (h : (Cond.terminatedOrNeg p r).eval st = true)
+    (hr : (Cond.le (.lit 0) r).eval st = true) : (Cond.terminated p).eval st = true := by
+  simp only [Cond.eval, Bool.or_eq_true, decide_eq_true_eq] at h hr ⊢
+  generalize r.eval st = v at h hr
+  rcases h with h | h
+  · cases v <;> simp [Opd.eval, Val.toInt] at h hr <;> omega
+  · exact h
+
+/-- `terminatedOrNeg` holds after a step that keeps the pointer, the result and the bytes of the pointer's
+window: what the prover needs to keep snprintf's fact across a store or a call that cannot reach the buffer. -/
+theorem Cond.terminatedOrNeg_frame {st st' : St} {p r : Opd} {x lo hi : Int}
+    (hp : p.eval st = .ptr x lo hi) (hp' : p.eval st' = p.eval st) (hr : r.eval st' = r.eval st)
+    (hm : ∀ y, x ≤ y → y < hi → st'.mem y = st.mem y)
+    (h : (Cond.terminatedOrNeg p r).eval st = true) : (Cond.terminatedOrNeg p r).eval st' = true := by
+  simp only [Cond.eval, hp', hr, hp, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true,
+    List.any_eq_true, List.mem_range] at h ⊢
+  rcases h with h | ⟨hlo, i, hi_lt, h0⟩
+  · exact Or.inl h
+  · refine Or.inr ⟨hlo, i, hi_lt, ?_⟩
+    rw [hm (x + i) (by omega) (by omega)]
+    exact h0
 
 /-- A pointer in bounds is null or in bounds. -/
 theorem Cond.bounds_boundsOrNull {st : St} {p n : Opd} (h : (Cond.bounds p n).eval st = true) :
