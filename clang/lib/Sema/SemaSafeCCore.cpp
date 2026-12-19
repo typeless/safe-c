@@ -4685,10 +4685,13 @@ private:
     const auto *C = std::get_if<Compare>(&I.Fact);
     if (!C || !C->Type->isIntegralOrEnumerationType())
       return;
-    narrowDefinition(*C);
     std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
+    if (I.Why == AssumeSource::TypeRange)
+      narrowDefinition(*C);
     if (X && Y && !compare(*S, C->Kind, *X, *Y))
       S.reset();
+    if (I.Why != AssumeSource::TypeRange)
+      narrowDefinition(*C);
   }
   /// Increment 3's source rule: an assume that a pointer register has a
   /// constant number of bytes gives it that many from offset zero, within the

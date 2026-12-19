@@ -722,7 +722,15 @@ counter-design taken), on top of increment 1:
   `i + k < n` shapes that need a constant c other than -1, and the
   removal condition loses no proof with ownership on. An edge of a
   `cond_br` on a comparison adds it; an `assume` of a comparison adds
-  it; `add` and `sub` with a constant add the equality when the facts
+  it, before the register's interval narrows (the narrowed interval
+  alone already implies the fact, and `le` then adds none, so a struct
+  invariant's `size <= 256` on the `int` copy of a `uint16_t` field
+  never reached the field's own term: heatshrink_encoder.c:449, :451,
+  :619, :642 and heatshrink_decoder.c:314, lost in accepted programs),
+  except a type-range assume, which narrows first and so adds no fact
+  (with every type range in the facts, stb_image.c took over 9 minutes
+  against 7 s);
+  `add` and `sub` with a constant add the equality when the facts
   show no wrap (:84-90).
 - Loops: widening at a loop head to the bounds the function's
   comparisons state, then dropped (:64-78); a fact keeps the old
