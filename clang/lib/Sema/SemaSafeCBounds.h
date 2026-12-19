@@ -90,6 +90,9 @@ bool safeCIsInvariantEachField(const ASTContext &Ctx, const FieldDecl *FD);
 /// char's value.
 bool safeCIsCtypeCall(const CallExpr *CE);
 
+/// Safe C's ownership rules run (-mllvm -safe-c-ownership).
+bool safeCOwnershipChecked();
+
 /// T is a pointer that carries its bounds (__bidi_indexable, __indexable).
 bool safeCIsWidePointer(QualType T);
 

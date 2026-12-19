@@ -2507,7 +2507,7 @@ private:
       killNuls();
     } else if (W == SafeCLibcWrites::Unknown) {
       killNulsMeeting(callWrites(CE, calleeContractDecl(CE)));
-      if (!ownershipChecked())
+      if (!safeCOwnershipChecked())
         for (const Expr *Arg : CE->arguments())
           if (Arg->getType()->isPointerType())
             escape(objsOf(Arg));
@@ -5154,12 +5154,6 @@ private:
     killIntStore(T, Fresh);
   }
   using ObjSet = State::ObjSet;
-  static bool ownershipChecked() {
-    auto &Opts = llvm::cl::getRegisteredOptions();
-    auto It = Opts.find("safe-c-ownership");
-    return It != Opts.end() &&
-           static_cast<llvm::cl::opt<bool> *>(It->second)->getValue();
-  }
   bool restrictParam(const VarDecl *VD) const {
     const auto *P = dyn_cast<ParmVarDecl>(VD);
     const auto *FD = dyn_cast<FunctionDecl>(D);
@@ -9098,6 +9092,13 @@ bool clang::safeCIsWidePointer(QualType T) {
 bool clang::safeCIsInvariantValueField(const ASTContext &Ctx,
                                        const FieldDecl *FD) {
   return invariantUses(invariantOf(Ctx, FD->getParent()), CLeaf::Field, FD);
+}
+
+bool clang::safeCOwnershipChecked() {
+  auto &Opts = llvm::cl::getRegisteredOptions();
+  auto It = Opts.find("safe-c-ownership");
+  return It != Opts.end() &&
+         static_cast<llvm::cl::opt<bool> *>(It->second)->getValue();
 }
 
 bool clang::safeCIsInvariantEachField(const ASTContext &Ctx,

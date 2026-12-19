@@ -112,10 +112,11 @@ class Lowering {
   llvm::DenseMap<const BinaryOperator *, const Expr *> JoinOfLogical;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
   std::optional<NullabilitySafetyOptions> Nullability;
+  ErrnoAddress Errno;
 
 public:
-  Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM)
-      : S(S), Ctx(S.getASTContext()), G(G), PM(PM) {
+  Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM, ErrnoAddress Errno)
+      : S(S), Ctx(S.getASTContext()), G(G), PM(PM), Errno(Errno) {
     F.D = D;
     F.NumParams = 0;
     if (Ctx.getLangOpts().NullabilitySafety)
@@ -2783,7 +2784,7 @@ private:
     Reg R = newReg(src(CE));
     CallWrites Writes = WritesAny{};
     if (FD && safeCLibcWrites(Ctx, FD) == SafeCLibcWrites::Nothing) {
-      Writes = WritesErrno{};
+      Writes = WritesErrno{Errno};
     } else if (FPT && !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
       std::optional<llvm::SmallVector<const Expr *, 2>> Named;
       bool Readable = true;
@@ -3348,8 +3349,9 @@ private:
       operand(I.Args[K]);
     }
     OS << ")";
-    if (std::holds_alternative<WritesErrno>(I.Writes))
-      OS << " writes errno library-fact";
+    if (const auto *E = std::get_if<WritesErrno>(&I.Writes))
+      OS << " writes errno library-fact"
+         << (E->Address == ErrnoAddress::Refused ? " separate-region" : "");
     if (const auto *A = std::get_if<WritesArgs>(&I.Writes)) {
       OS << " writes args(";
       for (unsigned K = 0; K < A->Types.size(); ++K)
@@ -5082,9 +5084,10 @@ private:
         It = std::holds_alternative<Stored>(It->second) ? S->SlotZeros.erase(It)
                                                         : std::next(It);
     }
-    if (std::holds_alternative<WritesErrno>(I.Writes))
-      dropWritten(ErrnoWrite{});
-    else if (const auto *A = std::get_if<WritesArgs>(&I.Writes))
+    if (const auto *E = std::get_if<WritesErrno>(&I.Writes)) {
+      if (E->Address == ErrnoAddress::Accepted)
+        dropWritten(ErrnoWrite{});
+    } else if (const auto *A = std::get_if<WritesArgs>(&I.Writes))
       dropWritten(ArgsWrite{A->Types});
     else
       dropWritten(AnyWrite{});
@@ -6227,11 +6230,12 @@ std::string clang::safec::core::sourceText(const Stmt *St,
 }
 
 std::optional<Function> clang::lowerSafeCCore(Sema &S, const Decl *D,
-                                              AnalysisDeclContext &AC) {
+                                              AnalysisDeclContext &AC,
+                                              ErrnoAddress Errno) {
   CFG *G = AC.getCFG();
   if (!G)
     return std::nullopt;
-  return Lowering(S, D, *G, AC.getParentMap()).run(AC);
+  return Lowering(S, D, *G, AC.getParentMap(), Errno).run(AC);
 }
 
 void clang::printSafeCCore(const Function &F, ASTContext &Ctx,

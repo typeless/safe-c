@@ -4362,7 +4362,10 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
         checkSafeCStaticBounds(S, D, SafeCAC);
     std::optional<safec::core::Function> Core;
     if (SafeCPrintCore || SafeCCoreCompare)
-      Core = lowerSafeCCore(S, D, SafeCAC);
+      Core = lowerSafeCCore(S, D, SafeCAC,
+                            safeCOwnershipChecked()
+                                ? safec::core::ErrnoAddress::Refused
+                                : safec::core::ErrnoAddress::Accepted);
     if (SafeCPrintCore && Core)
       printSafeCCore(*Core, S.getASTContext(), llvm::errs());
     if (SafeCCoreCompare) {

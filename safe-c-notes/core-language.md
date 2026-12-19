@@ -1824,7 +1824,9 @@ keys at `fill_nullable` and `pass_ints_or_null` are proven now.
 
 Call rows (design 10, 2026-12-17): a `call` carries a row, what it
 writes besides the callee's own state: `Any`, every call until now, or
-`Errno`, printed `writes errno library-fact`, which the lowering gives
+`Errno`, printed `writes errno library-fact` (with ` separate-region`
+under link 3b, ownership on, where it erases no place), which the
+lowering gives
 a direct call of the library's `free` (design 11: of every function
 `safeCLibcWrites` calls `Nothing`). An `Errno` call clears ZeroWithin
 and keeps every frame slot and every field place but one whose base
@@ -1856,7 +1858,10 @@ row under links 3a and 6 (y5, y7, m5, m15). Open: a field of a 4-byte
 struct reached through a parameter (`struct one { unsigned used; }`,
 `p->used`) is erased across `free`, a lost key in a correct program
 the old prover proves; the base's bounds are one `int`, as errno's
-are. Not in the census; it gets a fix before cut-over.
+are. Not in the census; it gets a fix before cut-over. Closed
+2026-12-19 with ownership on by link 3b (lit
+safe-c-core-errno-region.c `freed_kept`); with ownership off the place
+is still erased.
 
 Scaled factors and library rows (design 11, 2026-12-18): `r = mul x,
 k` with a constant `k >= 1` on either side, `x` at least 0 and `hi(x)
@@ -2296,7 +2301,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `assume le_or_null(p) a, b` | `.leOrNull p a b` | `assume`; `Cond.leOrNull_ne` gives `.le a b` where `p` is not `.int 0` | the prover records it under p's term and assumes it where NotZero holds that term or one of its guards; `check le_or_null` is never emitted |
 | `narrow` of a null-or-bounds source | `narrow r p n` of `.int 0` gives `.int 0` | `narrow` | the result is null-or-bounds under the source's guards and its own term; its bounds are read only where one of them is shown non-null |
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
-| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14, and that the callee writes only W is link 6 for a library's `_Writes`, `checkWrites` for a program's (design 18) |
+| `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a, link 3b (errno's region, ownership on) and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14, and that the callee writes only W is link 6 for a library's `_Writes`, `checkWrites` for a program's (design 18) |
 | `assume terminated_or_neg(p, r)` after `snprintf` | `.terminatedOrNeg p r` | `assume`; `Cond.terminatedOrNeg_nonneg` gives `.terminated p` where `0 <= r`; `Cond.terminatedOrNeg_frame` keeps it where p, r and p's window are unchanged | the prover records it under p's slot and keeps it across a store or call it shows writes no byte of the slot; that no other pointer reaches the slot is link 6, design 20 (BoundsCoreTerminated.lean: `snprintfQ_ok` with the test of r, `snprintfQ_unguarded_rejected` without) |
 | `store` of a constant 0 into a local array, its bounds proven | `store a (.lit 0)`, then `.terminatedOrNeg p (.lit 0)` for p at the array's start | `Cond.terminatedOrNeg_store_zero`; `terminatedOrNeg_nonneg` with `0 <= 0` gives `.terminated p` | the prover records `Stored` under the slot; a store into the slot, `writes(any)`, and a typed `_Writes` row erase it, design 21 |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
@@ -2372,6 +2377,23 @@ itself is the `term-assign` check's.
    is freed and a use after `_Take`, both rejected with ownership on.
    Samples, not a class proof; like link 3, the premise holds only
    with ownership on.
+3b. errno is a region of its own: checked code holds no pointer into
+   errno, and `__unsafe` code hands it none (user, 2026-12-19, "Yes",
+   to errno writes modelled as an effect on a separate region). With
+   ownership on Sema refuses to keep errno's address ("the address of
+   a '_Thread_local' variable is not kept"; probes r128/ev.c, ev2.c)
+   and to pass it to a call ("errno's address is not passed",
+   SafeCOwnership.cpp `call`; pair round 130's p1.c, a callee's `*p`
+   kept across `fopen` while `p` pointed into errno, trapped natively).
+   `memcpy`, `memmove` and `memset` are not calls in CIR and take
+   errno's address; they keep no pointer into it. The lowering states
+   the premise in the row, `call ... writes errno library-fact
+   separate-region`, which erases no place the prover keeps; with
+   ownership off Sema accepts `&errno` and `(struct word *)__error()`,
+   the row has no `separate-region`, and design 10's rule stays. The
+   errno functions are `__error`, `__errno_location` and `___errno`
+   (SafeCTypes.cpp `errnoFunction`); a platform whose errno is another
+   function or a variable is outside the premise.
 4. Sema's punning ban: no integer load reads the bytes of a stored
    pointer, and no pointer store overlaps bytes an integer fact reads.
    It is a premise of the theorem for the rule of static-bounds.md:500-502

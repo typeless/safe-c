@@ -220,11 +220,18 @@ struct Unknown {
 
 using Callee = std::variant<Direct, Indirect, Unknown>;
 
+/// Whether checked code may hold errno's address: Safe C's ownership rules
+/// refuse keeping it and passing it to a call, so errno is a region of its
+/// own, and with them off Sema accepts `&errno` and `__error()`.
+enum class ErrnoAddress { Refused, Accepted };
+
 /// What a call writes besides the callee's own state: any memory, only errno
 /// (a library fact), or only what the arguments its _Writes names point to, as
 /// the types written there, believed for Why.
 struct WritesAny {};
-struct WritesErrno {};
+struct WritesErrno {
+  ErrnoAddress Address;
+};
 struct WritesArgs {
   llvm::SmallVector<QualType, 2> Types;
   AssumeSource Why;
@@ -331,9 +338,11 @@ std::string sourceText(const Stmt *St, const ASTContext &Ctx);
 
 } // namespace safec::core
 
-/// Lowers D's body to the core language; none when it has no CFG.
+/// Lowers D's body to the core language; none when it has no CFG. Errno says
+/// what a call that writes only errno may change.
 std::optional<safec::core::Function>
-lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC,
+               safec::core::ErrnoAddress Errno);
 
 /// Writes F to OS in the form of safe-c-notes/core-language.md.
 void printSafeCCore(const safec::core::Function &F, ASTContext &Ctx,
