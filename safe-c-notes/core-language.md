@@ -368,8 +368,9 @@ Step 2 as built (decisions taken while building; each can be reversed):
   lvalue with no field key is keyed by its type (`memory:<type>`), and
   such a key overlaps a field key of a field an `_Invariant` names only
   when the type may hold the field's struct (`safeCMayHold`), on
-  design 14's premise (the field's address and a byte view of its
-  struct are refused). It overlaps every other key, and inside
+  design 14's premise (the field's address, a byte view of its
+  struct, and its struct as a member of a union of two or more
+  members are refused, SemaSafeC.cpp `invariant-union`). It overlaps every other key, and inside
   `__unsafe` the key is plain memory.
 - Ports, measured 2026-12-16 at 85efee7 (83 translation units: every
   source test-ports.sh, census.sh and each port's run.sh compile, in
