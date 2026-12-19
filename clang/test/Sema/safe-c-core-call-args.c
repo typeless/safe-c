@@ -1,7 +1,7 @@
 // A call's row for the library's memcpy, memmove and memset: they write only
 // what their non-const arguments point to, as the types written there, so a
 // field an invariant names stays across one unless a written type may hold its
-// struct.
+// struct, and a pointer field stays unless a written type holds pointers.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -159,6 +159,28 @@ int array_written(struct holder *h, const struct holder *c) {
   memcpy(h->rs, c->rs, sizeof h->rs);
   // COMPARE: safe-c-core-call-args.c:[[@LINE+1]]:10: error: Safe C cannot prove
   return a[h->rs[0].pos];
+}
+
+int moved_then_copied(struct text *t, size_t at, const char *__counted_by(n) s,
+                      size_t n) {
+  if (!t->p || at > t->len || n > t->len - at)
+    return 0;
+  memmove(t->p + at + n, t->p + at, 0);
+  memcpy(t->p + at, s, n);
+  return 1;
+}
+
+struct view {
+  char *_Nullable __counted_by(n) p;
+  size_t n;
+} _Invariant(n >= 1);
+
+int pointer_copied_over(struct view *v, const struct view *c) {
+  if (!v->p)
+    return 0;
+  memcpy(v, c, sizeof *v);
+  // COMPARE: compare lost subscript {{.*}}safe-c-core-call-args.c:[[@LINE+1]]:10 'v->p[0]'
+  return v->p[0];
 }
 
 __unsafe int bytes_written(struct ring *r,

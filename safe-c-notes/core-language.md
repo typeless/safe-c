@@ -1924,7 +1924,21 @@ and both provers reject the use after `strtol(s, NULL, 10)` (probe,
 2026-12-18), so no key differs. Premise: link 6, design 14. Lean:
 `step_call_frame` with W the objects the arguments point into; that a
 kept invariant field is outside W is the premise, which Lean, with no
-types on cells, cannot state. Census against f6d2f52 (tmp.sSw2G9BtpF ->
+types on cells, cannot state. Two more rows, 2026-12-19. A pointer
+field's place also stays under the row unless a written type is not
+plain data (`Sema::isSafeCPlainData`, the predicate behind the "can
+forge a pointer" check): Sema refuses a byte copy or a non-zero fill
+into an object that holds pointers, a byte view of one, and keeping
+one as `void *` (probes pb.c, pc.c), so `memmove` of `char` keeps a
+tested `t->p` (text.h:188, lost in json.c and vec_map.c). And a copy
+of a struct the leaf walk refuses (it holds a union) is an unknown
+call with the same row, `writes args(T)` for its type T, outside
+`__unsafe`: it is copied only whole, so it reaches an invariant field
+only when T may hold the field's struct (vec.h:103 in json.c, whose
+element holds a tagged union); the print labels it `library-fact` as
+it labels memcpy's. Siblings still writing any memory: a record
+cleared or havocked by an unknown call (a bit-field), and a bit-field
+store. Census against f6d2f52 (tmp.sSw2G9BtpF ->
 tmp.xzwud7Vibc, memcpy and memmove): 39 lost inv-write keys gone
 (vec.h:68 x17, text.h:158 x10, :189 x10,
 safe-c-static-bounds-accept.c:294 and :313), none new, gained keys

@@ -972,7 +972,13 @@ private:
   void copyLeaves(Operand Dst, Operand Src, QualType T, const Stmt *Construct) {
     llvm::SmallVector<Leaf, 8> Ls;
     if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
-      emit(Call{newReg(src(Construct)), Unknown{Construct}, {Dst, Src}});
+      CallWrites Writes = WritesAny{};
+      if (!S.isInSafeCUnsafeRegion(Construct->getBeginLoc()))
+        Writes = WritesArgs{{T}};
+      emit(Call{newReg(src(Construct)),
+                Unknown{Construct},
+                {Dst, Src},
+                std::move(Writes)});
       return;
     }
     for (const Leaf &L : Ls) {
@@ -4194,9 +4200,15 @@ private:
       if (std::holds_alternative<Cell>(P))
         return false;
       const auto *F = std::get_if<FieldPlace>(&P);
-      return !F || !F->Invariant || llvm::any_of(A->Types, [&](QualType T) {
-        return safeCMayHold(Ctx, T, F->Invariant);
-      });
+      if (F && F->Invariant)
+        return llvm::any_of(A->Types, [&](QualType T) {
+          return safeCMayHold(Ctx, T, F->Invariant);
+        });
+      if (F && F->Ty->isPointerType())
+        return llvm::any_of(A->Types, [&](QualType T) {
+          return !Sema::isSafeCPlainData(Ctx, T, /*VoidIsPlain=*/false);
+        });
+      return true;
     }
     if (!std::holds_alternative<Cell>(P))
       return std::holds_alternative<AnyWrite>(W);
