@@ -43,6 +43,12 @@ inductive Op where
   | rem
   /-- C's `&` of two 32-bit integers, two's complement. -/
   | band
+  /-- C's `/`: division rounded toward 0; a divisor of 0 is undefined. -/
+  | div
+  /-- C's `<<` of 32-bit integers: undefined for a negative operand or a count outside `[0, 32)`. -/
+  | shl
+  /-- C's `>>` of 32-bit integers, arithmetic: undefined for a count outside `[0, 32)`. -/
+  | shr
   /-- A comparison of two integers: 1 where it holds, else 0, as C's. -/
   | lt
   | le
@@ -166,6 +172,9 @@ def Op.apply : Op → Val → Val → Option Val
   | .mul, .int x, .int y => some (.int (wrap (x * y)))
   | .rem, .int x, .int y => if y = 0 then none else some (.int (wrap (x.tmod y)))
   | .band, .int x, .int y => some (.int (BitVec.ofInt 32 x &&& BitVec.ofInt 32 y).toInt)
+  | .div, .int x, .int y => if y = 0 then none else some (.int (wrap (x.tdiv y)))
+  | .shl, .int x, .int y => if 0 ≤ x ∧ 0 ≤ y ∧ y < 32 then some (.int (wrap (x * 2 ^ y.toNat))) else none
+  | .shr, .int x, .int y => if 0 ≤ y ∧ y < 32 then some (.int (wrap (x.fdiv (2 ^ y.toNat)))) else none
   | .add, .ptr a lo hi, .int y => some (.ptr (a + y) lo hi)
   | .sub, .ptr a lo hi, .int y => some (.ptr (a - y) lo hi)
   | .lt, .int x, .int y => some (.int (if x < y then 1 else 0))
@@ -662,6 +671,56 @@ theorem op_band_le {x y : Int} {v : Val} (hy : 0 ≤ y) (hyM : y < M)
 /-- `x & y` is `y & x`: the facts of `op_band_le` hold for either operand in `[0, M)`. -/
 theorem op_band_comm {x y : Int} : Op.apply .band (.int x) (.int y) = Op.apply .band (.int y) (.int x) := by
   simp only [Op.apply, BitVec.and_comm]
+
+/-- A `div` of `x` in `[xl, xh]` by `y` in `[yl, yh]`, for `0 ≤ xl` and `1 ≤ yl`, is in `[xl / yh, xh / yl]`, and
+at most `x`. -/
+theorem op_div_range {x y xl xh yl yh : Int} {v : Val} (h0 : 0 ≤ xl) (hxl : xl ≤ x) (hxh : x ≤ xh) (hM : x < M)
+    (h1 : 1 ≤ yl) (hyl : yl ≤ y) (hyh : y ≤ yh) (h : Op.apply .div (.int x) (.int y) = some v) :
+    ∃ r, v = .int r ∧ xl / yh ≤ r ∧ r ≤ xh / yl ∧ r ≤ x := by
+  have hy : ¬ y = 0 := by omega
+  have hx : 0 ≤ x := by omega
+  simp only [Op.apply, hy, ↓reduceIte, Option.some.injEq] at h
+  subst h
+  rw [Int.tdiv_eq_ediv_of_nonneg hx]
+  have hle : x / y ≤ x := Int.ediv_le_self y hx
+  have hge : 0 ≤ x / y := Int.ediv_nonneg hx (by omega)
+  have hw : wrap (x / y) = x / y := by
+    generalize x / y = z at hle hge ⊢
+    simp only [wrap, M] at hM ⊢
+    omega
+  refine ⟨_, rfl, ?_, ?_, ?_⟩ <;> rw [hw]
+  · have hq : xl / yh * yh ≤ xl := Int.ediv_mul_le xl (by omega)
+    have hq0 : 0 ≤ xl / yh := Int.ediv_nonneg h0 (by omega)
+    apply Int.le_ediv_of_mul_le (by omega)
+    have := Int.mul_le_mul_of_nonneg_left hyh hq0
+    omega
+  · have hq : x / y * y ≤ x := Int.ediv_mul_le x (by omega)
+    apply Int.le_ediv_of_mul_le (by omega)
+    have := Int.mul_le_mul_of_nonneg_left hyl hge
+    omega
+  · exact hle
+
+/-- A `shl` with a result is the `mul` by the power of 2: the prover reads its count's range as a factor's. -/
+theorem op_shl_mul {x y : Int} {v : Val} (h : Op.apply .shl (.int x) (.int y) = some v) :
+    Op.apply .mul (.int x) (.int (2 ^ y.toNat)) = some v := by
+  simp only [Op.apply] at h ⊢
+  split at h
+  · exact h
+  · cases h
+
+/-- A `shr` of `x ≥ 0` with a result is the `div` by the power of 2. -/
+theorem op_shr_div {x y : Int} {v : Val} (hx : 0 ≤ x) (h : Op.apply .shr (.int x) (.int y) = some v) :
+    Op.apply .div (.int x) (.int (2 ^ y.toNat)) = some v := by
+  have hp : (0 : Int) < 2 ^ y.toNat := Int.pow_pos (by omega)
+  have hne : ¬ (2 : Int) ^ y.toNat = 0 := by omega
+  simp only [Op.apply, hne, ↓reduceIte] at h ⊢
+  split at h
+  · rw [Int.tdiv_eq_ediv_of_nonneg hx, ← Int.fdiv_eq_ediv_of_nonneg x (Int.le_of_lt hp)]; exact h
+  · cases h
+
+/-- A larger count gives a larger power of 2. -/
+theorem pow_two_mono {a b : Int} (h : a ≤ b) : (2 : Int) ^ a.toNat ≤ 2 ^ b.toNat := by
+  exact_mod_cast Nat.pow_le_pow_right (by decide : 0 < 2) (Int.toNat_le_toNat h)
 
 /-- A comparison's result is not 0 exactly where the comparison holds: the prover's fact on each edge of a
 branch on the result. -/

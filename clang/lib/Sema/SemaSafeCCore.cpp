@@ -1717,7 +1717,7 @@ private:
                           CE);
         else if (T->isIndexablePointerType() &&
                  Src->isBidiIndexablePointerType())
-          check(InBounds{P, sizeConstant(0)}, CheckKind::ToIndexable, CE);
+          check(InBoundsOrNull{P, sizeConstant(0)}, CheckKind::ToIndexable, CE);
         return P;
       }
       if (!Src->isSinglePointerType() || !T->isPointerTypeWithBounds())
@@ -3432,6 +3432,22 @@ static Interval subtract(const Interval &A, const Interval &B) {
   return {minus(A.Lo, B.Hi), minus(A.Hi, B.Lo)};
 }
 
+/// The powers of 2 a shift of a Width-bit integer by a count in N scales by. A
+/// count of Width or more is undefined, and the machine may take its low bits:
+/// a right shift (Any) then scales by any of the powers, a left one by none
+/// known.
+static Interval powersOfTwo(const Interval &N, unsigned Width, bool Any) {
+  if (!N.Lo || N.Lo->isNegative())
+    return {};
+  bool Fits = N.Hi && N.Hi->slt(Width);
+  if (!Fits && !Any)
+    return {};
+  uint64_t Least = Fits ? N.Lo->getZExtValue() : 0;
+  uint64_t Greatest = Fits ? N.Hi->getZExtValue() : Width - 1;
+  return {llvm::APInt::getOneBitSet(ProofBits, Least),
+          llvm::APInt::getOneBitSet(ProofBits, Greatest)};
+}
+
 /// The range of the integer type T; none for another type.
 static std::optional<Interval> typeRange(const ASTContext &Ctx, QualType T) {
   if (!T->isIntegralOrEnumerationType() || T->isAtomicType())
@@ -4663,17 +4679,26 @@ private:
       }
     } else if (std::optional<Interval> Range = typeRange(Ctx, I.Type);
                K && A && B && Range &&
-               (*K == Arith::Add || *K == Arith::Sub || *K == Arith::Mul)) {
+               (*K == Arith::Add || *K == Arith::Sub || *K == Arith::Mul ||
+                *K == Arith::Div || *K == Arith::Shl || *K == Arith::Shr)) {
+      bool Left = *K == Arith::Shl, Right = *K == Arith::Shr;
+      Interval Scale =
+          Left || Right ? powersOfTwo(*B, Ctx.getIntWidth(I.Type), Right) : *B;
+      bool Counts = A->Lo && !A->Lo->isNegative();
       Interval Exact;
       if (*K == Arith::Add) {
         Exact = add(*A, *B);
       } else if (*K == Arith::Sub) {
         Exact = subtract(*A, *B);
-      } else if (A->Lo && A->Hi && B->Lo && B->Hi) {
+      } else if (*K == Arith::Div || Right) {
+        if (Counts && A->Hi && Scale.Lo && Scale.Hi &&
+            Scale.Lo->isStrictlyPositive())
+          Exact = {A->Lo->sdiv(*Scale.Hi), A->Hi->sdiv(*Scale.Lo)};
+      } else if ((!Left || Counts) && A->Lo && A->Hi && Scale.Lo && Scale.Hi) {
         std::optional<llvm::APInt> Least, Greatest;
         bool Overflow = false;
         for (const llvm::APInt *X : {&*A->Lo, &*A->Hi})
-          for (const llvm::APInt *Y : {&*B->Lo, &*B->Hi}) {
+          for (const llvm::APInt *Y : {&*Scale.Lo, &*Scale.Hi}) {
             bool ProductOverflow = false;
             llvm::APInt Product = X->smul_ov(*Y, ProductOverflow);
             Overflow = Overflow || ProductOverflow;
@@ -4749,6 +4774,16 @@ private:
              (!le(*S, ZeroTerm, Rem, ZeroBits) || !le(*S, Rem, *X, ZeroBits))))
           S.reset();
       }
+    if (S && K && (*K == Arith::Div || *K == Arith::Shr) &&
+        typeRange(Ctx, I.Type)) {
+      llvm::APInt ZeroBits(ProofBits, 0);
+      Term Least(llvm::APInt(ProofBits, *K == Arith::Div));
+      if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS);
+          X && Y && provesLE(*S, Term(ZeroBits), *X, ZeroBits) &&
+          provesLE(*S, Least, *Y, ZeroBits) &&
+          !le(*S, Term(I.Result.Id + 1), *X, ZeroBits))
+        S.reset();
+    }
     if (S && K && *K == Arith::And && typeRange(Ctx, I.Type))
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS); X && Y) {
         Term And(I.Result.Id + 1);

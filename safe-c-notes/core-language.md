@@ -3011,6 +3011,25 @@ safe-c-core-const-table.c. Census against the steps-back commit: 39 lost
 keys gone in each ownership mode, none new, gained keys and errors
 unchanged. CPU over the sample: +0.65%.
 
+Quotients and shifts, 2026-12-22. The core gave `/`, `<<` and `>>` the
+type's range. A shift scales by a power of 2, whose range is the count's:
+`x << n` is read as the product, for x >= 0, and `x >> n` as the
+quotient. A quotient of x in [a, b], a >= 0, by y in [c, d], c >= 1, is
+in [a / d, b / c], and at most x. A count that may reach the width is
+undefined, and a machine may take its low bits, so a right shift then
+scales by any of the powers and a left shift keeps the type's range.
+Lean: `Op` gets `div`, `shl` and `shr`; `op_div_range`, `op_shl_mul`,
+`op_shr_div`, `pow_two_mono`. Lit safe-c-core-shift-div.c.
+
+Null and `__indexable`, 2026-12-22. The conversion of a pointer with
+bounds to `__indexable` checked `bounds(p, 0)`, which a null p fails, so
+`return malloc(n)` as an `__indexable` pointer was lost. The run-time
+check is `lower <= p`, and a null pointer's bounds are null, so the
+check is `bounds_or_null(p, 0)`. Lit safe-c-core-null-indexable.c.
+Census of both against the const-table commit: 55 lost keys gone in each
+ownership mode, none new, one gained (`(q ? q : "x")` for a null q, in a
+program both provers reject). CPU over the sample: +3.1%.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with
