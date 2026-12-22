@@ -22,14 +22,14 @@ struct pair { long a, b; };
 // CHECK: check bounds_or_null([[T:%[0-9]+]], 0) bounds-check 'copy_bytes(s, t, sizeof *s)'
 // CHECK-NEXT: check bounds_or_null([[T]], 0) bounds-check 'copy_bytes(s, t, sizeof *s)'
 // CHECK-NEXT: [[N:%[0-9]+]] = mul __size_t 16, 1
-// CHECK-NEXT: check bounds([[T]], [[N]]) bounds-check 'copy_bytes(s, t, sizeof *s)'
+// CHECK-NEXT: check room([[T]], [[N]]) bounds-check 'copy_bytes(s, t, sizeof *s)'
 void copy_struct(struct pair *s, struct pair *t) {
   copy_bytes(s, t, sizeof *s);
 }
 
 // CHECK-LABEL: core fill_prefix
 // CHECK-NOT: GetBoundExpr
-// CHECK: check bounds({{%[0-9]+}}, {{%[0-9]+}}) bounds-check 'fill(a + 1, 3)'
+// CHECK: check room({{%[0-9]+}}, {{%[0-9]+}}) bounds-check 'fill(a + 1, 3)'
 // CHECK-NEXT: check le int 0, 3 bounds-check 'fill(a + 1, 3)'
 void fill_prefix(void) {
   int a[4] = {0};
@@ -51,7 +51,7 @@ void fill_counted(int *__counted_by(n) p, int n) {
 // CHECK: check bounds_or_null([[P:%[0-9]+]], 0) bounds-check 'fill_or_null(p, n)'
 // CHECK: cond_br eq int *__bidi_indexable [[P]], 0, [[JOIN:bb[0-9]+]], [[NONNULL:bb[0-9]+]]
 // CHECK: [[NONNULL]]:
-// CHECK: check bounds([[P]], {{%[0-9]+}}) bounds-check 'fill_or_null(p, n)'
+// CHECK: check room([[P]], {{%[0-9]+}}) bounds-check 'fill_or_null(p, n)'
 // CHECK: check le int 0, {{%[0-9]+}} bounds-check 'fill_or_null(p, n)'
 // CHECK-NEXT: br [[JOIN]]
 void fill_nullable(int *_Nullable __counted_by_or_null(n) p, int n) {

@@ -153,6 +153,7 @@ int unsequenced_pointer_store(void) {
   return a[x] + same;
 }
 
+// CHECK: compare gained deref {{.*}}safe-c-core-prover.c:[[@LINE+5]]:3 '*l'
 // CHECK-NOT: gained {{.*}} 'a4[x]'
 int bound_store_reaches_local(void) {
   int x = 1;

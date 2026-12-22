@@ -103,8 +103,10 @@ int wide_cast(int *__counted_by(8) a, int *_Owned _Nullable q) {
   // COMPARE: safe-c-core-call-row.c:[[@LINE+1]]:3: error: Safe C cannot prove '*w' is in bounds
   *w = 3;
   free(q);
-  // COMPARE: safe-c-core-call-row.c:[[@LINE+2]]:10: error: Safe C cannot prove '0 <= *w && *w < 8'
-  // COMPARE: safe-c-core-call-row.c:[[@LINE+1]]:12: error: Safe C cannot prove '*w' is in bounds
+  // COMPARE: safe-c-core-call-row.c:[[@LINE+4]]:10: error: Safe C cannot prove '0 <= *w && *w < 8'
+  // COMPARE: safe-c-core-call-row.c:[[@LINE+3]]:12: error: Safe C cannot prove '*w' is in bounds
+  // COMPARE: compare gained subscript {{.*}}safe-c-core-call-row.c:[[@LINE+2]]:10 'a[*w]'
+  // COMPARE: compare gained deref {{.*}}safe-c-core-call-row.c:[[@LINE+1]]:12 '*w'
   return a[*w];
 }
 

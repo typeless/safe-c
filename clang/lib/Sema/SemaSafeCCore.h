@@ -74,6 +74,14 @@ struct InBoundsOrNull {
   Operand Pointer;
   Operand Size;
 };
+
+/// Size bytes fit between Pointer and its upper bound (Lean's Cond.room): what
+/// a counted argument's run-time check says, so null has room for 0 bytes.
+struct HasRoom {
+  Operand Pointer;
+  Operand Size;
+};
+
 /// Pointer is null, or not below its lower bound (Lean's Cond.notBelow).
 struct NotBelow {
   Operand Pointer;
@@ -102,8 +110,8 @@ struct TerminatedUnless {
   Operand Result;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull, NotBelow,
-                          Terminated, LeOrNull, TerminatedUnless>;
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull, HasRoom,
+                          NotBelow, Terminated, LeOrNull, TerminatedUnless>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {
@@ -167,6 +175,15 @@ struct Narrow {
   Reg Result;
   Operand Pointer;
   Operand Size;
+};
+
+/// r := lower p or upper p: the address p's bounds start or end at; a null p
+/// gives null.
+enum class BoundOf { Lower, Upper };
+struct Bound {
+  Reg Result;
+  BoundOf Which;
+  Operand Pointer;
 };
 
 /// r := load τ a.
@@ -258,8 +275,9 @@ struct WritesObject {
 using CallWrites = std::variant<WritesAny, WritesNothing, WritesErrno,
                                 WritesArgs, WritesObject>;
 
-/// What a call stores through a pointer argument, and whether the address may
-/// be used after the call returns: in any way, only as the result, or not.
+/// What a call stores through a pointer argument, and whether a store may go
+/// through the address after the call returns: through any copy of it, only
+/// through the result, or not.
 enum class ArgStores { None, Zeros, Any };
 enum class ArgAddress { Kept, Returned, Dropped };
 struct ArgUse {
@@ -290,7 +308,7 @@ struct Check {
   const Expr *E;
 };
 
-using Instruction = std::variant<GlobalAddr, Op, Narrow, Load, Store, SlotAddr,
+using Instruction = std::variant<GlobalAddr, Op, Narrow, Bound, Load, Store, SlotAddr,
                                  Havoc, Length, Call, Assume, Check>;
 
 struct Br {
