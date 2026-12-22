@@ -6,14 +6,12 @@
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --allow-empty --implicit-check-not=lost --implicit-check-not=gained
-// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
+// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s --check-prefix=OFF
+// expected-no-diagnostics
 
-// COMPARE-NOT: error
 // OFF-NOT: ) single
 
 struct point { int x, y; };

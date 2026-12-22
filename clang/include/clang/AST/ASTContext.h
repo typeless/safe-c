@@ -3367,7 +3367,7 @@ public:
   /// Determine if two types are similar, ignoring only CVR qualifiers.
   bool hasCvrSimilarType(QualType T1, QualType T2);
 
-  /// Safe C static bounds: what the bounds prover (SemaSafeCBounds.cpp) decided
+  /// Safe C static bounds: what the bounds prover (SemaSafeCCore.cpp) decided
   /// for each expression at which CodeGen emits a bounds check. Under
   /// -fsafe-c-bounds=static, CodeGen emits no check for a proven one, keeps the
   /// check for one in __unsafe code, and reports any other as a compiler bug.

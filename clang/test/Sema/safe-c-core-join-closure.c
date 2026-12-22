@@ -3,10 +3,8 @@
 // 'p->cap * 2' and the other gives 8 where 'p->cap' is 0, 'p->cap' is at most
 // the joined value after the join. An arm that gives less keeps no bound.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 typedef unsigned int uint32_t;
 

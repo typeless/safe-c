@@ -15,8 +15,8 @@
 #include "clang/Sema/AnalysisBasedWarnings.h"
 // TO_UPSTREAM(BoundsSafety)
 #include "SemaLifetimeSafety.h"
-#include "SemaSafeCBounds.h"
 #include "SemaSafeCCore.h"
+#include "SemaSafeCReport.h"
 #include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
@@ -87,12 +87,6 @@ static llvm::cl::opt<bool>
     SafeCPrintCore("safe-c-print-core", llvm::cl::Hidden, llvm::cl::init(false),
                    llvm::cl::desc("Safe C: print each body's core language "
                                   "(safe-c-notes/core-language.md)"));
-
-static llvm::cl::opt<bool> SafeCCoreCompare(
-    "safe-c-core-compare", llvm::cl::Hidden, llvm::cl::init(false),
-    llvm::cl::desc("Safe C: print each check whose verdict differs between the "
-                   "static bounds analysis and the core prover "
-                   "(safe-c-notes/core-language.md)"));
 
 //===----------------------------------------------------------------------===//
 // Unreachable code analysis.
@@ -4364,97 +4358,17 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     AnalysisDeclContext &SafeCAC = BoundsAC ? *BoundsAC : AC;
     if (const auto *FD = dyn_cast<FunctionDecl>(D))
       checkSafeCContractBody(S, FD);
-    std::vector<safec::core::Verdict> OldVerdicts =
-        checkSafeCStaticBounds(S, D, SafeCAC);
-    std::optional<safec::core::Function> Core;
-    if (SafeCPrintCore || SafeCCoreCompare || safeCCoreReports())
-      Core = lowerSafeCCore(S, D, SafeCAC,
-                            safeCOwnershipChecked()
-                                ? safec::core::ErrnoAddress::Refused
+    std::optional<safec::core::Function> Core = lowerSafeCCore(
+        S, D, SafeCAC,
+        safeCOwnershipChecked() ? safec::core::ErrnoAddress::Refused
                                 : safec::core::ErrnoAddress::Accepted);
     if (SafeCPrintCore && Core)
       printSafeCCore(*Core, S.getASTContext(), llvm::errs());
-    std::vector<safec::core::Verdict> NewVerdicts;
-    if (Core && (SafeCCoreCompare || safeCCoreReports()))
-      NewVerdicts = proveSafeCCore(*Core, S);
-    if (safeCCoreReports() && Core)
-      reportSafeCVerdicts(S, D, SafeCAC.getParentMap(), NewVerdicts);
-    else if (safeCCoreReports())
+    if (Core)
+      reportSafeCVerdicts(S, D, SafeCAC.getParentMap(),
+                          proveSafeCCore(*Core, S));
+    else
       S.SafeCDiag(D->getBody()->getBeginLoc(), "bounds-no-flow");
-    if (SafeCCoreCompare) {
-      struct Side {
-        bool Present = false;
-        bool Proven = true;
-        llvm::SmallVector<safec::core::CheckKind, 2> Kinds;
-      };
-      struct Row {
-        safec::core::CheckKind Kind;
-        const Expr *E;
-        Side Old, New;
-      };
-      std::vector<Row> Rows;
-      llvm::DenseMap<std::pair<const Expr *, int>, unsigned> RowOf;
-      auto Join = [&](const std::vector<safec::core::Verdict> &Verdicts,
-                      Side Row::*Which) {
-        for (const safec::core::Verdict &V : Verdicts) {
-          std::pair<const Expr *, int> Key{
-              V.E, safec::core::isContract(V.Kind) ? int(V.Kind) : -1};
-          auto [It, Inserted] = RowOf.try_emplace(Key, Rows.size());
-          if (Inserted)
-            Rows.push_back({V.Kind, V.E, {}, {}});
-          Side &Joined = Rows[It->second].*Which;
-          Joined.Present = true;
-          Joined.Proven =
-              Joined.Proven && V.How == safec::core::Outcome::Proven;
-          if (!llvm::is_contained(Joined.Kinds, V.Kind))
-            Joined.Kinds.push_back(V.Kind);
-        }
-      };
-      Join(OldVerdicts, &Row::Old);
-      Join(NewVerdicts, &Row::New);
-      const SourceManager &SM = S.getSourceManager();
-      for (Row &R : Rows) {
-        PresumedLoc At =
-            SM.getPresumedLoc(SM.getExpansionLoc(R.E->getBeginLoc()));
-        std::string Place = "'" +
-                            safec::core::sourceText(R.E, S.getASTContext()) +
-                            "'";
-        if (At.isValid())
-          Place = (Twine(At.getFilename()) + ":" + Twine(At.getLine()) + ":" +
-                   Twine(At.getColumn()) + " " + Place)
-                      .str();
-        StringRef Difference = !R.New.Present   ? "one-sided-old"
-                               : !R.Old.Present && R.New.Proven
-                                   ? "one-sided-new"
-                               : !R.Old.Present ? "one-sided-new-unproven"
-                               : R.Old.Proven && !R.New.Proven ? "lost"
-                               : R.New.Proven && !R.Old.Proven ? "gained"
-                                                               : "";
-        if (!Difference.empty())
-          llvm::errs() << "compare " << Difference << " "
-                       << safec::core::name(R.Kind) << " " << Place << "\n";
-        if (safec::core::isContract(R.Kind))
-          continue;
-        llvm::sort(R.Old.Kinds);
-        llvm::sort(R.New.Kinds);
-        if (R.Old.Kinds == R.New.Kinds)
-          continue;
-        llvm::errs() << "compare kinds " << Place;
-        for (auto [Label, Kinds] : {std::pair{" old=", &R.Old.Kinds},
-                                    std::pair{" new=", &R.New.Kinds}}) {
-          llvm::errs() << Label;
-          if (Kinds->empty())
-            llvm::errs() << "-";
-          llvm::interleave(
-              *Kinds, llvm::errs(),
-              [](safec::core::CheckKind K) {
-                llvm::errs() << safec::core::name(K);
-              },
-              ",");
-        }
-        llvm::errs() << "\n";
-      }
-    }
   }
 
   // Safe C++ checks borrows on a CFG of its own with the edges into catch

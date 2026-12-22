@@ -6,10 +6,8 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --check-prefix=COMPARE --implicit-check-not=error:
 
 #include "Inputs/safe-c-core-call-row-types.h"
 
@@ -81,7 +79,7 @@ int same_size_struct(int *__counted_by(8) a, int *_Owned _Nullable q) {
   struct word *s = (struct word *)__error();
   s->v = 3;
   free(q);
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-call-row.c:[[@LINE+1]]:10 'a[s->v]'
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error:
   return a[s->v];
 }
 
@@ -103,10 +101,6 @@ int wide_cast(int *__counted_by(8) a, int *_Owned _Nullable q) {
   // COMPARE: safe-c-core-call-row.c:[[@LINE+1]]:3: error: Safe C cannot prove '*w' is in bounds
   *w = 3;
   free(q);
-  // COMPARE: safe-c-core-call-row.c:[[@LINE+4]]:10: error: Safe C cannot prove '0 <= *w && *w < 8'
-  // COMPARE: safe-c-core-call-row.c:[[@LINE+3]]:12: error: Safe C cannot prove '*w' is in bounds
-  // COMPARE: compare gained subscript {{.*}}safe-c-core-call-row.c:[[@LINE+2]]:10 'a[*w]'
-  // COMPARE: compare gained deref {{.*}}safe-c-core-call-row.c:[[@LINE+1]]:12 '*w'
   return a[*w];
 }
 
@@ -118,7 +112,7 @@ int one_word_param(int *__counted_by(8) a, struct one *p,
                    int *_Owned _Nullable q) {
   p->used = 3;
   free(q);
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-call-row.c:[[@LINE+1]]:10 'a[p->used]'
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error:
   return a[p->used];
 }
 

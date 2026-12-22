@@ -1,14 +1,10 @@
 // A terminator above the largest signed value, and an alloc_size argument
 // wider than 64 bits, are read at their own width.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --implicit-check-not=error:
 
 void past_tested(unsigned long long *__terminated_by(~0ull) p) {
-  // CHECK: :[[@LINE+3]]:{{[0-9]+}}: error: Safe C cannot prove 'p++' does not step past the terminator
-  // CHECK: compare gained term-step {{.*}}:[[@LINE+2]]:5 'p++'
   if (*p != ~0ull)
     p++;
 }

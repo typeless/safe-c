@@ -2,10 +2,8 @@
 // outside __unsafe code: a field an _Invariant names keeps its value unless
 // the copied type may hold the field's struct.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 typedef __SIZE_TYPE__ size_t;
 

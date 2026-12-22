@@ -17,13 +17,15 @@
 // names that is a definition or the library's: a program definition makes the
 // global the program's own, a library declaration keeps the rule, a
 // program 'extern' decides nothing, and when nothing decides the rule is kept.
+// A program's 'strlen' keeps the effect row of a declaration before it: the
+// types file's, or safec.h's off Apple's targets.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify=both,header %t/p.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify=both,types %t/p.c
 // RUN: %clang -fsafe-c -isystem %t/sys -fsyntax-only -Xclang -verify %t/plain.c
-// RUN: %clang -fsafe-c --target=arm64-apple-macosx -fsyntax-only -Xclang -verify %t/own.c
+// RUN: %clang -fsafe-c --target=arm64-apple-macosx -fsyntax-only -Xclang -verify=expected,norow %t/own.c
 // RUN: %clang -fsafe-c --target=x86_64-unknown-linux-gnu -nostdlibinc -fsyntax-only -Xclang -verify %t/own.c
-// RUN: %clang -fsafe-c -isystem %t/sys -DHEADER -fsyntax-only -Xclang -verify %t/own.c
+// RUN: %clang -fsafe-c -isystem %t/sys -DHEADER -fsyntax-only -Xclang -verify=expected,norow %t/own.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -DHEADER -fsyntax-only -Xclang -verify %t/own.c
 // RUN: %clang -fsafe-c --target=arm64-apple-macosx -fsyntax-only -Xclang -verify %t/own_proto.c
 // RUN: %clang -fsafe-c --target=arm64-apple-macosx -Wno-implicit-function-declaration -fsyntax-only -Xclang -verify %t/own_implicit.c
@@ -97,8 +99,8 @@ __unsafe __SIZE_TYPE__ strlen(const char *__null_terminated s) { struct W *_Unch
 int reads(struct S *p, const char *__null_terminated s) {
   if (p->n >= 0 && p->n < 4) {
     (void)strlen(s);
-    return p->a[p->n]; // expected-error {{Safe C cannot prove '0 <= p->n && p->n < 4'}} \
-                     // expected-note {{check it before the access}}
+    return p->a[p->n]; // norow-error {{Safe C cannot prove '0 <= p->n && p->n < 4'}} \
+                     // norow-note {{check it before the access}}
   }
   return 0;
 }

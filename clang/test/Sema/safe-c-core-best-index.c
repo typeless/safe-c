@@ -1,10 +1,8 @@
 // An index that starts as a constant and takes the loop's index on some of the
 // turns stays below the count: each path into the join bounds both.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare -mllvm -safe-c-ownership=false %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -mllvm \
+// RUN:   -safe-c-ownership=false %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 int step(void);
 
@@ -90,6 +88,6 @@ int starts_past(int *__counted_by(n) v, int n) {
   for (int i = 0; i < n; i++)
     if (step())
       best = i;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '0 <= best && best < n'
+  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'best < n'
   return v[best];
 }

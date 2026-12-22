@@ -1,10 +1,8 @@
 // A test saved in a flag, and one arm of a && at the end of a loop, give
 // what they tested where they held.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --implicit-check-not=error:
 
 int flag_equal(const unsigned char *__counted_by(n) p, unsigned long n,
                int mode) {

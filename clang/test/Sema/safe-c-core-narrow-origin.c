@@ -1,10 +1,8 @@
 // A pointer with bounds narrower than its object's keeps its address: it
 // differs from the object's start, so what follows the test is still checked.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --implicit-check-not=error:
 
 int moved_local(void) {
   int a[8] = {0};

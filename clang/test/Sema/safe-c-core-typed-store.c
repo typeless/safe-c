@@ -4,10 +4,8 @@
 // none. The old prover keeps the field across a store to the same field
 // through another pointer, which can be the same object.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 struct v {
   unsigned len, cap;
@@ -44,7 +42,7 @@ int same_field(struct ring *a, struct ring *__counted_by(n) arr, unsigned n,
   arr[k].head = 7;
   return small[a->head];
 }
-// COMPARE: compare lost subscript {{.*}}safe-c-core-typed-store.c:[[@LINE-2]]:10 'small[a->head]'
+// COMPARE: :[[@LINE-2]]:{{[0-9]+}}: error:
 
 int through_deref(struct ring *a, struct ring *b, int *__counted_by(4) small) {
   if (a->head >= 4)
@@ -52,7 +50,7 @@ int through_deref(struct ring *a, struct ring *b, int *__counted_by(4) small) {
   (*b).head = 7;
   return small[a->head];
 }
-// COMPARE: compare lost subscript {{.*}}safe-c-core-typed-store.c:[[@LINE-2]]:10 'small[a->head]'
+// COMPARE: :[[@LINE-2]]:{{[0-9]+}}: error:
 
 int whole_copy(struct ring *a, struct ring *b, struct ring *c,
                int *__counted_by(4) small) {

@@ -2,10 +2,8 @@
 // (design 27): an int stays across a pointer's store, a pointer across an
 // int's.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --implicit-check-not=error:
 
 #include <safec.h>
 struct in {

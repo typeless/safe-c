@@ -2,10 +2,8 @@
 // do not fit, so a result that is not null holds the whole product: with m a
 // constant, n is at most the largest object's bytes over m.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --check-prefix=COMPARE --implicit-check-not=error:
 
 #include "Inputs/safe-c-core-call-row-types.h"
 

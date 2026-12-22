@@ -1,9 +1,7 @@
 // An initializer of a struct whose _Invariant bounds 'field[]' is checked at
 // each element, and a store to an element at the value it stores.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not='compare lost' --implicit-check-not='compare gained' \
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
 // RUN:   --implicit-check-not=error:
 
 struct jpeg {

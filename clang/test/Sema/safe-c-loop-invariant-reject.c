@@ -107,7 +107,7 @@ int address_taken(unsigned n) {
   unsigned i = 0;
   unsigned *p = &i;
   while (n--) {
-    _Invariant(i <= 15); // expected-error {{Safe C keeps no facts on 'i'}}
+    _Invariant(i <= 15); // expected-error {{Safe C cannot prove 'i <= 15' on each arrival at this _Invariant}}
     *p = 0;
   }
   return (int)i;

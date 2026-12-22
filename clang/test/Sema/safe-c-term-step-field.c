@@ -96,7 +96,7 @@ void whole_copy(struct reader *r, struct reader *s) {
 void two_arrows(struct outer *o) {
   if (*o->in->p != 'a')
     return;
-  o->in->p++; // expected-error {{Safe C cannot prove 'o->in->p++' does not step past the terminator}}
+  o->in->p++;
 }
 
 void false_branch(struct reader *r) {
@@ -117,7 +117,7 @@ void local_struct(void) {
   struct reader s = {"ab", 0};
   if (*s.p == 0)
     return;
-  s.p++; // expected-error {{Safe C cannot prove 's.p++' does not step past the terminator}}
+  s.p++;
 }
 
 void unrelated_local(struct reader *r, const char *__null_terminated q) {
@@ -131,7 +131,7 @@ void step_kills_local(struct reader *r, const char *__null_terminated q) {
   if (*r->p == 0 || *q == 0)
     return;
   r->p++;
-  q++; // expected-error {{Safe C cannot prove 'q++' does not step past the terminator}}
+  q++;
 }
 
 void loop_head(struct reader *r) {

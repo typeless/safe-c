@@ -1,10 +1,8 @@
 // A terminated result keeps its terminator, in the array it points into and in
 // the array the call was given.
-// RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
+// expected-no-diagnostics
 
 #include <safec.h>
 typedef __SIZE_TYPE__ size_t;
@@ -31,10 +29,8 @@ static size_t copy(char *__counted_by(size) restrict dest,
 int copies(void) {
   char a[8] = "x", b[8];
   copy(b, a, sizeof b);
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
   return take_string(b) + take_string(a);
 }
-// CHECK: compare gained term-from-indexable {{.*}}:[[@LINE-2]]:39
 
 int finds(void) {
   char a[8] = "x";

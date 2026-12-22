@@ -1,10 +1,8 @@
 // A pointer that differs between a join's arms keeps its offset and its size
 // as counts of what it points to, related to the function's integers.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare -mllvm -safe-c-ownership=false %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -mllvm \
+// RUN:   -safe-c-ownership=false %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 typedef __SIZE_TYPE__ size_t;
 char *_Nullable __sized_by_or_null(size) resize(size_t size);

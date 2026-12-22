@@ -1,8 +1,13 @@
 #!/bin/bash
-R=$(cd "$(dirname "$0")" && pwd); F=$(cd "$R/../.." && pwd); C=${CLANG:-$F/build.noindex/bin/clang}; SDK=$(xcrun --show-sdk-path)
-[ -x "$C" ] || { echo "compare-census: no compiler at $C" >&2; exit 1; }
-O=$(mktemp -d); N=$(sysctl -n hw.ncpu)
-export C F O
+if [ $# -ne 2 ]; then
+  echo "usage: compare-census.sh OLD_CLANG NEW_CLANG" >&2
+  exit 1
+fi
+R=$(cd "$(dirname "$0")" && pwd); F=$(cd "$R/../.." && pwd); C=$1; SDK=$(xcrun --show-sdk-path)
+for X in "$1" "$2"; do
+  [ -x "$X" ] || { echo "compare-census: no compiler at $X" >&2; exit 1; }
+done
+O=$(mktemp -d)
 python3 - "$F" "$O" "$SDK" "$R/compare-census-tus.txt" "$("$C" -print-resource-dir)" >"$O/jobs" <<'PY' || exit 1
 import glob, os, re, shlex, subprocess, sys
 F, O, SDK, TUS, RES = sys.argv[1:]
@@ -17,8 +22,6 @@ def bundles(path):
     parts = re.split(r'^//// ', open(path).read(), flags=re.M)[1:]
     return [(p[:p.index('\n')], p[p.index('\n') + 1:]) for p in parts]
 for f in sorted(glob.glob(F + '/clang/test/Sema/safe-c-*.c')):
-    if '/safe-c-core-' in f:
-        continue
     lines = open(f).read().splitlines()
     cmd, cur = None, ''
     for l in lines:
@@ -75,61 +78,32 @@ for b in sorted(glob.glob(corpus + '/*.txt')):
         write(p, body)
         job('corpus', rel, driver + std + [p])
 PY
-for own in false true; do
-  mkdir -p "$O/$own"
-  awk '{print NR "\t" $0}' "$O/jobs" | tr '\n' '\0' | xargs -0 -n1 -P "$N" bash -c '
-    IFS=$'"'"'\t'"'"' read -ra a <<<"$1"
-    cd "$F" && "$C" "${a[@]:3}" -mllvm -safe-c-ownership='"$own"' -mllvm -safe-c-core-compare=true >"$O/'"$own"'/${a[0]}.out" 2>&1 </dev/null
-    printf "%s\t%s\t%s\t%s\n" "${a[0]}" "${a[1]}" "${a[2]}" "$?"' _ >"$O/$own.status"
-done
-python3 - "$O" "$F" <<'PY'
-import collections, os, re, sys
-O, F = sys.argv[1:]
-kinds = ['subscript', 'deref', 'member', 'to-single', 'to-indexable', 'indexable-arith', 'bounds-check', 'flex-count', 'ctype',
-         'term-step', 'term-assign', 'term-from-indexable', 'pre', 'post', 'inv-write', 'inv-init', 'loop-inv']
-groups = ['lit', 'ports', 'holes', 'corpus']
-def norm(s):
-    return s.replace(O + '/src/', '').replace(F + '/', '')
-print('outputs in', O)
+python3 - "$O" "$F" "$1" "$2" <<'PY'
+import collections, concurrent.futures, os, re, subprocess, sys
+O, F, OLD, NEW = sys.argv[1:]
+MESSAGE = re.compile(r': (error|note|warning|fatal error): |Stack dump|Assertion ')
+jobs = [line.rstrip('\n').split('\t') for line in open(O + '/jobs')]
+
+def messages(clang, args, own):
+    ran = subprocess.run([clang] + args + ['-mllvm', '-safe-c-ownership=' + own], cwd=F, capture_output=True,
+                         text=True, errors='replace', stdin=subprocess.DEVNULL)
+    return ran.returncode, collections.Counter(l for l in ran.stderr.split('\n') if MESSAGE.search(l))
+
+def compared(job, own):
+    return messages(OLD, job[2:], own), messages(NEW, job[2:], own)
+
 for own in ['false', 'true']:
-    lost = collections.defaultdict(collections.Counter)
-    other, kinds_lines, crashes, ran = [], [], [], collections.Counter()
-    for line in open(f'{O}/{own}.status'):
-        i, group, name, rc = line.rstrip('\n').split('\t')
-        ran[group] += 1
-        text = open(f'{O}/{own}/{i}.out', errors='replace').read()
-        if int(rc) >= 128 or re.search(r'PLEASE submit|Assertion .* failed|UNREACHABLE|frontend command failed due to signal', text):
-            crashes.append(f'{group} {name} rc={rc}')
-        for l in text.splitlines():
-            f = l.split()
-            if f[:1] != ['compare'] or len(f) < 3:
-                continue
-            if f[1] == 'lost':
-                lost[group][f[2]] += 1
-            elif f[1] == 'kinds':
-                kinds_lines.append((group, name, norm(l)))
-            else:
-                other.append((group, f[1], f[2], f'{group} {name}: {norm(l)}'))
-    print(f'\n== ownership={own}: lost keys by kind ==')
-    print('| kind | ' + ' | '.join(groups) + ' |')
-    print('|---' * (len(groups) + 1) + '|')
-    for k in kinds + sorted({k for g in groups for k in lost[g]} - set(kinds)):
-        print(f'| {k} | ' + ' | '.join(str(lost[g][k]) for g in groups) + ' |')
-    print('| total | ' + ' | '.join(str(sum(lost[g].values())) for g in groups) + ' |')
-    print('| TUs run | ' + ' | '.join(str(ran[g]) for g in groups) + ' |')
-    print(f'\n== ownership={own}: keys that are not lost: {len(other)} ==')
-    for (group, difference, kind), c in sorted(collections.Counter(o[:3] for o in other).items()):
-        print(f'  {group} {difference} {kind}: {c}')
-    print('\n'.join(o[3] for o in other))
-    print(f'\n== ownership={own}: crashes: {len(crashes)} ==')
-    print('\n'.join(crashes))
-    missing = []
-    for group, name, l in kinds_lines:
-        m = re.search(r" old=(\S+) new=(\S+)$", l)
-        old = collections.Counter(k for k in m.group(1).split(',') if k != '-')
-        new = collections.Counter(k for k in m.group(2).split(',') if k != '-')
-        if set(old) - set(new):
-            missing.append(f'{group} {name}: {l}')
-    print(f'\n== ownership={own}: kinds lines: {len(kinds_lines)}; where the core lacks a kind the old prover has: {len(missing)} ==')
-    print('\n'.join(missing))
+    counts = collections.Counter()
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool, open(f'{O}/{own}.txt', 'w') as out:
+        for (group, name, *_), (old, new) in zip(jobs, pool.map(lambda job: compared(job, own), jobs)):
+            counts['same' if old == new else 'newly rejected' if old[0] == 0 != new[0] else
+                   'newly accepted' if old[0] != 0 == new[0] else 'other messages'] += 1
+            if new[0] not in (0, 1):
+                counts['crash'] += 1
+            if old != new:
+                print('##', group, name, old[0], new[0], file=out)
+                for mark, only in ('-', old[1] - new[1]), ('+', new[1] - old[1]):
+                    for line in only.elements():
+                        print(mark, line, file=out)
+    print(f'ownership={own}:', ', '.join(f'{k} {n}' for k, n in sorted(counts.items())), f'({O}/{own}.txt)')
 PY

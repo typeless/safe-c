@@ -25,6 +25,12 @@ The user's decisions that open it, 2026-12-16, verbatim:
 The last two reopen cir-prover.md's Decision for the prover's input
 language only; R-model (C4 below) stays.
 
+Since 2026-12-22 this prover is the only one (Cut-over, under Decisions).
+Below, "the old prover", SemaSafeCBounds.cpp and .h, and the options
+`-safe-c-core-compare`, `-safe-c-core-report` and `-safe-c-bounds-census`
+name what was removed then; 356b114 is the last commit that has them.
+safe-c-core-compare.c is now safe-c-core-verdicts.c.
+
 ## Problem
 
 Of the 19 soundness faults the soundness map lists, 13 were a syntax
@@ -2554,6 +2560,51 @@ itself is the `term-assign` check's.
 
 ## Decisions
 
+Cut-over, 2026-12-22 (design 32). The old prover is removed; the core's
+verdicts go to CodeGen (`ASTContext::SafeCBoundsVerdicts`) and give the
+errors (SemaSafeCReport.cpp). A `Check` names the AST nodes its error
+needs: `Atom`, the conjunct of a contract; `Element`, the initializer
+value an each-element invariant was checked of; `Exit`, where a `_Post`
+was checked. A failed check's `Outcome` says which side failed, set in the
+last pass, so a proven check costs nothing more. Design attorney
+OVER-BUILT: three bools for the failure became the one `Outcome`, and
+the design had not said who reports the errors that come from no verdict
+nor who checks a global's initializer (SemaSafeCReport.cpp does both). It
+also charged `Exit`, which a parent lookup finds from a returned
+expression; kept, since a `_Post` is also checked at `return;` and at the
+end of a body, which have no such expression. The loop invariant's error
+"keeps no facts on this operand" is gone: the core proves some of those
+conditions, and the plain error covers the rest.
+
+Three faults found while the tests moved over:
+- An arm of `&&`, `||` or `?:` that is a call with a counted buffer never
+  reached the join, which kept its first value: `a[f && rd(s, 4)]` was
+  proven with `rd` returning 1000. The join was keyed by an expression the
+  CFG does not list. The lowering now asserts that each arm has a value.
+  The fuzz test's shape `arms` finds the fault: 7 findings in 12 programs
+  before the fix, none after.
+- `return f && fgets(s, n, f) != 0;` lost `_Post(return == 0 ||
+  _Terminated(s))`. A call's conditional terminator now goes through a
+  join: at each arm the joined value is 0, or the arm carries the
+  condition for the value it holds. This is a case split on the arm taken,
+  so no Lean rule is new. safe-c-core-post-terminated.c.
+- `_Post(n >= 1)` on a parameter written in `__unsafe` code was not checked
+  against the written value. safe-c-core-post-exit.c.
+
+A fourth, from the review: the core assumes a failed check once it is
+reported, but a failure in a system header is not reported. With
+`-Wsystem-headers` such a function is analysed, so an access after a failed
+`_Pre` there lost its run-time check. A failure in a system header is now
+not assumed. safe-c-system-header-unproven.c.
+
+Verdicts that changed and are accepted: a program with an unsequenced
+write and read (undefined in C) is now refused in four places of
+safe-c-core-unsequenced.c; a check inside a VLA's `sizeof` or `typeof`
+gives its own error; some checks the old prover refused are proven.
+Tests of the prover are the lit tests, `ports/bounds-fuzz.py` and
+`ports/alias-fuzz.sh`. `ports/compare-census.sh OLD NEW` compares the
+messages of two compilers over the tests, ports and corpus.
+
 Surface comparison, 2026-12-17 (design 10, trigger (c): which kept
 places a `call ... writes errno` erases). Candidates: S, erase a field
 place no wider than an `int`; O, the old prover's rule, erase `*p`
@@ -3310,9 +3361,10 @@ switch and run with no error. Limits: a program runs with one input, and the
 37 jobs from the ports and the tests were not run this way.
 
 The fuzz test, `ports/bounds-fuzz.py`: run it for each change of the prover.
-Random programs of seven shapes (pointers of one or two arrays, a sized
+Random programs of eight shapes (pointers of one or two arrays, a sized
 allocation with mixed integer types, end pointers, flags, loop counters,
-structs, and indexes kept in memory that another pointer may change) are
+structs, indexes kept in memory that another pointer may change, and calls as
+arms of `&&`, `||` and `?:`) are
 checked, then built with runtime bounds checks and run with 40 inputs for each
 function. A run that stops at a line the prover accepts is a finding. The
 refused accesses are then taken out and the rest is tested again, since a run

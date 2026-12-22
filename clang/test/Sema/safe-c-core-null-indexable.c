@@ -2,9 +2,7 @@
 // bounds are null too: the check is that the pointer is null or not below its
 // start.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not='compare lost' --implicit-check-not='compare gained' \
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
 // RUN:   --implicit-check-not=error:
 
 int *_Nullable __counted_by_or_null(n) counted_result(int n);

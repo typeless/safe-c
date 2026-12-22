@@ -136,7 +136,8 @@ holds on the path that compares it and never on the path through the
 grow call, and a `_Post` names only parameters and `return`, not fields
 reached through them (static-bounds.md, Conditions).
 
-Each change is census-only, behind `-safe-c-bounds-census`, and keeps the
+(The option was removed 2026-12-22 with the old prover.) Each change is
+census-only, behind `-safe-c-bounds-census`, and keeps the
 errors equal with the option on and off.
 
 ### Phase 0 result (2026-12-14, at 7e72ccc)

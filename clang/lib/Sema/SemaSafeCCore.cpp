@@ -13,7 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SemaSafeCCore.h"
-#include "SemaSafeCBounds.h"
+#include "SemaSafeCReport.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
@@ -85,7 +85,7 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
 }
 
 /// No object holds more bytes, the old prover's premise for a counted
-/// parameter's count (SemaSafeCBounds.cpp's entry facts).
+/// parameter's count.
 constexpr uint64_t LargestObjectBytes = uint64_t(1) << 61;
 
 class Lowering {
@@ -231,6 +231,10 @@ public:
     for (const CFGBlock *B : Order)
       if (BlockOf.count(B) && Done.insert(B).second)
         lowerBlock(*B);
+    assert(
+        llvm::all_of(JoinOfArm,
+                     [&](const auto &Of) { return Values.count(Of.first); }) &&
+        "an arm no block lowered leaves its join's slot unset");
     return std::move(F);
   }
 
@@ -733,6 +737,13 @@ private:
                ? BCO->getOpaqueValue()
                : nullptr;
   }
+  /// The expression of an arm that a CFG element lowers.
+  static const Expr *armElement(const Expr *Arm) {
+    Arm = Arm->IgnoreParens();
+    while (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(Arm))
+      Arm = MSE->getWrappedExpr()->IgnoreParens();
+    return Arm;
+  }
   void addJoin(const Stmt *St) {
     const auto *E = dyn_cast<Expr>(St);
     if (!E || E->getType()->isVoidType())
@@ -749,21 +760,18 @@ private:
           Operands.push_back(Inner->getRHS());
         }
       }
-      const Expr *Last = BO->getRHS()->IgnoreParens();
+      const Expr *Last = armElement(BO->getRHS());
       for (const auto *Inner = dyn_cast<BinaryOperator>(Last);
            Inner && Inner->isLogicalOp();
            Inner = dyn_cast<BinaryOperator>(Last))
-        Last = Inner->getRHS()->IgnoreParens();
+        Last = armElement(Inner->getRHS());
       JoinOfArm[Last] = E;
     } else if (const auto *CO = dyn_cast<AbstractConditionalOperator>(E)) {
       slotFor(E, E->getType());
       for (const Expr *Arm : {CO->getTrueExpr(), CO->getFalseExpr()}) {
         if (Arm == conditionKept(CO))
           continue;
-        Arm = Arm->IgnoreParens();
-        while (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(Arm))
-          Arm = MSE->getWrappedExpr()->IgnoreParens();
-        JoinOfArm[Arm] = E;
+        JoinOfArm[armElement(Arm)] = E;
       }
     }
   }
@@ -3169,11 +3177,11 @@ private:
       const bool Noescape = (FD && I < FD->getNumParams() &&
                              FD->getParamDecl(I)->hasAttr<NoEscapeAttr>()) ||
                             Proto->getExtParameterInfo(I).isNoEscape();
-      if ((Noescape && (RT->isVoidType() || RT->isArithmeticType())) ||
-          Borrows ||
-          (PT->getPointeeType().isConstQualified() &&
-           (PlainResult || ConstResult)))
+      if ((Noescape && (RT->isVoidType() || RT->isArithmeticType())) || Borrows)
         Uses[I].Address = ArgAddress::Dropped;
+      else if (PT->getPointeeType().isConstQualified() &&
+               (PlainResult || ConstResult))
+        Uses[I].Address = ArgAddress::ReadOnly;
       if (!Rows.empty() || PT->getPointeeType().isConstQualified())
         Uses[I].Stores = ArgStores::None;
     }
@@ -4245,14 +4253,20 @@ struct GuardedLE {
   }
 };
 
-/// A 0 that a call wrote in the first End bytes of an object, unless its
-/// result, Result, is below 0 (Lt) or is 0 (Eq) (design 20).
-struct Unless {
+/// Where the object at Origin holds a 0 that a call wrote: unless Result, the
+/// call's result or a value that is 0 where that one says there is none, is
+/// below 0 (Lt) or is 0 (Eq) (design 20).
+struct ZeroUnless {
+  unsigned Origin;
   Cmp Kind;
   unsigned Result;
-  Term End;
-  bool operator==(const Unless &O) const {
-    return Kind == O.Kind && Result == O.Result && End == O.End;
+  bool operator<(const ZeroUnless &O) const {
+    return std::tie(Origin, Kind, Result) <
+           std::tie(O.Origin, O.Kind, O.Result);
+  }
+  bool operator==(const ZeroUnless &O) const {
+    return std::tie(Origin, Kind, Result) ==
+           std::tie(O.Origin, O.Kind, O.Result);
   }
 };
 
@@ -4263,16 +4277,16 @@ using WhereSets = std::map<std::pair<unsigned, Cmp>, std::optional<Facts>>;
 /// What the prover knows where a block is reached: the operand each held cell
 /// of a non-escaped slot holds, the facts, the registers a test against 0
 /// shows not 0 (c9's non-null pointers, and integers: Lean's Cond.ne r 0),
-/// the origins whose object holds a 0 unless a result says not, the terms an
-/// assume read through a held cell gave bytes (null or that many, until NotZero
-/// shows them non-null), the comparisons that hold where a guard is non-null,
-/// the byte loaded from or stored to the address in a register with no store or
-/// call since, and Where.
+/// the bytes from an origin that hold a 0 unless a result says not, the terms
+/// an assume read through a held cell gave bytes (null or that many, until
+/// NotZero shows them non-null), the comparisons that hold where a guard is
+/// non-null, the byte loaded from or stored to the address in a register with
+/// no store or call since, and Where.
 struct State {
   std::map<Place, Term> Cells;
   Facts Bounds;
   std::set<unsigned> NotZero;
-  std::map<unsigned, Unless> CallZeros;
+  std::map<ZeroUnless, Term> CallZeros;
   std::map<unsigned, Term> SizedBy;
   std::vector<GuardedLE> Guarded;
   std::map<unsigned, Term> Bytes;
@@ -4295,7 +4309,7 @@ class Prover {
   const Function &F;
   const ASTContext &Ctx;
   /// The registers after F's that hold the ZeroPlace count each instruction
-  /// that shows a 0 defines (design 31).
+  /// that shows or asks for a 0 defines (design 31).
   const llvm::DenseMap<const void *, unsigned> Ghosts;
   unsigned NumRegs;
   std::vector<Value> Values;
@@ -4324,7 +4338,8 @@ class Prover {
   /// Whether an address of each slot may outlive the instructions that take a
   /// register with it: a call given one without keeping it does not count.
   std::vector<bool> Retained;
-  /// The block and the instruction of each store and call that makes it so.
+  /// The block and the instruction of each store and call that may leave a
+  /// copy of each slot's address, a pointer to const included.
   struct Keeper {
     unsigned Block;
     const Instruction *At;
@@ -4385,7 +4400,6 @@ class Prover {
   std::vector<std::optional<std::pair<PointerValue, PointerValue>>> OneAddress;
   /// The shift each register names, for the thresholds of a comparison with it.
   std::vector<std::optional<Shift>> Shifted;
-  /// Whether some check asks for a terminator.
   /// The operand each call that returns its argument returns.
   llvm::DenseMap<unsigned, Operand> ReturnedFrom;
   llvm::DenseMap<unsigned, std::array<unsigned, 3>> CarriedBounds;
@@ -4489,7 +4503,8 @@ public:
                  A && std::holds_alternative<Terminated>(A->Fact))
           At = &A->Fact;
         else if (const auto *C = std::get_if<Check>(&I);
-                 C && std::holds_alternative<Terminated>(C->Fact))
+                 C && (std::holds_alternative<Terminated>(C->Fact) ||
+                       std::holds_alternative<TerminatedUnless>(C->Fact)))
           At = &C->Fact;
         if (At)
           Of.try_emplace(At, unsigned(F.Regs.size() + Of.size()));
@@ -4685,12 +4700,12 @@ private:
         }
     }
     std::optional<Keeper> Here;
-    auto Leaves = [&](const Operand &O, bool Kept = true) {
+    auto Leaves = [&](const Operand &O, ArgAddress Use = ArgAddress::Kept) {
       if (const auto *R = std::get_if<Reg>(&O))
         for (unsigned Sl : SlotsOf[R->Id]) {
           Escaped[Sl] = true;
-          Retained[Sl] = Retained[Sl] || Kept;
-          if (Kept && Here)
+          Retained[Sl] = Retained[Sl] || Use == ArgAddress::Kept;
+          if (Here && (Use == ArgAddress::Kept || Use == ArgAddress::ReadOnly))
             KeptAt[Sl].push_back(*Here);
         }
     };
@@ -4701,11 +4716,9 @@ private:
         if (const auto *X = std::get_if<Store>(&I))
           Leaves(X->Value);
         else if (const auto *X = std::get_if<Call>(&I))
-          for (unsigned K = 0; K < X->Args.size(); ++K) {
-            const bool Kept =
-                K >= X->Uses.size() || X->Uses[K].Address == ArgAddress::Kept;
-            Leaves(X->Args[K], Kept);
-          }
+          for (unsigned K = 0; K < X->Args.size(); ++K)
+            Leaves(X->Args[K],
+                   K < X->Uses.size() ? X->Uses[K].Address : ArgAddress::Kept);
       }
       Here.reset();
       if (const auto *R = std::get_if<Ret>(&B.Term); R && R->Value)
@@ -5594,7 +5607,8 @@ private:
       return Of.count(Byte.first) || Is(Byte.second);
     });
     EraseIf(S->CallZeros, [&](const auto &Z) {
-      return Of.count(Z.first) || Of.count(Z.second.Result) || Is(Z.second.End);
+      return Of.count(Z.first.Origin) || Of.count(Z.first.Result) ||
+             Is(Z.second);
     });
     llvm::erase_if(S->Guarded, [&](const GuardedLE &G) {
       return Of.count(G.Guard) || Is(G.LHS) || Is(G.RHS);
@@ -5688,8 +5702,8 @@ private:
   }
   void endZeros(const MayWrite &W) {
     for (auto It = S->CallZeros.begin(); It != S->CallZeros.end();)
-      It = writes(W, ZeroPlace{It->first}) ? S->CallZeros.erase(It)
-                                           : std::next(It);
+      It = writes(W, ZeroPlace{It->first.Origin}) ? S->CallZeros.erase(It)
+                                                  : std::next(It);
   }
   bool writes(const MayWrite &W, const Place &P) const {
     if (const auto *Z = std::get_if<ZeroPlace>(&P)) {
@@ -6773,6 +6787,29 @@ private:
     if (auto G = Ghosts.find(&I); G != Ghosts.end())
       holdsZeroAt(I.Address, G->second);
   }
+  /// A call that wrote a 0 wherever V is not 0 leaves V to say so too.
+  void zerosUnless(unsigned V) {
+    if (S->CallZeros.empty())
+      return;
+    const std::optional<State> E = stateWhere(Cmp::Ne, Term(V));
+    llvm::SmallVector<std::pair<ZeroUnless, Term>, 2> Said;
+    for (const auto &[Z, End] : S->CallZeros)
+      if (!E || wrote(*E, Z))
+        Said.push_back({{Z.Origin, Cmp::Eq, V}, End});
+    S->CallZeros.insert(Said.begin(), Said.end());
+  }
+  /// The state here where V K 0, or none where it cannot be.
+  std::optional<State> stateWhere(Cmp K, const Term &V) {
+    State E = *S;
+    const Term None(llvm::APInt(ProofBits, 0));
+    if (!compare(E, K, V, None) ||
+        !assume(E, S->Where, K, V, None, BlockComparisons::Followed))
+      return std::nullopt;
+    if (const auto *Var = std::get_if<unsigned>(&V);
+        Var && K == Cmp::Ne && !notZero(E, *Var))
+      return std::nullopt;
+    return E;
+  }
   void storeValue(const Store &I) {
     S->Bytes.clear();
     holdsByte(I.Address, I.Type, I.Value);
@@ -6790,6 +6827,7 @@ private:
                   : std::nullopt;
           S->Where[{*Var, K}] = std::move(Set);
         }
+        zerosUnless(*Var);
       }
     const auto *A = std::get_if<Reg>(&I.Address);
     if (!A) {
@@ -6938,9 +6976,9 @@ private:
       return;
     }
     for (auto It = S->CallZeros.begin(); It != S->CallZeros.end();) {
-      const std::optional<unsigned> Sl = slotNamed(It->first);
+      const std::optional<unsigned> Sl = slotNamed(It->first.Origin);
       It = keepsZeros(I, Sl,
-                      It->second.Kind == Cmp::Eq
+                      It->first.Kind == Cmp::Eq
                           ? !Sl || Retained[*Sl]
                           : std::holds_alternative<WritesAny>(I.Writes))
                ? std::next(It)
@@ -6966,8 +7004,8 @@ private:
           At ? positionOf(*S, *At) : std::nullopt;
       auto End = P ? EndOf.find(P->Id) : EndOf.end();
       if (Var && Pos && atStart(Pos->Bounds) && End != EndOf.end())
-        S->CallZeros.insert_or_assign(Pos->Zero.Origin,
-                                      Unless{T->Unless, *Var, End->second});
+        S->CallZeros.insert_or_assign(
+            ZeroUnless{Pos->Zero.Origin, T->Unless, *Var}, End->second);
       return;
     }
     if (const auto *T = std::get_if<Terminated>(&Fact)) {
@@ -7144,12 +7182,23 @@ private:
   /// follows only checks that passed. One in __unsafe code is not reported.
   void inst(const Check &I) {
     Steps = Recording ? LinearBudget : UnsettledBudget;
-    const bool Holds = proves(I.Fact);
+    const bool Holds = proves(I.Fact) || provesWhereNotExcused(I.Fact);
     Steps = LinearBudget;
     if (Recording)
       Outcomes[&I] = Holds ? Outcome::Proven : failure(I.Fact);
-    if (!Holds && !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()))
+    if (!Holds && !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()) &&
+        !Sem.getSourceManager().isInSystemHeader(I.E->getExprLoc()))
       passed(I.Fact);
+  }
+  /// Fact asks for a 0 unless a result says not, and there is one wherever the
+  /// result does not say so.
+  bool provesWhereNotExcused(const Cond &Fact) {
+    const auto *T = std::get_if<TerminatedUnless>(&Fact);
+    const std::optional<Term> R = T && S ? term(T->Result) : std::nullopt;
+    if (!R || S->CallZeros.empty())
+      return false;
+    const std::optional<State> E = stateWhere(negation(T->Unless), *R);
+    return !E || terminatedByCall(*E, T->Pointer);
   }
   /// Why the state does not prove Fact.
   Outcome failure(const Cond &Fact) const {
@@ -7498,10 +7547,10 @@ private:
         Add(At);
         AddTerm(Byte);
       }
-      for (const auto &[Origin, Z] : A->CallZeros) {
-        Add(Origin);
+      for (const auto &[Z, End] : A->CallZeros) {
+        Add(Z.Origin);
         Add(Z.Result);
-        AddTerm(Z.End);
+        AddTerm(End);
       }
     }
     while (!Work.empty()) {
@@ -8208,14 +8257,32 @@ private:
           }))
         J.Bytes.insert(Entry);
     for (const auto &Entry : Arms[0]->CallZeros)
-      if (!isNameOf(B, Term(Entry.first)) &&
-          !isNameOf(B, Term(Entry.second.Result)) &&
-          !isNameOf(B, Entry.second.End) &&
-          llvm::all_of(Arms, [&](const State *A) {
+      if (!isNameOf(B, Term(Entry.first.Origin)) &&
+          !isNameOf(B, Term(Entry.first.Result)) &&
+          !isNameOf(B, Entry.second) && llvm::all_of(Arms, [&](const State *A) {
             auto It = A->CallZeros.find(Entry.first);
             return It != A->CallZeros.end() && It->second == Entry.second;
           }))
         J.CallZeros.insert(Entry);
+    auto NoneOrWritten = [](const State &A, const Term &Held, unsigned Origin,
+                            const Term &End) {
+      if (const auto *K = std::get_if<llvm::APInt>(&Held); K && K->isZero())
+        return true;
+      const auto *V = std::get_if<unsigned>(&Held);
+      return llvm::any_of(A.CallZeros, [&](const auto &Z) {
+        return Z.first.Origin == Origin && Z.second == End && V &&
+               Z.first.Kind == Cmp::Eq && Z.first.Result == *V;
+      });
+    };
+    for (const State *From : Arms)
+      for (const auto &[Z, End] : From->CallZeros)
+        if (!isNameOf(B, Term(Z.Origin)) && !isNameOf(B, End))
+          for (const Phi &P : Phis)
+            if (llvm::all_of(
+                    llvm::seq<unsigned>(0, Arms.size()), [&](unsigned I) {
+                      return NoneOrWritten(*Arms[I], P.Held[I], Z.Origin, End);
+                    }))
+              J.CallZeros.insert({{Z.Origin, Cmp::Eq, P.Name}, End});
     for (const auto &Entry : Arms[0]->SizedBy)
       if (!isNameOf(B, Entry.first) && !isNameOf(B, Entry.second) &&
           llvm::all_of(Arms, [&](const State *A) {
@@ -8871,20 +8938,24 @@ private:
   }
   /// P points to the start of an object, and has at least as many bytes as
   /// those a call wrote a 0 in, with the call's result here one that says so.
-  bool terminatedByCall(const Operand &P) const {
+  bool terminatedByCall(const State &St, const Operand &P) const {
     const std::optional<Term> T = term(P);
-    const std::optional<Position> At = T ? positionOf(*S, *T) : std::nullopt;
-    auto It = At ? S->CallZeros.find(At->Zero.Origin) : S->CallZeros.end();
-    if (It == S->CallZeros.end() || !atStart(At->Bounds))
+    const std::optional<Position> At = T ? positionOf(St, *T) : std::nullopt;
+    if (!At || !atStart(At->Bounds))
       return false;
-    const Unless &U = It->second;
-    const llvm::APInt None(ProofBits, 0), One(ProofBits, 1);
     const std::optional<Measured> Size =
-        measured(*S, At->Bounds, Measure::Size, One);
-    return Size && provesAtMost(*S, U.End, Size->Base, Size->Shift) &&
-           ((U.Kind == Cmp::Eq && S->NotZero.count(U.Result)) ||
-            provesLE(*S, None, Term(U.Result),
-                     U.Kind == Cmp::Eq ? None - One : None));
+        measured(St, At->Bounds, Measure::Size, llvm::APInt(ProofBits, 1));
+    return Size && llvm::any_of(St.CallZeros, [&](const auto &Z) {
+             return Z.first.Origin == At->Zero.Origin && wrote(St, Z.first) &&
+                    provesAtMost(St, Z.second, Size->Base, Size->Shift);
+           });
+  }
+  /// St shows that the result Z names says a call wrote the 0.
+  bool wrote(const State &St, const ZeroUnless &Z) const {
+    const llvm::APInt None(ProofBits, 0), One(ProofBits, 1);
+    return (Z.Kind == Cmp::Eq && St.NotZero.count(Z.Result)) ||
+           provesLE(St, None, Term(Z.Result),
+                    Z.Kind == Cmp::Eq ? None - One : None);
   }
   bool proves(const Cond &C) const {
     if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
@@ -8934,8 +9005,8 @@ private:
     if (const auto *Two = std::get_if<Apart>(&C))
       return S && pointApart(Two->P, Two->Q);
     if (const auto *T = std::get_if<Terminated>(&C))
-      return S && (terminatedByCall(T->Pointer) || endsAtHeldZero(T->Pointer) ||
-                   endsAtZero(T->Pointer));
+      return S && (terminatedByCall(*S, T->Pointer) ||
+                   endsAtHeldZero(T->Pointer) || endsAtZero(T->Pointer));
     const Compare &Cm = std::get<Compare>(C);
     std::optional<Term> X = term(Cm.LHS), Y = term(Cm.RHS);
     if (!X || !Y || !S)

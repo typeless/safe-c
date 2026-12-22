@@ -2,9 +2,8 @@
 // zero-filled elements included; a table that can be written, is volatile, or
 // has no initializer here gives no range.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not=compare --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --implicit-check-not=error:
 
 static const unsigned char order[4] = {3, 2, 1, 0};
 static const short extra[3] = {0, 5, 13};

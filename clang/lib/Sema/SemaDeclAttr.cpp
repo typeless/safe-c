@@ -11,7 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
-#include "SemaSafeCBounds.h"
+#include "SemaSafeCReport.h"
 #include "TreeTransform.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTConsumer.h"
@@ -754,7 +754,7 @@ static bool checkFunctionConditionAttr(Sema &S, Decl *D, const ParsedAttr &AL,
 }
 
 /// Safe C's _Pre, _Post and _Invariant: the condition is checked to be one the
-/// prover can read (SemaSafeCBounds.cpp) before the attribute is kept.
+/// prover can read (SemaSafeCCore.cpp) before the attribute is kept.
 static void handleSafeCContractAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
   Expr *Cond = AL.getArgAsExpr(0);
   SafeCContractKind K =

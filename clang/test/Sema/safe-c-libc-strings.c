@@ -3,10 +3,9 @@
 // bounds passed to it goes through the checked conversion.
 // RUN: %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c -fsafe-c-bounds=runtime -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
-// RUN: %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --allow-empty --implicit-check-not=lost \
-// RUN:   --implicit-check-not=gained --implicit-check-not=error:
+// RUN: %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c \
+// RUN:   -fbounds-safety -fnullability-safety -fnullability-default=nonnull -include \
+// RUN:   safec.h %s 2>&1 | FileCheck %s --allow-empty --implicit-check-not=error:
 // expected-no-diagnostics
 
 typedef __SIZE_TYPE__ size_t;

@@ -1,10 +1,8 @@
 // A terminator stays known at the position it was found, through stores that
 // cannot reach it, and a write that may reach it forgets it.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --implicit-check-not=error:
 
 #include "Inputs/safe-c-static-bounds-libc-types.h"
 
@@ -202,8 +200,6 @@ int set_somewhere(int j, int i) {
   char a[8];
   char *p = a + (j & 3);
   p[i & 3] = 0;
-  // CHECK: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
-  // CHECK: compare gained term-from-indexable {{.*}}:[[@LINE+1]]:13
   return st(a);
 }
 

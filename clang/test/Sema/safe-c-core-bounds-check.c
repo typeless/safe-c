@@ -3,9 +3,8 @@
 // reads the pointer's bounds, and the core checks each conjunct as the
 // window it states, so the prover's window test proves it.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -38,7 +37,7 @@ void fill_prefix(void) {
 
 void fill_past_end(void) {
   int a[4] = {0};
-  // COMPARE: safe-c-core-bounds-check.c:[[@LINE+1]]:3: error: Safe C cannot prove the buffer passed to 'fill'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove the buffer passed to 'fill' holds as much as the size or count passed with it
   fill(a + 1, 4);
 }
 
@@ -76,6 +75,7 @@ void fill_wide(int *__counted_by(n) b, __int128 n);
 
 void fill_wide_count(void) {
   int a[4] = {0};
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove the buffer passed to 'fill_wide' holds as much as the size or count passed with it
   fill_wide(a, ((__int128)1 << 64) + 4);
 }
 
@@ -85,7 +85,6 @@ int *_Nullable one_or_null(void);
 // CHECK: assume bounds_or_null([[R:%[0-9]+]], 4) single
 // CHECK: check bounds_or_null([[R]], 0) bounds-check 'fill_or_null(one_or_null(), 1)'
 void pass_maybe_null(void) {
-  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:3 'fill_or_null(one_or_null(), 1)'
   fill_or_null(one_or_null(), 1);
 }
 
@@ -93,14 +92,14 @@ void pass_maybe_null(void) {
 // CHECK: check bounds_or_null({{%[0-9]+}}, 0) bounds-check 'fill_or_null(q, k)'
 void pass_null(int k) {
   int *_Nullable q = 0;
-  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:3 'fill_or_null(q, k)'
   fill_or_null(q, k);
 }
 
 struct tail { char pad[64]; int x; };
 
 int *field_of_nullable(struct tail *_Nullable t) {
-  // COMPARE: compare lost to-single {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:10 '&t->x'
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove '&t->x' points to a whole element, as a pointer without bounds must: it does not know the bounds of '&t->x' here
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct tail *__single _Null
   return &t->x;
 }
 
@@ -112,7 +111,7 @@ int count_table[100];
 
 int count_after_copy(char *_Nullable __counted_by_or_null(n) p, long n) {
   char *__bidi_indexable q = p;
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-bounds-check.c:[[@LINE+1]]:23 'count_table[n]'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '0 <= n && n < 100'
   if (n < 100) return count_table[n];
   return 0;
 }

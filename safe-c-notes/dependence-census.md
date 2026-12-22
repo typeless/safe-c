@@ -36,6 +36,9 @@ sites (static-bounds.md, the ports census table, with parson at 158).
   `call` ending, so that R3 counts those.
 
 ## Specification
+Removed 2026-12-22 with the prover it read (core-language.md, Cut-over):
+the option and its output are gone, and this note is the record.
+
 With `-mllvm -safe-c-bounds-census` (from the driver,
 `-mllvm -safe-c-bounds-census=true`: the driver refuses a `-safe-c-*`
 option that does not turn a rule on), the bounds pass prints one line to

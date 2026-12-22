@@ -1,10 +1,8 @@
 // A terminator one of two paths writes, or that a loop writes again, is at a
 // place that depends on the path, and still in the array.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --implicit-check-not=error:
 
 typedef __SIZE_TYPE__ size_t;
 int more(void);
@@ -36,16 +34,12 @@ int written_each_turn(void) {
   char b[8] = "";
   int t = 0;
   while (more()) {
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
     t += take_string(b);
     b[2] = 'x';
     b[4] = 0;
   }
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
   return t + take_string(b);
 }
-// CHECK: compare gained term-from-indexable {{.*}}:[[@LINE-7]]:22
-// CHECK: compare gained term-from-indexable {{.*}}:[[@LINE-3]]:26
 
 int index_each_turn(unsigned i) {
   char b[8] = "";
@@ -53,17 +47,13 @@ int index_each_turn(unsigned i) {
   while (more()) {
     if (i > 7)
       return 0;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
     t += take_string(b);
     b[0] = 'x';
     b[i] = 0;
     i++;
   }
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
   return t + take_string(b);
 }
-// CHECK: compare gained term-from-indexable {{.*}}:[[@LINE-8]]:22
-// CHECK: compare gained term-from-indexable {{.*}}:[[@LINE-3]]:26
 
 int first_overwritten(void) {
   char a[2];
@@ -122,14 +112,10 @@ int filled(void) {
 int walk_text(void) {
   char b[8] = "abc";
   char *p = b;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
-// CHECK: compare gained deref {{.*}}:[[@LINE-5]]:10
-// CHECK: compare gained deref {{.*}}:[[@LINE-3]]:10
 
 int walk_either_array(int c) {
   char a[2], b[2];
@@ -171,14 +157,10 @@ int walk_either_place(int c) {
   else
     b[5] = 0;
   char *p = b;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
-// CHECK: compare gained deref {{.*}}:[[@LINE-5]]:10
-// CHECK: compare gained deref {{.*}}:[[@LINE-3]]:10
 
 int walk_index(unsigned i) {
   char b[16];
@@ -186,27 +168,19 @@ int walk_index(unsigned i) {
     return 0;
   b[i] = 0;
   char *p = b;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
-// CHECK: compare gained deref {{.*}}:[[@LINE-5]]:10
-// CHECK: compare gained deref {{.*}}:[[@LINE-3]]:10
 
 int walk_constant(void) {
   char b[16];
   b[9] = 0;
   char *p = b;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
-// CHECK: compare gained deref {{.*}}:[[@LINE-5]]:10
-// CHECK: compare gained deref {{.*}}:[[@LINE-3]]:10
 
 int walk_maybe_two(unsigned i, int c) {
   char b[16];
@@ -216,14 +190,10 @@ int walk_maybe_two(unsigned i, int c) {
   if (c)
     b[2] = 0;
   char *p = b;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
-// CHECK: compare gained deref {{.*}}:[[@LINE-5]]:10
-// CHECK: compare gained deref {{.*}}:[[@LINE-3]]:10
 
 int walk_index_or_constant(unsigned i, int c) {
   char b[16];

@@ -1,8 +1,8 @@
 // An #embed in an initializer list covers one array element for each byte, and
 // each of them is checked against the _Invariant.
-// RUN: %clang_cc1 -std=c23 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-report -verify %s
+// RUN: %clang_cc1 -std=c23 -fsyntax-only -fsafe-c -fbounds-safety \
+// RUN:   -fnullability-safety -fnullability-default=nonnull -include safec.h -verify \
+// RUN:   %s
 
 struct bytes {
   unsigned char a[8];

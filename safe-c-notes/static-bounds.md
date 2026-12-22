@@ -100,7 +100,7 @@ locals/params and constants (difference constraints `x - y <= c`, `x <= c`,
 ## Obligation kinds
 
 Each row is one kind of check CodeGen would emit in runtime mode. The prover
-(clang/lib/Sema/SemaSafeCBounds.cpp) finds them where CodeGen decides them,
+(clang/lib/Sema/SemaSafeCCore.cpp) finds them where CodeGen decides them,
 and CodeGen keys each check on the innermost expression it is emitting.
 
 | Kind | Where | Must prove | Error key |
@@ -405,9 +405,9 @@ survives the head's join.
 
 The condition is a `_Pre`'s, with locals, parameters and fields reached
 from them through `.` and `->` in place of parameters. A global is an
-error at the statement; a local whose address is taken and a value
-reached through two pointers are errors in the prover, which keeps no
-facts on them. It is also an error anywhere but the top level of a loop
+error at the statement; a condition on a local whose address is taken, or
+on a value reached through two pointers, is an error when the prover
+cannot prove it, as for any other condition. It is also an error anywhere but the top level of a loop
 body, after a `continue` of its loop, and in a loop body that holds a
 label (a `goto` could skip it); every pass goes through it. It need not
 hold on entry to the loop or where the loop exits before it. Under

@@ -1,8 +1,7 @@
 // The value of 'x ?: y' is that of x where x is not 0, and y's own checks run
 // only where x is 0.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-report -verify %s
+// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 
 int condition_kept(unsigned c, int d) {
   int a[4] = {0};

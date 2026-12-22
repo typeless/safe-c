@@ -2,10 +2,8 @@
 // greater bound (the index's and the count's, on the paths where `ok` is 0): a
 // function whose states do not settle gets no check proven.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare -mllvm -safe-c-ownership=false %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -mllvm \
+// RUN:   -safe-c-ownership=false %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 int flags(const char *__null_terminated s);
 int *_Nullable opened(const char *__null_terminated s);

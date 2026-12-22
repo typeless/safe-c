@@ -13,14 +13,14 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "SemaSafeCBounds.h"
+#include "SemaSafeCReport.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
-#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/Basic/PartialDiagnostic.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/Preprocessor.h"

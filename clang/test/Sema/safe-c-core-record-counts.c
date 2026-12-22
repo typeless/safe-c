@@ -5,10 +5,8 @@
 // an error. A `_Nullable` field's `single` assume does the same, which proves a
 // member read the old prover cannot (gained).
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 typedef __SIZE_TYPE__ size_t;
 
@@ -204,8 +202,6 @@ int last_value(void) {
     e = w.p;
   }
   if (e)
-    // COMPARE: safe-c-core-record-counts.c:[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'e->v' is in bounds
-    // COMPARE: compare gained member {{.*}}safe-c-core-record-counts.c:[[@LINE+1]]:{{[0-9]+}} 'e->v'
     return e->v;
   return 0;
 }

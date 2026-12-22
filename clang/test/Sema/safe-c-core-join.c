@@ -5,9 +5,8 @@
 // advance with no new test, and not where an arm offsets a pointer that may
 // be null.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --check-prefix=COMPARE --implicit-check-not=error:
 
 struct node { int v; struct node *_Nullable next; };
 struct node *_Nullable find(void);
@@ -41,8 +40,10 @@ int advanced_without_test(int n) {
     return 0;
   int s = 0;
   for (int i = 0; i < n; ++i) {
-// COMPARE: compare lost member {{.*}}safe-c-core-join.c:[[@LINE+1]]:10 'q->v'
+    // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'q->v' is in bounds
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct node *__bidi_indexab
     s += q->v;
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct node *__bidi_indexab
     q = q->next;
   }
   return s;
@@ -50,8 +51,11 @@ int advanced_without_test(int n) {
 
 int offset_arm(int c, struct node g[2]) {
   struct node *_Nullable p = find();
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: pointer arithmetic over a __bidi_indexable local variable 'p
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: pointer arithmetic on nullable pointer 'struct node *__bidi_
   struct node *_Nullable q = c ? g : p + 1;
   if (q)
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'q->v' is in bounds
     return q->v;
   return 0;
 }
@@ -64,7 +68,6 @@ void reassigned_under_test(int k) {
   struct node *_Nullable a = 0;
   for (int x = 0; x < k; x++) {
     if (a)
-// COMPARE: compare gained member {{.*}}safe-c-core-join.c:[[@LINE+1]]:12 'a->v'
       i = &a->v;
     use_int(*i);
     a = find();
@@ -76,7 +79,6 @@ void null_until_assigned(int k) {
   int *_Nullable p = 0;
   for (int x = 0; x < k; x++) {
     if (p)
-// COMPARE: compare gained subscript {{.*}}safe-c-core-join.c:[[@LINE+1]]:15 'p[1]'
       use_int(p[1]);
     p = a;
   }
@@ -87,7 +89,6 @@ struct item { struct item *_Nullable next; struct item *_Nullable child; };
 void each_of_no_array(void) {
   struct item *_Nullable array = 0;
   struct item *_Nullable element = 0;
-// COMPARE: compare gained member {{.*}}safe-c-core-join.c:[[@LINE+1]]:33 'array->child'
   for (element = (array != 0) ? array->child : 0; element != 0;
        element = element->next)
     ;

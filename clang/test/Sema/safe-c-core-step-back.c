@@ -1,9 +1,8 @@
 // A pointer stepped back by an integer keeps its bounds, and its offset
 // drops by the step.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not=compare --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --implicit-check-not=error:
 
 int assigned(void) {
   int a[4] = {0};

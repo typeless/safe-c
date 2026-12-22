@@ -25,7 +25,7 @@ int confined_across_calls(void) {
   char name[8] = "";
   int r = 0;
   while (more()) {
-    r += take_string(name); // noown-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
+    r += take_string(name);
     if (r > 3)
       refill(name, sizeof name);
   }
@@ -35,7 +35,7 @@ int kept_by_callee(void) {
   char name[8] = "";
   peek(name);
   more();
-  return take_string(name); // noown-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
+  return take_string(name);
 }
 
 // A call writes what its non-const arguments point into.
@@ -63,7 +63,7 @@ int frame_kept(void) {
   v = find(v);
   clear(line, sizeof line);
   put(other, sizeof other);
-  return take_string(v);
+  return take_string(v); // noown-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
 }
 int frame_written(void) {
   char line[16] = "a=b";
@@ -195,7 +195,7 @@ static size_t copy(char *__counted_by(size) restrict dest,
 int copies(void) {
   char a[8] = "x", b[8];
   copy(b, a, sizeof b);
-  return take_string(b) + take_string(a); // noown-error {{Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time}}
+  return take_string(b) + take_string(a);
 }
 int overlaps(void) {
   char a[8] = "xy";

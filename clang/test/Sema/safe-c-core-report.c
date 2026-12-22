@@ -3,8 +3,7 @@
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-report -verify %s
+// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 
 typedef __SIZE_TYPE__ size_t;
 

@@ -1,19 +1,16 @@
 // With ownership on, checked code holds no pointer into errno, so a call
 // whose row writes errno keeps every place the prover knows.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-ownership=true \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error: --allow-empty
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -mllvm \
+// RUN:   -safe-c-ownership=true -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-ownership=true \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s --check-prefix=CORE
+// expected-no-diagnostics
 
 #include "Inputs/safe-c-core-call-row-types.h"
 
-// COMPARE-NOT: compare
 
 struct one {
   int v;

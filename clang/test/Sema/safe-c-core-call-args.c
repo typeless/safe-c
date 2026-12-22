@@ -10,10 +10,8 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --check-prefix=COMPARE --implicit-check-not=error:
 
 #include "Inputs/safe-c-core-call-row-types.h"
 
@@ -183,7 +181,7 @@ int pointer_copied_over(struct view *v, const struct view *c) {
   if (!v->p)
     return 0;
   memcpy(v, c, sizeof *v);
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-call-args.c:[[#COPIED:@LINE+1]]:10 'v->p[0]'
+  // COMPARE: :[[#COPIED:@LINE+1]]:{{[0-9]+}}: error:
   return v->p[0];
 }
 
@@ -229,8 +227,6 @@ int program_writes(struct span *s, char *__counted_by(n) d, size_t n,
   program_fill(d, n, 0);
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 static void clear_front(char *__counted_by(n) d, size_t n) _WritesZero(d) {
   if (n > 0)
@@ -246,8 +242,6 @@ int defined_writes(struct span *s, char *__counted_by(n) d, size_t n,
   clear_front(d, n);
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 static void trusted_fill(char *__counted_by(n) d, size_t n) _Writes(d) {
   __unsafe {
@@ -265,8 +259,6 @@ int trusted_writes(struct span *s, char *__counted_by(n) d, size_t n,
   trusted_fill(d, n);
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 // CHECK-LABEL: core pointer_writes
 // CHECK: call indirect<{{.*}}>({{.*}}) writes args(char) post-after-call
@@ -278,8 +270,6 @@ int pointer_writes(struct span *s, char *__counted_by(n) d, size_t n,
   fill(d, n);
   return small[s->len];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[s->len]'
 
 size_t count_up(size_t k) _Writes();
 
@@ -291,8 +281,6 @@ int writes_nothing(struct pair *p, int *__counted_by(4) small) {
   count_up(3);
   return small[p->a];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
 
 // CHECK-LABEL: core pointer_writes_nothing
 // CHECK: call indirect<{{.*}}>({{.*}}) writes errno post-after-call{{$}}
@@ -303,8 +291,6 @@ int pointer_writes_nothing(struct pair *p, int *__counted_by(4) small,
   count(3);
   return small[p->a];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
 
 // CHECK-LABEL: core pointer_writes_nothing_unsafe
 // CHECK: call indirect<{{.*}}>({{.*}}) writes errno post-after-call{{$}}
@@ -326,6 +312,4 @@ int null_end_writes_nothing(struct pair *p, int *__counted_by(4) small,
   parse_number(s, 0);
   return small[p->a];
 }
-// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
-// COMPARE: compare gained subscript {{.*}}safe-c-core-call-args.c:[[@LINE-3]]:10 'small[p->a]'
 // COMPARE: safe-c-core-call-args.c:[[#COPIED]]:10: error: dereference of nullable pointer

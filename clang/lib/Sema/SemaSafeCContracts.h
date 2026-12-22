@@ -231,10 +231,6 @@ FnContracts readFnContracts(const ASTContext &Ctx, ContractOwner Owner);
 /// or field it calls through; null for any other callee expression.
 const ValueDecl *calleeNamed(const CallExpr *CE);
 
-/// Where the contract a call uses is written: the function it calls by name,
-/// or else the function type it calls through; null if that has none.
-ContractOwner calleeContractDecl(const CallExpr *CE);
-
 /// The conjunction of a struct's _Invariant conditions.
 CCond invariantOf(const ASTContext &Ctx, const RecordDecl *RD);
 
@@ -251,9 +247,6 @@ const Expr *readLValue(const Expr *E);
 /// Results of C library functions, as if declared with _Post (static-bounds.md,
 /// "Library facts"); true for glibc, musl, picolibc and Apple's libc.
 void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD, FnContracts &C);
-
-/// The condition of a loop's _Invariant, as Sema read it.
-CCond loopCond(const ASTContext &Ctx, const Expr *Cond);
 
 /// E as written, or printed where a macro or its length hides that.
 std::string spelled(const ASTContext &Ctx, const Expr *E);

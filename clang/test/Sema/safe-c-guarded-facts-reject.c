@@ -159,7 +159,7 @@ int flag_past_the_cap_keeps_nothing(const unsigned char *__counted_by(n) p,
     if (f7 && c[i])
       s += p[7];
     if (f8 && c[i])
-      s += p[8]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+      s += p[8];
   }
   return s;
 }
@@ -186,7 +186,7 @@ int flag_also_written_from_a_call(const unsigned char *__counted_by(n) p,
   }
   ok = (i < n);
   if (ok)
-    return p[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
+    return p[i];
   return 0;
 }
 

@@ -2,10 +2,9 @@
 // write effect of safec.h's _Writes(), merged over the declarations, but not
 // the length the old prover believes of a declaration the library wrote, which
 // a program's '__unsafe' definition would not keep.
-// RUN: not %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -mllvm -safe-c-core-compare %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error:
+// RUN: not %clang_cc1 -mllvm -safe-c-redeclared=false -fsyntax-only -fsafe-c \
+// RUN:   -fbounds-safety -fnullability-safety -fnullability-default=nonnull -include \
+// RUN:   safec.h %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 typedef __SIZE_TYPE__ size_t;
 size_t strlen(const char *);

@@ -283,9 +283,10 @@ using CallWrites = std::variant<WritesAny, WritesNothing, WritesErrno,
 
 /// What a call stores through a pointer argument, and whether a store may go
 /// through the address after the call returns: through any copy of it, only
-/// through the result, or not.
+/// through the result, or through none, where a pointer to const may still be
+/// a copy (ReadOnly) or no copy is left (Dropped).
 enum class ArgStores { None, Zeros, Any };
-enum class ArgAddress { Kept, Returned, Dropped };
+enum class ArgAddress { Kept, Returned, ReadOnly, Dropped };
 struct ArgUse {
   ArgStores Stores = ArgStores::Any;
   ArgAddress Address = ArgAddress::Kept;

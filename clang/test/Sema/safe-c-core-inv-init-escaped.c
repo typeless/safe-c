@@ -3,10 +3,8 @@
 // staging slot, checks there each invariant it holds, and copies the slot to
 // the object.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 typedef __SIZE_TYPE__ size_t;
 
@@ -35,7 +33,7 @@ void escaped_twice(size_t c) {
 }
 
 void too_many(size_t c) {
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+1]]:11: error:
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(c + 1) <= c' for this initializer of 'out', as its invariant requires
   out o = {.n = c + 1, .cap = c};
   use(&o);
 }
@@ -59,7 +57,7 @@ void outer_nested(size_t c) {
 }
 
 void outer_nested_too_many(size_t c) {
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+1]]:30: error:
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(c + 1) <= c' for this initializer of 'out', as its invariant requires
   struct pair p = {.second = {.n = c + 1, .cap = c}};
   use_pair(&p);
 }
@@ -109,13 +107,13 @@ struct both {
 void use_both(struct both *b);
 
 void member_left_zero(void) {
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+1]]:19: error: 'pos' starts as zero bytes
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: 'pos' starts as zero bytes here, which break its invariant '
   struct both b = {.n = 0};
   use_both(&b);
 }
 
 void member_left_zero_local(void) {
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+1]]:19: error: 'pos' starts as zero bytes
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: 'pos' starts as zero bytes here, which break its invariant '
   struct both b = {.n = 0};
 }
 
@@ -127,7 +125,7 @@ struct plain {
 void use_plain(struct plain *w);
 
 void outer_member_left_zero(void) {
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+1]]:20: error: 'pos' starts as zero bytes
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: 'pos' starts as zero bytes here, which break its invariant '
   struct plain w = {.t = 1};
   use_plain(&w);
 }
@@ -141,9 +139,7 @@ size_t lower(out *p) {
 void reentered(void) {
   out *g = 0;
 again:;
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+3]]:11: error:
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+2]]:37: error:
-  // COMPARE: compare gained to-single {{.*}}safe-c-core-inv-init-escaped.c:[[@LINE+1]]:37
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(g ? lower(g) : 0) <= 3' for this initializer of 'out', as its invariant requires
   out o = {.cap = 3, .n = g ? lower(g) : 0};
   if (!g) {
     g = &o;
@@ -160,7 +156,7 @@ void reentered_alias_read(void) {
 again:;
   if (g->cap != 10)
     return;
-  // COMPARE: compare lost inv-init {{.*}}safe-c-core-inv-init-escaped.c:[[@LINE+1]]:11
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(g->cap - 10) <= 1' for this initializer of 'out', as its invariant requires
   out o = {.cap = 1, .n = g->cap - 10};
   if (g == &first) {
     set10(&o);
@@ -173,9 +169,7 @@ again:;
 void reentered_vla_sizeof(void) {
   out *g = 0;
 again:;
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+3]]:11: error:
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+2]]:49: error:
-  // COMPARE: compare gained to-single {{.*}}safe-c-core-inv-init-escaped.c:[[@LINE+1]]:49
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(sizeof(char[g ? lower(g) : 3])) <= 3' for this initializer of 'out', as its invariant requires
   out o = {.cap = 3, .n = sizeof(char[g ? lower(g) : 3])};
   if (!g) {
     g = &o;
@@ -187,11 +181,9 @@ again:;
 void reentered_vm_cast(void) {
   out *g = 0;
 again:;
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+5]]:43: error: a run-time array length in a cast
-  // COMPARE: safe-c-core-inv-init-escaped.c:[[@LINE+4]]:43: error: a write or a jump
-  // COMPARE: compare lost inv-init {{.*}}safe-c-core-inv-init-escaped.c:[[@LINE+3]]:11
-  // COMPARE: compare one-sided-new to-single {{.*}}safe-c-core-inv-init-escaped.c:[[@LINE+2]]:63
-  // COMPARE: compare kinds {{.*}}safe-c-core-inv-init-escaped.c:[[@LINE+1]]:63
+  // COMPARE: :[[@LINE+3]]:{{[0-9]+}}: error: a run-time array length in a cast or compound literal's type
+  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: a write or a jump in an expression that a run-time array len
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(3 + 0 *
   out o = {.cap = 3, .n = 3 + 0 * (size_t)(char (*)[g ? lower(g) : 3])0};
   if (!g) {
     g = &o;

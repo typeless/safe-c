@@ -3,9 +3,8 @@
 // as wide as its count. Each key here is one the old prover proves, so a
 // 'lost' line is a regression.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --implicit-check-not=error:
 
 int count_constant(int *__counted_by(4) p) {
   return p[2];

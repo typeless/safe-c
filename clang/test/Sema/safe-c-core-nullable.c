@@ -7,9 +7,8 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --check-prefix=COMPARE --implicit-check-not=error:
 
 #include "Inputs/safe-c-static-bounds-libc-types.h"
 struct point { int x, y; };
@@ -37,6 +36,8 @@ int boundary_past(struct point *_Nullable p) {
   if (!p)
     return 0;
   struct point *b = p;
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'b[1]' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: indexing into a __bidi_indexable local variable 'b' initiali
   return b[1].x;
 }
 
@@ -44,13 +45,15 @@ int null_arm(struct point *_Nullable p) {
   struct point *b = p;
   if (p)
     return 0;
-// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'b[0]' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return b[0].y;
 }
 
 int untested(struct point *_Nullable p) {
   struct point *b = p;
-// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'b[0]' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return b[0].y;
 }
 
@@ -60,7 +63,8 @@ int join_one_arm(struct point *_Nullable p, int c) {
     if (!p)
       return 0;
   }
-// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'b[0]' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return b[0].y;
 }
 
@@ -110,7 +114,8 @@ int reassigned(void) {
   if (!n)
     return 0;
   n = other_point();
-// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'n->y'
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'n->y' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return n->y;
 }
 
@@ -119,6 +124,8 @@ int escaped(void) {
   if (!n)
     return 0;
   reach(&n);
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'n->y' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return n->y;
 }
 
@@ -140,19 +147,26 @@ int allocated(void) {
 
 int sum_tested(struct point *_Nullable p) {
   struct point *b = p;
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: pointer arithmetic over a __bidi_indexable local variable 'b
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: pointer arithmetic on nullable pointer 'struct point *__bidi
   struct point *q = b + 1;
   if (!q)
     return 0;
-// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'b[0]'
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'b[0]' is in bounds
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return b[0].y;
 }
 
 int add_back_tested(struct point *_Nullable p) {
   struct point *b = p;
+  // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: pointer arithmetic over a __bidi_indexable local variable 'b
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: pointer arithmetic on nullable pointer 'struct point *__bidi
   struct point *q = b + 1;
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: pointer arithmetic on nullable pointer 'struct point *__bidi
   struct point *r = q + -1;
   if (!r)
     return 0;
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
   return b[0].y;
 }
 
@@ -161,7 +175,8 @@ int tested_last_pass(int n) {
   int i = 0;
   do {
     struct point *_Nullable q = find_point();
-// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'q->y'
+    // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'q->y' is in bounds
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
     s += q->y;
     if (!q)
       return s;
@@ -178,7 +193,7 @@ int count_or_null_unranged(int *_Nullable __counted_by_or_null(n) p, int n) {
   int *__bidi_indexable q = p;
   (void)q;
   if (n < 100)
-// COMPARE: compare lost subscript {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:12 'table[n]'
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'n >= 0'
     return table[n];
   return 0;
 }
@@ -207,7 +222,6 @@ int taken_local(struct tlist *l) {
   if (!n)
     return 0;
   int v = n->v;
-// COMPARE: compare gained to-single {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:11 '_Take(n)'
   release(_Take(n));
   return v;
 }
@@ -216,7 +230,8 @@ int tested_first_pass_only(int n) {
   struct point *_Nullable q = find_point();
   int s = 0, i = 0;
   do {
-// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'q->y'
+    // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'q->y' is in bounds
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
     s += q->y;
     if (!q)
       return s;
@@ -230,7 +245,8 @@ int replaced_in_loop(int n) {
     return 0;
   int s = 0, i = 0;
   do {
-// COMPARE: compare lost member {{.*}}safe-c-core-nullable.c:[[@LINE+1]]:10 'q->y'
+    // COMPARE-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: Safe C cannot prove 'q->y' is in bounds
+    // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'struct point *__bidi_indexa
     s += q->y;
     q = other_point();
   } while (++i < n);
@@ -264,6 +280,7 @@ int larger_than_any_object(void) {
   char *_Nullable p = huge(((unsigned long)1 << 63) + 4);
   if (!p)
     return 0;
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'p[12]' is in bounds
   return p[12];
 }
 
@@ -271,6 +288,7 @@ int larger_than_any_object(void) {
 // CHECK-NOT: assume bounds(%0,
 // CHECK: ret %
 int entry_larger_than_any_object(char *__sized_by(((unsigned long)1 << 63) + 4) p) {
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'p[12]' is in bounds
   return p[12];
 }
 
@@ -283,6 +301,7 @@ int product_larger_than_any_object(void) {
   int *_Nullable p = two_part((unsigned long)1 << 60, 4);
   if (!p)
     return 0;
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'p[1000]' is in bounds
   return p[1000];
 }
 
@@ -292,6 +311,7 @@ int product_larger_than_any_object(void) {
 int wide_count_larger_than_any_object(
     int *__counted_by(((unsigned __int128)1 << 126) +
                       ((unsigned __int128)1 << 40)) p) {
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'p[1000]' is in bounds
   return p[1000];
 }
 

@@ -6,10 +6,8 @@
 // may hold anything. A fact holds a 64-bit type's range, so a size_t place's
 // bound survives a join.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 struct pair {
   int n;
@@ -153,7 +151,7 @@ int drops_pointer(struct owner *o, struct owner *other, unsigned i) {
   other->items = 0;
   if (i >= o->cap)
     return 0;
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-field-store.c:[[#DROPS:@LINE+1]]:10 'o->items[i]'
+  // COMPARE: :[[#DROPS:@LINE+1]]:{{[0-9]+}}: error:
   return o->items[i];
 }
 
@@ -207,7 +205,7 @@ int drops_pointer_incomplete(struct owner *o, struct opaque *x, unsigned i) {
   reset_opaque(x);
   if (i >= o->cap)
     return 0;
-  // COMPARE: compare lost subscript {{.*}}safe-c-core-field-store.c:[[#OPAQUE:@LINE+1]]:10 'o->items[i]'
+  // COMPARE: :[[#OPAQUE:@LINE+1]]:{{[0-9]+}}: error:
   return o->items[i];
 }
 

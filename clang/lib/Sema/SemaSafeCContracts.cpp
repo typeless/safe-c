@@ -579,18 +579,6 @@ const ValueDecl *safec::calleeNamed(const CallExpr *CE) {
   return nullptr;
 }
 
-ContractOwner safec::calleeContractDecl(const CallExpr *CE) {
-  if (const FunctionDecl *FD = CE->getDirectCallee())
-    return FD;
-  QualType T = CE->getCallee()->getType().getCanonicalType();
-  if (T->isPointerType())
-    T = T->getPointeeType().getCanonicalType();
-  const auto *FPT = dyn_cast<FunctionProtoType>(T.getTypePtr());
-  if (!FPT || !FPT->getExtraAttributeInfo().hasSafeCContract())
-    return nullptr;
-  return FPT;
-}
-
 CCond safec::invariantOf(const ASTContext &Ctx, const RecordDecl *RD) {
   CCond C;
   RD = RD ? RD->getDefinition() : nullptr;
@@ -672,13 +660,6 @@ const Expr *safec::readLValue(const Expr *E) {
       C && C->getCastKind() == CK_LValueToRValue)
     return C->getSubExpr();
   return writtenLValue(E);
-}
-
-CCond safec::loopCond(const ASTContext &Ctx, const Expr *Cond) {
-  CondReader R(Ctx, SafeCContractKind::Loop, ContractOwner());
-  CCond C;
-  R.read(Cond, C);
-  return C;
 }
 
 std::string safec::spelled(const ASTContext &Ctx, const Expr *E) {

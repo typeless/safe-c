@@ -2,10 +2,8 @@
 // and a loop keeps the bound its comparison names on a counter that starts at
 // a constant.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare -mllvm -safe-c-ownership=false %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -mllvm \
+// RUN:   -safe-c-ownership=false %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 struct input {
   const unsigned char *__counted_by(length) bytes;

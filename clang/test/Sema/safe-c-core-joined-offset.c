@@ -2,10 +2,8 @@
 // blocks bring: a difference, a sum with a value held unchanged, the start of
 // the one buffer it is in, and a bound that one block shows by a constant.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare -mllvm -safe-c-ownership=false %s 2>&1 \
-// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
-// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -mllvm \
+// RUN:   -safe-c-ownership=false %s 2>&1 | FileCheck %s --implicit-check-not=error:
 
 typedef long unsigned int size_t;
 typedef unsigned char B8;

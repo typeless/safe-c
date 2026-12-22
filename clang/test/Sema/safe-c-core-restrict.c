@@ -1,8 +1,7 @@
 // 'restrict' at a call: the argument and each other pointer argument point
 // into different objects.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-report -verify %s
+// RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 
 struct node {
   int *p;
@@ -34,8 +33,8 @@ void parameters(int *p, int *q, struct node *n) {
 void fields(void) {
   struct node n = {&ga, 0};
   int x = 0;
-  put(&n.k, &x);
   put(&x, n.p);
+  put(&n.k, &x);
   put(&n.k, &n.k); // expected-error {{Safe C cannot prove that '&n.k' and '&n.k' point into different objects, as 'restrict' on 'put' requires}}
 }
 
@@ -75,4 +74,29 @@ void kept_in_a_loop(int k) {
     put(&a, n.p); // expected-error {{point into different objects}}
     n.p = &a;
   }
+}
+
+static const int *same_const(const int *p) { return p; }
+struct view {
+  const int *p;
+};
+void read_only_copies(int k) {
+  int a = 0, b = 0;
+  put(&a, same_const(&b));
+  put(&b, same_const(&b)); // expected-error {{point into different objects}}
+  const int *q = same_const(&a);
+  put(&a, q); // expected-error {{point into different objects}}
+  put(&a, k ? same_const(&a) : &b); // expected-error {{point into different objects}}
+  struct view v = {same_const(&a)};
+  put(&a, v.p); // expected-error {{point into different objects}}
+}
+
+static const int *_Nullable kept;
+static void keep(const int *p) { kept = p; }
+void read_only_kept(void) {
+  int a = 0;
+  keep(&a);
+  const int *q = kept;
+  if (q)
+    put(&a, q); // expected-error {{point into different objects}}
 }

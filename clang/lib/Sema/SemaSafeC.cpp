@@ -14,7 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
-#include "SemaSafeCBounds.h"
+#include "SemaSafeCReport.h"
 #include "TreeTransform.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/AST/Attr.h"
@@ -538,7 +538,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "and the pointer assigned here may outlive it; declare it as a named "
      "variable in the block where the pointer is used (as in "
      "'int vals[] = {1, 2};'), or initialize a new pointer with it"},
-    // Static bounds (SemaSafeCBounds.cpp): an access the compiler cannot
+    // Static bounds (SemaSafeCCore.cpp): an access the compiler cannot
     // prove in bounds; no check is inserted for it.
     {"bounds-subscript", SafeCError, "Safe C cannot prove '%0' for '%1'%2"},
     {"bounds-subscript-unknown", SafeCError,
@@ -608,7 +608,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-note-result", SafeCNote,
      "check it before the access, for example: %0 or have %1 promise a bound "
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
-    // Contracts (SemaSafeCBounds.cpp): _Pre, _Post and _Invariant.
+    // Contracts (SemaSafeCCore.cpp): _Pre, _Post and _Invariant.
     {"contract-cond", SafeCError,
      "'%0' cannot be in %select{a _Pre|a _Post|an _Invariant|a loop's "
      "_Invariant}1 condition, which compares %select{parameters|parameters "
@@ -652,10 +652,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "Safe C cannot prove '%0' on each arrival at this _Invariant: the first "
      "from the code before the loop, each other from the invariant and the "
      "pass before it"},
-    {"contract-loop-operand", SafeCError,
-     "Safe C keeps no facts on '%0' (a local whose address is taken, or a "
-     "value reached through more than one pointer), so a loop's _Invariant "
-     "cannot name it"},
     {"contract-loop-place", SafeCError,
      "'_Invariant(cond);' goes at the top level of a loop body, in braces"},
     {"contract-loop-pass", SafeCError,

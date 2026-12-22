@@ -2,9 +2,8 @@
 // terminator lies in the pointer's bounds, and a string literal, from its
 // start, holds its terminator (safe-c-notes/core-language.md).
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=ERROR --implicit-check-not=error:
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s
@@ -26,9 +25,12 @@ void literal(void) { printf("%s\n", "abc"); }
 // CHECK: check terminated({{%[0-9]+}}) term-from-indexable 'w'
 void window(void) {
   const char *__counted_by(2) w = "abc";
+  // ERROR: :[[@LINE+2]]:{{[0-9]+}}: error: '%s' reads until a zero byte, and nothing says this pointer 
+  // ERROR: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   printf("%s\n", w);
 }
 
+// ERROR: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
 void past_start(void) { printf("%s\n", "abc" + 1); }
 
 void buffer(void) {
@@ -38,13 +40,12 @@ void buffer(void) {
 
 // CHECK-LABEL: core via_store
 // CHECK: check terminated({{%[0-9]+}}) term-from-indexable 's'
-// COMPARE: compare gained term-from-indexable {{.*}}safe-c-core-terminated.c:[[@LINE+3]]:8 's'
 void via_store(void) {
   const char *s = "abc";
+  // ERROR: :[[@LINE+1]]:{{[0-9]+}}: error: a buffer passed as a terminated string is checked for its te
   take(s);
 }
 
-// COMPARE: compare gained term-from-indexable {{.*}}safe-c-core-terminated.c:[[@LINE+1]]:36 '('
 void comma(int c) { printf("%s\n", (c, "abc")); }
 
 // CHECK-LABEL: core ints
@@ -52,6 +53,8 @@ void comma(int c) { printf("%s\n", (c, "abc")); }
 // CHECK: check ne int [[H]], 0 term-from-indexable 'a'
 void ints(void) {
   int a[3] = {1, 2, 0};
+  // ERROR: :[[@LINE+2]]:{{[0-9]+}}: error: a buffer passed as a terminated string is checked for its te
+  // ERROR: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   take_ints(a);
 }
 
@@ -67,5 +70,7 @@ void to_terminator(void) {
 // CHECK: check ne int [[M]], 0 term-from-indexable 'b'
 void minus_one(void) {
   char b[4] = {'a', 'b', 'c', -1};
+  // ERROR: :[[@LINE+2]]:{{[0-9]+}}: error: a buffer passed as a terminated string is checked for its te
+  // ERROR: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   take_minus_one(b);
 }

@@ -15,14 +15,14 @@
 
 //--- sys/io.h
 typedef struct FILE FILE;
-char *__null_terminated fgets(char *__restrict __counted_by(n) s, int n,
+char *__null_terminated _Nullable fgets(char *__restrict __counted_by(n) s, int n,
                               FILE *f);
 __SIZE_TYPE__ strlen(const char *__null_terminated s);
 
 //--- io_types.h
 #include <io.h>
 #pragma clang safe_c types
-char *__null_terminated fgets(char *__restrict __counted_by(n) s, int n,
+char *__null_terminated _Nullable fgets(char *__restrict __counted_by(n) s, int n,
                               FILE *f)
     _Pre(n >= 1) _Post(return == 0 || _Terminated(s));
 
@@ -65,7 +65,7 @@ __SIZE_TYPE__ unchecked(FILE *f) {
 //--- bounds_types.h
 #include <io.h>
 #pragma clang safe_c types
-char *__null_terminated fgets(char *__restrict __counted_by(n + 1) s, int n, // expected-error {{'fgets' is a library function; include its header, whose declaration says what it accesses}} \
+char *__null_terminated _Nullable fgets(char *__restrict __counted_by(n + 1) s, int n, // expected-error {{'fgets' is a library function; include its header, whose declaration says what it accesses}} \
     // expected-error {{conflicting '__counted_by' attribute with the previous function declaration}} \
     // expected-note@io.h:2 {{previous declaration is here}}
                               FILE *f) _Post(return == 0 || _Terminated(s));

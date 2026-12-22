@@ -4,12 +4,10 @@
 // library function given a handle that may hold a pointer, as an incomplete
 // struct may, can keep the array, so the fact is not made.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -I %S/Inputs/safe-c-core-snprintf-types \
-// RUN:   -isystem %resource_dir/safe-c-libc -isystem %S/Inputs/safe-c-core-stdio \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -I \
+// RUN:   %S/Inputs/safe-c-core-snprintf-types -isystem %resource_dir/safe-c-libc \
+// RUN:   -isystem %S/Inputs/safe-c-core-stdio %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,12 +30,12 @@ int open_written(int k) {
 int open_unguarded(int k) {
   char tmp[16];
   snprintf(tmp, sizeof tmp, "%d", k);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return 0;
 }
-// COMPARE: [[@LINE-5]]:29: error: Safe C cannot prove a terminator
 
 int open_overwritten(int k, unsigned i) {
   char tmp[16];
@@ -45,12 +43,12 @@ int open_overwritten(int k, unsigned i) {
   if (n < 0 || i >= sizeof tmp)
     return -1;
   tmp[i] = 'x';
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return 0;
 }
-// COMPARE: [[@LINE-5]]:29: error: Safe C cannot prove a terminator
 
 int open_streamed(const char *__counted_by(20) junk) {
   char tmp[16];
@@ -64,12 +62,12 @@ int open_streamed(const char *__counted_by(20) junk) {
   }
   fwrite(junk, 1, 20, s);
   fclose(s);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return 0;
 }
-// COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-snprintf.c:[[@LINE-5]]:29 'tmp'
 
 int open_aliased(int k, unsigned i) {
   char tmp[16];
@@ -78,12 +76,12 @@ int open_aliased(int k, unsigned i) {
   if (n < 0 || i >= sizeof tmp)
     return -1;
   p[i] = 'x';
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return 0;
 }
-// COMPARE: [[@LINE-5]]:29: error: Safe C cannot prove a terminator
 
 int open_scribbled_unsafe(int k) {
   char tmp[16];
@@ -91,17 +89,18 @@ int open_scribbled_unsafe(int k) {
   if (n < 0)
     return -1;
   __unsafe { lib_scribble(tmp, sizeof tmp); }
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return 0;
 }
-// COMPARE: [[@LINE-5]]:29: error: Safe C cannot prove a terminator
 
 int open_next_round(int k) {
   for (int j = 0; j < 2; j++) {
     char tmp[16];
     if (j) {
+      // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
       FILE *_Nullable f = fopen(tmp, "r");
       if (f)
         fclose(f);
@@ -111,26 +110,25 @@ int open_next_round(int k) {
   }
   return 0;
 }
-// COMPARE: [[@LINE-9]]:33: error: Safe C cannot prove a terminator
 
 long open_after_parse(const char *__counted_by(16) junk, int k) {
   char tmp[16];
   char *__null_terminated _Nullable end = 0;
   if (snprintf(tmp, sizeof tmp, "%d", k) < 0)
     return -1;
+  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: the result is a string inside a buffer that can still be cha
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   long v = strtol(tmp, &end, 10);
-// COMPARE: [[@LINE-1]]:19: error: the result is a string inside a buffer
   if (!end)
     return -1;
   char *q = __null_terminated_to_indexable(end);
   memcpy(q, junk, 0);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return v;
 }
-// COMPARE: [[@LINE-5]]:29: error: Safe C cannot prove a terminator
-// COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-snprintf.c:[[@LINE-12]]:19 'tmp'
 
 int open_after_sized(const char *__counted_by(16) junk, int k, int m) {
   char tmp[16];
@@ -141,12 +139,12 @@ int open_after_sized(const char *__counted_by(16) junk, int k, int m) {
   if (snprintf(tmp, sizeof tmp, "%d", k) < 0)
     return -1;
   memcpy(p, junk, 16);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   FILE *_Nullable f = fopen(tmp, "r");
   if (f)
     fclose(f);
   return (int)sized;
 }
-// COMPARE: [[@LINE-5]]:29: error: Safe C cannot prove a terminator
 
 int remove_viewed(int k) {
   char tmp[16];
@@ -155,9 +153,9 @@ int remove_viewed(int k) {
   if (n < 0 || (size_t)n >= sizeof tmp)
     return -1;
   memset(v.p, 'A', v.n);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
 
 int remove_noded(int k) {
   char tmp[16];
@@ -166,9 +164,9 @@ int remove_noded(int k) {
   if (!v || n < 0 || (size_t)n >= sizeof tmp)
     return -1;
   memset(v->p, 'A', v->n);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
 
 int remove_after_va_arg(int k, ...) {
   char tmp[16];
@@ -184,11 +182,9 @@ int remove_after_va_arg(int k, ...) {
     return -1;
   if (p)
     memset(p, 'A', 16);
-// COMPARE: [[@LINE-1]]:5: error: Safe C cannot prove the buffer passed
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
-// COMPARE: compare gained bounds-check {{.*}}safe-c-core-snprintf.c:[[@LINE-5]]:5
 
 int open_overwritten_result(int k) {
   char tmp[16];
@@ -196,18 +192,18 @@ int open_overwritten_result(int k) {
   n = 0;
   if (n < 0)
     return -1;
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
 
 int open_narrowed_result(int k) {
   char tmp[16];
   unsigned char n = snprintf(tmp, sizeof tmp, "%d", k);
   if (n > 200)
     return -1;
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
 
 int remove_attached(struct sink *s, const char *__counted_by(20) junk) {
   char tmp[16];
@@ -216,18 +212,18 @@ int remove_attached(struct sink *s, const char *__counted_by(20) junk) {
   if (n < 0)
     return -1;
   lib_push(s, junk, 20);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
 
 int remove_tokenized(int k) {
   char tmp[16];
   if (snprintf(tmp, sizeof tmp, "%d", k) < 0)
     return -1;
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   struct token *_Nullable t = lib_first(tmp);
   if (t)
     lib_chop(t);
+  // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds
   return remove(tmp);
 }
-// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
-// COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-snprintf.c:[[@LINE-6]]:41 'tmp'

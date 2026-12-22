@@ -6,9 +6,8 @@
 // not null: the nullability error at a conversion of a pointer that may be null
 // keeps null out.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained --implicit-check-not=unproven
+// RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs %s 2>&1 | \
+// RUN:   FileCheck %s --check-prefix=COMPARE --implicit-check-not=error:
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs \
 // RUN:   -mllvm -safe-c-print-core %s 2>&1 | FileCheck %s --check-prefix=CORE
@@ -52,7 +51,7 @@ int call_between(const char *__null_terminated s) {
   const char *input = __null_terminated_to_indexable(s);
   touch();
   size_t n = strlen(s);
-  // COMPARE: safe-c-core-strlen.c:[[@LINE+1]]:18: error: Safe C cannot prove 'input[n - 1]'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'input[n - 1]' is in bounds
   return n > 0 ? input[n - 1] : 0;
 }
 
@@ -60,7 +59,7 @@ int store_between(const char *__null_terminated s, char *other) {
   const char *input = __null_terminated_to_indexable(s);
   *other = 0;
   size_t n = strlen(s);
-  // COMPARE: safe-c-core-strlen.c:[[@LINE+1]]:18: error: Safe C cannot prove 'input[n - 1]'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'input[n - 1]' is in bounds
   return n > 0 ? input[n - 1] : 0;
 }
 
@@ -68,7 +67,7 @@ int pointer_replaced(const char *__null_terminated s, const char *__null_termina
   const char *input = __null_terminated_to_indexable(s);
   s = t;
   size_t n = strlen(s);
-  // COMPARE: safe-c-core-strlen.c:[[@LINE+1]]:18: error: Safe C cannot prove 'input[n - 1]'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'input[n - 1]' is in bounds
   return n > 0 ? input[n - 1] : 0;
 }
 
@@ -79,20 +78,20 @@ int slot_derived(void) {
   const char *input = __null_terminated_to_indexable(p);
   text[0] = 0;
   size_t n = strlen(p);
-  // COMPARE: safe-c-core-strlen.c:[[@LINE+1]]:18: error: Safe C cannot prove 'input[n - 1]'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'input[n - 1]' is in bounds
   return n > 0 ? input[n - 1] : 0;
 }
 
 void take_none(const char *_Nullable __counted_by(n) p, size_t n);
 
 void nullable_operand(const char *__null_terminated _Nullable s) {
-  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-strlen.c:[[@LINE+2]]:3 'take_none(q, 0)'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'const char *__single __term
   const char *__indexable _Nullable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
 
 void nullable_const_operand(const char *__null_terminated _Nullable const s) {
-  // COMPARE: compare gained bounds-check {{.*}}safe-c-core-strlen.c:[[@LINE+2]]:3 'take_none(q, 0)'
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'const char *__single __term
   const char *__indexable _Nullable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
@@ -101,6 +100,7 @@ const char *__null_terminated _Nullable maybe_string(void);
 
 void nullable_local_operand(void) {
   const char *__null_terminated s = maybe_string();
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'const char *__single __term
   const char *__indexable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
@@ -114,6 +114,7 @@ void nullable_local_operand(void) {
 // NO-NULLABILITY-LABEL: core element_length
 void reassigned_parameter(const char *__null_terminated s) {
   s = maybe_string();
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: dereference of nullable pointer 'const char *__single __term
   const char *__indexable q = __null_terminated_to_indexable(s);
   take_none(q, 0);
 }
@@ -136,5 +137,6 @@ void element_length_then_convert(unsigned i) {
   size_t n = strlen(s);
   touch();
   const char *__indexable q = __null_terminated_to_indexable(s);
+  // COMPARE-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove the buffer passed to 'take_none' holds as much as the size or count passed with it
   take_none(q, n);
 }

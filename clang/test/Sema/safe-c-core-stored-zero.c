@@ -2,12 +2,10 @@
 // terminates the array until a store into it, or a call that writes
 // through it or through a pointer of a type it names.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -I %S/Inputs/safe-c-core-snprintf-types \
-// RUN:   -isystem %resource_dir/safe-c-libc -isystem %S/Inputs/safe-c-core-stdio \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=error:
+// RUN:   -fnullability-default=nonnull -include safec.h -I \
+// RUN:   %S/Inputs/safe-c-core-snprintf-types -isystem %resource_dir/safe-c-libc \
+// RUN:   -isystem %S/Inputs/safe-c-core-stdio %s 2>&1 | FileCheck %s \
+// RUN:   --check-prefix=COMPARE --implicit-check-not=error:
 
 #include <stdio.h>
 #include <string.h>

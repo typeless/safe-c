@@ -1,4 +1,4 @@
-"""Runs random programs to find an access that the core prover proves and that
+"""Runs random programs to find an access that the prover proves and that
 goes out of bounds.
 
 Each program is checked with static bounds. It is then built with runtime bounds
@@ -233,6 +233,25 @@ int *r = &h[0].n, *s = &i;""", {
         "if ({cond} && {place#1} >= 0) b[{place#1}] = 1;",
     ],
 })
+SHAPES["arms"] = Shape(
+    "static int take(char *__counted_by(n) s, int n) { return input(); }",
+    """char b[4] = {0};
+int a[3] = {0};
+int i = {k}, j = go(0);""", {
+        "v": ["i", "j"],
+        "k": ["0", "1", "2", "3"],
+        "call": ["take(b, 4)", "take(b, {k})", "take(b + 1, 3)", "input()"],
+        "value": ["(go(0) && {call})", "(go(0) || {call})", "({v} && {call})",
+                  "(go(0) ? {call} : {k})", "(go(0) ? {k} : {call})",
+                  "({call} ?: {k})", "(go(0) && ({v} || {call}))", "{v}",
+                  "!{value}", "({value} && {value})"],
+        "cond": ["{value}", "{v} < {k}", "{v} >= 0", "{v} < 3", "go(0)"],
+        "assign": ["{v} = {value};", "{v} = {value};", "{v} = {k};",
+                   "{v} += {value};"],
+        "access": ["a[{value}] = 1;", "a[{value} + {k}] = 1;",
+                   "if ({cond}) a[{v}] = 1;",
+                   "if ({v#1} >= 0 && {cond}) a[{v#1}] = 1;"],
+    })
 
 
 def expand(text, rules, rng, depth=0):
@@ -279,19 +298,8 @@ def run(command, seconds):
 
 
 def rejected_lines(output, source):
-    gained, refused, lost = collections.Counter(), collections.Counter(), set()
-    for line in output.splitlines():
-        at = re.search(re.escape(source) + r":(\d+):", line)
-        if not at:
-            continue
-        number = int(at.group(1))
-        if line.startswith("compare gained"):
-            gained[number] += 1
-        elif line.startswith("compare lost"):
-            lost.add(number)
-        elif " error: " in line:
-            refused[number] += 1
-    return lost | {n for n in refused if refused[n] > gained[n]}
+    return {int(n) for n in
+            re.findall(re.escape(source) + r":(\d+):\d+: error: ", output)}
 
 
 def test(name, text, work, sdk):
@@ -299,8 +307,7 @@ def test(name, text, work, sdk):
     pathlib.Path(source).write_text(text)
     common = [CLANG, "-isysroot", sdk, "-w", "-fsafe-c",
               "-mllvm", "-safe-c-ownership=false"]
-    checked = run(common + ["-fsyntax-only", "-ferror-limit=0", "-mllvm",
-                            "-safe-c-core-compare=true", source], 300)
+    checked = run(common + ["-fsyntax-only", "-ferror-limit=0", source], 300)
     if checked.returncode not in (0, 1):
         return Result([f"{name}: the compiler crashed"], 0, 0, 0), text
     rejected = rejected_lines(checked.stderr, source)

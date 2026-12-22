@@ -1,9 +1,7 @@
 // An array in the struct a call returns is the call's own storage: its
 // elements have the array's bounds.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not='compare lost' --implicit-check-not='compare gained' \
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
 // RUN:   --implicit-check-not=error:
 
 struct row {

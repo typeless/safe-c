@@ -1,9 +1,7 @@
 // A quotient and a shift lie in the range their operands' ranges give: x << n
 // is x * 2^n, and x / n and x >> n are at most x for x >= 0.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s \
-// RUN:   --implicit-check-not='compare lost' --implicit-check-not='compare gained' \
+// RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
 // RUN:   --implicit-check-not=error:
 
 int quotient(int *__counted_by(4) p, unsigned n) {

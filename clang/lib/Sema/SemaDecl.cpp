@@ -12,7 +12,7 @@
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
 #include "SafeCState.h"
-#include "SemaSafeCBounds.h"
+#include "SemaSafeCReport.h"
 #include "SemaSafeCXX.h"
 #include "TreeTransform.h"
 #include "TypeLocBuilder.h"

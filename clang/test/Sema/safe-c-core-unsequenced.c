@@ -74,7 +74,7 @@ int compound_old_value(int i) {
   if (i < 0 || i >= 4)
     return 0;
   int x = (i = 1) + i++;
-  return a[i] + x;
+  return a[i] + x; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
 
 // CHECK-LABEL: core compound_assign_old_value
@@ -90,7 +90,7 @@ int compound_assign_old_value(int i) {
   if (i < 0 || i >= 3)
     return 0;
   int x = (i += 1) + (i = 0);
-  return a[i] + x;
+  return a[i] + x; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
 
 int gi;
@@ -212,7 +212,7 @@ int double_store(int i) {
   if (i < 0 || i >= 4)
     return 0;
   int x = i++ + (i = 1);
-  return a[i] + x;
+  return a[i] + x; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
 
 // CHECK-LABEL: core sequenced_stores
@@ -318,7 +318,7 @@ int own_store(int i) {
   if (i < 0 || i >= 4)
     return 0;
   i = i++;
-  return a[i];
+  return a[i]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
 
 // CHECK-LABEL: core own_store_other_place

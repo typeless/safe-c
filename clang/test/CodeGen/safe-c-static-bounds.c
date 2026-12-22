@@ -7,7 +7,7 @@
 // RUN:   -fnullability-safety -fnullability-default=nonnull -include safec.h -O0 -emit-llvm -o - %s \
 // RUN:   | FileCheck %s --check-prefix=RUNTIME
 // RUN: not %clang_cc1 -triple arm64-apple-macosx -fsafe-c -fbounds-safety -fnullability-safety \
-// RUN:   -fnullability-default=nonnull -include safec.h -mllvm -safe-c-core-report -mllvm -safe-c-bounds-drop-proofs=true \
+// RUN:   -fnullability-default=nonnull -include safec.h -mllvm -safe-c-bounds-drop-proofs=true \
 // RUN:   -emit-llvm -o /dev/null %s 2>&1 | FileCheck %s --check-prefix=BACKSTOP
 
 typedef __SIZE_TYPE__ size_t;
