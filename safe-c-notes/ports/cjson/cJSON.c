@@ -630,7 +630,7 @@ __unsafe static unsigned char *_Owned _Nullable __counted_by_or_null(size) reall
 /* Moves the buffer out of p and reallocates it. */
 static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_buffer(printbuffer *_Empties p, size_t size)
 {
-    unsigned char *_Nullable _Owned pointer = _Take(p->buffer);
+    unsigned char *_Nullable _Owned __single pointer = _Take(p->buffer);
     p->buffer = NULL;
     p->length = 0;
     return reallocate_bytes(&p->hooks, pointer, size);
@@ -640,7 +640,6 @@ static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_buf
 static unsigned char *_Nullable __counted_by_or_null(needed) ensure(printbuffer * const p, size_t needed)
 {
     unsigned char *_Nullable _Owned newbuffer = NULL;
-    unsigned char *_Nullable _Owned old = NULL;
     unsigned char *_Nullable oldbuffer = NULL;
     size_t newsize = 0;
     size_t total = 0;
@@ -713,8 +712,7 @@ static unsigned char *_Nullable __counted_by_or_null(needed) ensure(printbuffer 
         newbuffer = allocate_bytes(&p->hooks, newsize);
         if (!newbuffer)
         {
-            newbuffer = _Take(p->buffer);
-            release(&p->hooks, newbuffer);
+            release(&p->hooks, _Take(p->buffer));
             p->buffer = NULL;
             p->length = 0;
 
@@ -722,8 +720,7 @@ static unsigned char *_Nullable __counted_by_or_null(needed) ensure(printbuffer 
         }
 
         memcpy(newbuffer, oldbuffer, p->offset + 1);
-        old = _Take(p->buffer);
-        release(&p->hooks, old);
+        release(&p->hooks, _Take(p->buffer));
     }
     release(&p->hooks, _Take(p->buffer)); /* (empty here; this says so) */
     p->length = newsize;
@@ -742,6 +739,11 @@ static void update_offset(printbuffer * const buffer)
     }
     buffer_pointer = buffer->buffer;
     if (buffer_pointer == NULL)
+    {
+        return;
+    }
+
+    if (buffer->offset >= buffer->length)
     {
         return;
     }
@@ -1645,19 +1647,20 @@ static cJSON_bool print_value(const cJSON * const item, printbuffer * const outp
         case cJSON_Raw:
         {
             size_t raw_length = 0;
-            if (item->valuestring == NULL)
+            const char *_Nullable __null_terminated raw = item->valuestring;
+            if (raw == NULL)
             {
                 return false;
             }
 
-            raw_length = strlen(item->valuestring) + sizeof("");
+            raw_length = strlen(raw) + sizeof("");
             output = ensure(output_buffer, raw_length);
             if (output == NULL)
             {
                 return false;
             }
             /* the indexable view excludes the terminator: copy it separately */
-            memcpy(output, __null_terminated_to_indexable(item->valuestring), raw_length - 1);
+            memcpy(output, __null_terminated_to_indexable(raw), raw_length - 1);
             output[raw_length - 1] = '\0';
             return true;
         }
