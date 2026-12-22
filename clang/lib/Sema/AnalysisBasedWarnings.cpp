@@ -4375,7 +4375,7 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     if (SafeCCoreCompare) {
       std::vector<safec::core::Verdict> NewVerdicts;
       if (Core)
-        NewVerdicts = proveSafeCCore(*Core);
+        NewVerdicts = proveSafeCCore(*Core, S);
       struct Side {
         bool Present = false;
         bool Proven = true;

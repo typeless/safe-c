@@ -3103,6 +3103,19 @@ instruction can still read (`readable`): the block's live registers, what
 the arms' cells and conditional facts hold, and each variable that states
 one of these. Dropping a fact is sound.
 
+After a failed check, 2026-12-22. A check that did not pass taught the
+core nothing, so `rows[row][0]` gave a second lost key after the error on
+`rows[row]`. What follows a check runs only where it passed (Lean
+`check_passed`), so a check that is not proven is assumed after it is
+asked. The first check to fail in a run follows only checks that passed,
+so its proof rests on true facts; every check assumed is reported. A
+check in `__unsafe` code is not reported and is not assumed. A second run
+with the failed checks assumed gave the same verdicts for 47% more CPU
+over 624 jobs; asking at each visit costs 5%. The checked bytes are what is learned, not a bound
+on the index: after a join a pointer's size is only a lower bound, and
+`p[i]` with `p` one of two arrays says nothing of `i` against the smaller.
+Lit safe-c-core-failed-check.c.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with

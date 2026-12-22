@@ -3862,15 +3862,17 @@ class Prover {
   };
   llvm::DenseMap<unsigned, Compared> ComparedBy;
   llvm::DenseMap<const Check *, bool> Proven;
+  const Sema &Sem;
 
 public:
-  explicit Prover(const Function &F)
+  Prover(const Function &F, const Sema &Sem)
       : F(F), Ctx(F.D->getASTContext()), NumRegs(F.Regs.size()),
         Values(NumRegs), DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
         Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
         SlotsOf(NumRegs), Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
         In(F.Blocks.size()), Changes(F.Blocks.size()), Preds(F.Blocks.size()),
-        LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()), Shifted(NumRegs), Entered(F.Blocks.size()) {
+        LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()), Shifted(NumRegs), Entered(F.Blocks.size()),
+        Sem(Sem) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -5308,8 +5310,9 @@ private:
       dropWritten(AnyWrite{});
     define(I.Result, {});
   }
-  void inst(const Assume &I) {
-    if (const auto *T = std::get_if<TerminatedOrNeg>(&I.Fact)) {
+  /// A fact other than a comparison that holds here.
+  void holds(const Cond &Fact) {
+    if (const auto *T = std::get_if<TerminatedOrNeg>(&Fact)) {
       const auto *P = std::get_if<Reg>(&T->Pointer);
       std::optional<Term> Result = term(T->Result);
       const auto *Var = Result ? std::get_if<unsigned>(&*Result) : nullptr;
@@ -5320,7 +5323,7 @@ private:
                                     UnlessNegative{*Var});
       return;
     }
-    if (const auto *T = std::get_if<Terminated>(&I.Fact)) {
+    if (const auto *T = std::get_if<Terminated>(&Fact)) {
       std::optional<Term> P = term(T->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
       Value V = value(T->Pointer);
@@ -5331,7 +5334,7 @@ private:
         S->ZeroWithin.insert_or_assign(*Var, Ptr->Size);
       return;
     }
-    if (const auto *B = std::get_if<InBounds>(&I.Fact)) {
+    if (const auto *B = std::get_if<InBounds>(&Fact)) {
       std::optional<Term> T = term(B->Pointer);
       if (const auto *Var = T ? std::get_if<unsigned>(&*T) : nullptr; Var && S) {
         if (!notZero(*S, *Var))
@@ -5343,7 +5346,7 @@ private:
         sizeHeld(B->Pointer, B->Size);
       return;
     }
-    if (const auto *B = std::get_if<InBoundsOrNull>(&I.Fact)) {
+    if (const auto *B = std::get_if<InBoundsOrNull>(&Fact)) {
       if (std::optional<PointerValue> P =
               assumedBounds(B->Pointer, B->Size)) {
         unsigned R = std::get<Reg>(B->Pointer).Id;
@@ -5356,7 +5359,7 @@ private:
         sizeHeld(B->Pointer, B->Size);
       return;
     }
-    if (const auto *G = std::get_if<LeOrNull>(&I.Fact)) {
+    if (const auto *G = std::get_if<LeOrNull>(&Fact)) {
       std::optional<Term> P = term(G->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
       std::optional<Term> X = term(G->LHS), Y = term(G->RHS);
@@ -5369,8 +5372,12 @@ private:
         S.reset();
       return;
     }
+  }
+  void inst(const Assume &I) {
     const auto *C = std::get_if<Compare>(&I.Fact);
-    if (!C || !C->Type->isIntegralOrEnumerationType())
+    if (!C)
+      return holds(I.Fact);
+    if (!C->Type->isIntegralOrEnumerationType())
       return;
     std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
     if (I.Why == AssumeSource::TypeRange)
@@ -5480,9 +5487,29 @@ private:
       return;
     Values[R->Id] = V;
   }
+  /// What follows a check runs only where it passed (Lean's check_passed), so
+  /// one not proven is reported and then assumed: the first check to fail
+  /// follows only checks that passed. One in __unsafe code is not reported.
   void inst(const Check &I) {
+    const bool Holds = proves(I.Fact);
     if (Recording)
-      Proven[&I] = proves(I.Fact);
+      Proven[&I] = Holds;
+    if (!Holds && !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()))
+      passed(I.Fact);
+  }
+  /// What a failed check gives where it passed, but a comparison the state
+  /// contradicts: what follows a check that always fails is still checked.
+  void passed(const Cond &Fact) {
+    if (const auto *C = std::get_if<Compare>(&Fact)) {
+      std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
+      if (!X || !Y)
+        return;
+      State Before = *S;
+      if (!compare(*S, C->Kind, *X, *Y))
+        S = std::move(Before);
+      return;
+    }
+    holds(Fact);
   }
 
   /// Runs block B from its state; true if an edge's state changed.
@@ -6739,6 +6766,6 @@ void clang::printSafeCCore(const Function &F, ASTContext &Ctx,
   Printer(F, Ctx, OS).print();
 }
 
-std::vector<Verdict> clang::proveSafeCCore(const Function &F) {
-  return Prover(F).run();
+std::vector<Verdict> clang::proveSafeCCore(const Function &F, const Sema &S) {
+  return Prover(F, S).run();
 }

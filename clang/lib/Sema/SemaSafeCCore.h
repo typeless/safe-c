@@ -353,9 +353,10 @@ lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC,
 void printSafeCCore(const safec::core::Function &F, ASTContext &Ctx,
                     llvm::raw_ostream &OS);
 
-/// One verdict per check in F.
-std::vector<safec::core::Verdict>
-proveSafeCCore(const safec::core::Function &F);
+/// One verdict per check in F, whose construct S places in __unsafe code or
+/// not.
+std::vector<safec::core::Verdict> proveSafeCCore(const safec::core::Function &F,
+                                                 const Sema &S);
 } // namespace clang
 
 #endif

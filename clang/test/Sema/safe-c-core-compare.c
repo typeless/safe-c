@@ -362,7 +362,6 @@ struct inner *_Nullable member_through_local(
   return &s->value;
 }
 
-// CHECK: compare lost to-single {{.*}}safe-c-core-compare.c:[[@LINE+4]]:10 '&a[i].value'
 struct inner *_Nullable member_of_element_past_count(
     struct outer *__counted_by(n) a, unsigned n, unsigned i) {
   if (i > n) return 0;

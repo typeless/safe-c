@@ -43,7 +43,6 @@ int advanced_without_test(int n) {
   for (int i = 0; i < n; ++i) {
 // COMPARE: compare lost member {{.*}}safe-c-core-join.c:[[@LINE+1]]:10 'q->v'
     s += q->v;
-// COMPARE: compare lost member {{.*}}safe-c-core-join.c:[[@LINE+1]]:9 'q->next'
     q = q->next;
   }
   return s;
