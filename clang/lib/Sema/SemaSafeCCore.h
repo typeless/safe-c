@@ -74,6 +74,10 @@ struct InBoundsOrNull {
   Operand Pointer;
   Operand Size;
 };
+/// Pointer is null, or not below its lower bound (Lean's Cond.notBelow).
+struct NotBelow {
+  Operand Pointer;
+};
 
 /// Some byte from Pointer up to its upper bound is 0: Pointer is a terminated
 /// string of 1-byte elements (Lean's Cond.terminated).
@@ -95,7 +99,7 @@ struct TerminatedOrNeg {
   Operand Result;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull, Terminated,
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull, NotBelow, Terminated,
                           LeOrNull, TerminatedOrNeg>;
 
 /// The obligation a check stands for: the old prover's kinds.
@@ -239,7 +243,14 @@ struct WritesArgs {
   llvm::SmallVector<QualType, 2> Types;
   AssumeSource Why;
 };
-using CallWrites = std::variant<WritesAny, WritesErrno, WritesArgs>;
+/// The object at Address, if its address escapes. C runs the values of an
+/// initializer list between the stores to the object, and the core runs them
+/// first: a value that calls or writes may change what a store left there.
+struct WritesObject {
+  Operand Address;
+};
+using CallWrites =
+    std::variant<WritesAny, WritesErrno, WritesArgs, WritesObject>;
 
 /// r := call f(args).
 struct Call {
@@ -353,10 +364,9 @@ lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC,
 void printSafeCCore(const safec::core::Function &F, ASTContext &Ctx,
                     llvm::raw_ostream &OS);
 
-/// One verdict per check in F, whose construct S places in __unsafe code or
-/// not.
-std::vector<safec::core::Verdict> proveSafeCCore(const safec::core::Function &F,
-                                                 const Sema &S);
+/// One verdict per check in F, whose construct S places in __unsafe code or not.
+std::vector<safec::core::Verdict>
+proveSafeCCore(const safec::core::Function &F, const Sema &S);
 } // namespace clang
 
 #endif

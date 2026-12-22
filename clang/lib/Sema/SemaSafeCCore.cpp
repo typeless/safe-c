@@ -1094,6 +1094,51 @@ private:
     return A;
   }
 
+  /// E reads and writes no memory but the values of scalar variables.
+  static bool readsNoMemory(const Expr *E) {
+    E = E->IgnoreParens();
+    auto ChildrenReadNoMemory = [&] {
+      return llvm::all_of(E->children(), [](const Stmt *C) {
+        return !C || (isa<Expr>(C) && readsNoMemory(cast<Expr>(C)));
+      });
+    };
+    if (const auto *L = dyn_cast<InitListExpr>(E))
+      return llvm::all_of(L->inits(), readsNoMemory) &&
+             (!L->hasArrayFiller() || readsNoMemory(L->getArrayFiller()));
+    if (isa<ImplicitValueInitExpr, IntegerLiteral, CharacterLiteral,
+            FloatingLiteral>(E))
+      return true;
+    if (const auto *CE = dyn_cast<CastExpr>(E)) {
+      if (CE->getCastKind() == CK_ArrayToPointerDecay)
+        if (const auto *DRE =
+                dyn_cast<DeclRefExpr>(CE->getSubExpr()->IgnoreParens()))
+          return isa<VarDecl>(DRE->getDecl()) &&
+                 DRE->getType()->isConstantArrayType();
+      const auto *EC = dyn_cast<ExplicitCastExpr>(CE);
+      return (!EC || !EC->getTypeAsWritten()->isVariablyModifiedType()) &&
+             readsNoMemory(CE->getSubExpr());
+    }
+    if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
+      return !TE->getTypeOfArgument()->isVariablyModifiedType();
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+      return isa<EnumConstantDecl>(DRE->getDecl()) ||
+             (isa<VarDecl>(DRE->getDecl()) &&
+              DRE->getType()->isScalarType() &&
+              !DRE->getType().isVolatileQualified());
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+      return OVE->getSourceExpr() && readsNoMemory(OVE->getSourceExpr());
+    if (const auto *BO = dyn_cast<BinaryOperator>(E))
+      return !BO->isAssignmentOp() && ChildrenReadNoMemory();
+    if (const auto *UO = dyn_cast<UnaryOperator>(E))
+      return !UO->isIncrementDecrementOp() && UO->getOpcode() != UO_Deref &&
+             UO->getOpcode() != UO_AddrOf && ChildrenReadNoMemory();
+    if (isa<ConditionalOperator, BoundsCheckExpr, MaterializeSequenceExpr,
+            AssumptionExpr, BoundsSafetyPointerPromotionExpr, GetBoundExpr>(
+            E))
+      return ChildrenReadNoMemory();
+    return false;
+  }
+
   /// An initializer of a struct with an _Invariant of its own, whose values
   /// are constants and the values of variables of scalar type, is lowered
   /// into a staging slot, checked there, and copied to A: the check reads
@@ -1102,53 +1147,10 @@ private:
   /// in-place order give the same values.
   void lowerInitList(Operand A, QualType T, const InitListExpr *ILE,
                      bool Static) {
-    std::function<bool(const Expr *)> ReadsNoMemory = [&](const Expr *E) {
-      E = E->IgnoreParens();
-      auto ChildrenReadNoMemory = [&] {
-        return llvm::all_of(E->children(), [&](const Stmt *C) {
-          return !C || (isa<Expr>(C) && ReadsNoMemory(cast<Expr>(C)));
-        });
-      };
-      if (const auto *L = dyn_cast<InitListExpr>(E))
-        return llvm::all_of(L->inits(), ReadsNoMemory) &&
-               (!L->hasArrayFiller() || ReadsNoMemory(L->getArrayFiller()));
-      if (isa<ImplicitValueInitExpr, IntegerLiteral, CharacterLiteral,
-              FloatingLiteral>(E))
-        return true;
-      if (const auto *CE = dyn_cast<CastExpr>(E)) {
-        if (CE->getCastKind() == CK_ArrayToPointerDecay)
-          if (const auto *DRE =
-                  dyn_cast<DeclRefExpr>(CE->getSubExpr()->IgnoreParens()))
-            return isa<VarDecl>(DRE->getDecl()) &&
-                   DRE->getType()->isConstantArrayType();
-        const auto *EC = dyn_cast<ExplicitCastExpr>(CE);
-        return (!EC || !EC->getTypeAsWritten()->isVariablyModifiedType()) &&
-               ReadsNoMemory(CE->getSubExpr());
-      }
-      if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
-        return !TE->getTypeOfArgument()->isVariablyModifiedType();
-      if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-        return isa<EnumConstantDecl>(DRE->getDecl()) ||
-               (isa<VarDecl>(DRE->getDecl()) &&
-                DRE->getType()->isScalarType() &&
-                !DRE->getType().isVolatileQualified());
-      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
-        return OVE->getSourceExpr() && ReadsNoMemory(OVE->getSourceExpr());
-      if (const auto *BO = dyn_cast<BinaryOperator>(E))
-        return !BO->isAssignmentOp() && ChildrenReadNoMemory();
-      if (const auto *UO = dyn_cast<UnaryOperator>(E))
-        return !UO->isIncrementDecrementOp() && UO->getOpcode() != UO_Deref &&
-               UO->getOpcode() != UO_AddrOf && ChildrenReadNoMemory();
-      if (isa<ConditionalOperator, BoundsCheckExpr, MaterializeSequenceExpr,
-              AssumptionExpr, BoundsSafetyPointerPromotionExpr, GetBoundExpr>(
-              E))
-        return ChildrenReadNoMemory();
-      return false;
-    };
     const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
     llvm::SmallVector<Leaf, 8> Ls;
     if (Static || !RD || safeCInvariantIn(Ctx, ILE->getType()) != RD ||
-        !ReadsNoMemory(ILE) || !leaves(T, 0, UnionLeaves::Refused, Ls)) {
+        !readsNoMemory(ILE) || !leaves(T, 0, UnionLeaves::Refused, Ls)) {
       storeInitList(A, T, ILE, Static);
       return;
     }
@@ -1202,6 +1204,8 @@ private:
           unknown(I, {I});
       }
     }
+    if (!Static && !readsNoMemory(ILE))
+      emit(Call{newReg(src(ILE)), Unknown{ILE}, {}, WritesObject{A}});
     if (Static || !safeCInvariantIn(Ctx, ILE->getType()))
       return;
     auto ZeroBreaks = [&](QualType ET) {
@@ -1724,7 +1728,7 @@ private:
                           CE);
         else if (T->isIndexablePointerType() &&
                  Src->isBidiIndexablePointerType())
-          check(InBoundsOrNull{P, sizeConstant(0)}, CheckKind::ToIndexable, CE);
+          check(NotBelow{P}, CheckKind::ToIndexable, CE);
         return P;
       }
       if (!Src->isSinglePointerType() || !T->isPointerTypeWithBounds())
@@ -2189,12 +2193,12 @@ private:
       if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
           BO->getLHS()->getType()->isIntegralOrEnumerationType() &&
           BO->getRHS()->getType()->isIntegralOrEnumerationType()) {
-        std::optional<Operand> L = lowerPure(BO->getLHS(), N);
+        std::optional<Operand> L = lowerExact(BO->getLHS(), N);
         std::optional<Operand> R =
-            L ? lowerPure(BO->getRHS(), N) : std::nullopt;
+            L ? lowerExact(BO->getRHS(), N) : std::nullopt;
         if (L && R) {
           All.push_back(Compare{std::get<Cmp>(*opKind(BO->getOpcode())),
-                                BO->getLHS()->getType(), *L, *R});
+                                Ctx.Int128Ty, *L, *R});
           continue;
         }
       }
@@ -2207,6 +2211,34 @@ private:
                               constant(Ctx.IntTy, 0)});
     }
     return All;
+  }
+
+  /// A side of a contract's comparison as a mathematical integer
+  /// (static-bounds.md, Contracts): its implicit conversions are ignored, and
+  /// its sums, of few 64-bit values, do not wrap in 128 bits.
+  std::optional<Operand> lowerExact(const Expr *E, const Names &N) {
+    E = E->IgnoreParens();
+    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
+        ICE && ICE->getCastKind() == CK_IntegralCast)
+      return lowerExact(ICE->getSubExpr(), N);
+    const auto *UO = dyn_cast<UnaryOperator>(E);
+    if (UO && UO->getOpcode() == UO_Plus)
+      return lowerExact(UO->getSubExpr(), N);
+    if (UO && UO->getOpcode() == UO_Minus) {
+      std::optional<Operand> V = lowerExact(UO->getSubExpr(), N);
+      return V ? std::optional(op(Arith::Sub, Ctx.Int128Ty,
+                                  constant(Ctx.Int128Ty, 0), *V, src(E)))
+               : std::nullopt;
+    }
+    const auto *BO = dyn_cast<BinaryOperator>(E);
+    if (!BO || !BO->isAdditiveOp())
+      return lowerPure(E, N);
+    std::optional<Operand> L = lowerExact(BO->getLHS(), N);
+    std::optional<Operand> R = L ? lowerExact(BO->getRHS(), N) : std::nullopt;
+    if (!L || !R)
+      return std::nullopt;
+    return op(std::get<Arith>(*opKind(BO->getOpcode())), Ctx.Int128Ty, *L, *R,
+              src(E));
   }
 
   /// A contract condition's value, with its names as N gives them; none if
@@ -3265,6 +3297,12 @@ private:
       OS << ")";
       return;
     }
+    if (const auto *B = std::get_if<NotBelow>(&C)) {
+      OS << "not_below(";
+      operand(B->Pointer);
+      OS << ")";
+      return;
+    }
     if (const auto *T = std::get_if<Terminated>(&C)) {
       OS << "terminated(";
       operand(T->Pointer);
@@ -3361,6 +3399,10 @@ private:
         OS << (K ? ", " : "") << A->Types[K].getAsString();
       OS << ") " << kind(A->Why);
     }
+    if (const auto *O = std::get_if<WritesObject>(&I.Writes)) {
+      OS << " writes object ";
+      operand(O->Address);
+    }
   }
   void inst(const Assume &I) {
     OS << "assume ";
@@ -3410,12 +3452,15 @@ struct ScaledTerm {
 /// size of its bounds in bytes; increment 3's P1 also names the offset by
 /// terms whose sum, as an integer, is equal to it (design 13's E7: none, or
 /// the steps from offset 0, the first variable) and the size by a term it is
-/// at least.
+/// at least. Origin is a variable equal to the address the offset counts from,
+/// where one is known: the pointer's address is Origin + Offset, also where it
+/// is null.
 struct PointerValue {
   Interval Offset;
   llvm::APInt Size;
   llvm::SmallVector<ScaledTerm, 2> OffsetTerms;
   std::optional<ScaledTerm> SizeTerm;
+  std::optional<unsigned> Origin;
 };
 
 /// What design 28 names of a pointer that differs between a join's arms: its
@@ -3633,11 +3678,16 @@ struct LengthPlace {
 /// A place whose held value the prover keeps (F5's memory part).
 using Place = std::variant<Cell, FieldPlace, LengthPlace>;
 
-/// The places a store or call may write (D4): the bytes of a kept cell, or
-/// any memory but a kept slot's that no listed slot's address derives.
+/// The places a store or call may write (D4): the bytes of a cell, those of a
+/// slot, or any memory but a slot's whose address neither escapes nor is
+/// listed. A write to a slot whose address escapes may be to any place that is
+/// not a cell of another slot.
 struct CellWrite {
   Cell At;
   int64_t End;
+};
+struct SlotWrite {
+  unsigned Slot;
 };
 struct AnyWrite {
   llvm::SmallVector<unsigned, 1> Slots;
@@ -3646,7 +3696,7 @@ struct ErrnoWrite {};
 struct ArgsWrite {
   llvm::ArrayRef<QualType> Types;
 };
-using MayWrite = std::variant<CellWrite, AnyWrite, ErrnoWrite, ArgsWrite>;
+using MayWrite = std::variant<CellWrite, SlotWrite, AnyWrite, ErrnoWrite, ArgsWrite>;
 
 /// Where an address register points, as a constant offset in bytes from a
 /// place's root: a slot's start, or a pointer variable that no slot's
@@ -3820,7 +3870,14 @@ class Prover {
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> NumberedOver;
   std::vector<AddressOf> Address;
   std::vector<llvm::SmallVector<unsigned, 1>> SlotsOf;
+  /// The slot each register is an address within: a slot's address, narrowed
+  /// or stepped. An integer that slot addresses give, their difference, has
+  /// none.
+  std::vector<std::optional<unsigned>> SlotIn;
   std::vector<bool> Escaped;
+  /// The cells (Y, X) of each unsigned X - Y: a difference that does not wrap
+  /// has Y <= X, so a join keeps that order.
+  std::set<std::pair<Cell, Cell>> Subtracted;
   llvm::DenseSet<unsigned> Tracked;
   std::map<std::pair<unsigned, Place>, unsigned> NameIds;
   std::vector<unsigned> NameBlock;
@@ -3838,6 +3895,9 @@ class Prover {
   std::vector<bool> LoopHead;
   /// The registers defined before each block that it or a later block uses.
   std::vector<llvm::SmallVector<unsigned, 8>> LiveIn;
+  /// The slots whose contents each block or a later one may read before it
+  /// stores to the whole slot.
+  std::vector<llvm::BitVector> SlotsLiveIn;
   std::optional<State> S;
   unsigned Cur = 0;
   bool Recording = false;
@@ -3848,6 +3908,11 @@ class Prover {
   };
   llvm::SmallVector<Shift, 4> Pending;
   std::map<std::pair<unsigned, Measure>, unsigned> MeasureIds;
+  /// The variable that is the address of each slot and each global.
+  std::map<std::variant<unsigned, const void *>, unsigned> ObjectIds;
+  /// The two pointers each register is the difference in bytes of, where they
+  /// count from one address and each is within its bounds.
+  std::vector<std::optional<std::pair<PointerValue, PointerValue>>> Apart;
   /// The shift each register names, for the thresholds of a comparison with it.
   std::vector<std::optional<Shift>> Shifted;
   /// For each loop head, the pairs its widening kept a bound of that the state
@@ -3869,9 +3934,11 @@ public:
       : F(F), Ctx(F.D->getASTContext()), NumRegs(F.Regs.size()),
         Values(NumRegs), DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
         Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
-        SlotsOf(NumRegs), Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
+        SlotsOf(NumRegs), SlotIn(NumRegs), Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
         In(F.Blocks.size()), Changes(F.Blocks.size()), Preds(F.Blocks.size()),
-        LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()), Shifted(NumRegs), Entered(F.Blocks.size()),
+        LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
+        SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
+        Apart(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()),
         Sem(Sem) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
@@ -3911,6 +3978,7 @@ public:
             LoopHead[Sc] = true;
         }
     findEscapes();
+    findSubtracted();
     bool Ok = dominanceHolds(Order, Rank);
     if (Ok) {
       findLive(PostOrder);
@@ -3946,6 +4014,8 @@ private:
       } else if (const auto *OrNull = std::get_if<InBoundsOrNull>(&C)) {
         U.push_back(&OrNull->Pointer);
         U.push_back(&OrNull->Size);
+      } else if (const auto *Below = std::get_if<NotBelow>(&C)) {
+        U.push_back(&Below->Pointer);
       } else if (const auto *G = std::get_if<LeOrNull>(&C)) {
         U.push_back(&G->Pointer);
         U.push_back(&G->LHS);
@@ -3973,6 +4043,8 @@ private:
     } else if (const auto *X = std::get_if<Call>(&I)) {
       for (const Operand &A : X->Args)
         U.push_back(&A);
+      if (const auto *O = std::get_if<WritesObject>(&X->Writes))
+        U.push_back(&O->Address);
     } else if (const auto *X = std::get_if<Assume>(&I)) {
       CondUses(X->Fact);
     } else if (const auto *X = std::get_if<Check>(&I)) {
@@ -4008,11 +4080,19 @@ private:
           }
       return Changed;
     };
+    auto StaysIn = [&](unsigned R, const Operand &O) {
+      const auto *From = std::get_if<Reg>(&O);
+      if (!From || SlotIn[R] == SlotIn[From->Id])
+        return false;
+      SlotIn[R] = SlotIn[From->Id];
+      return true;
+    };
     for (bool Changed = true; Changed;) {
       Changed = false;
       for (const Block &B : F.Blocks)
         for (const Instruction &I : B.Insts) {
           if (const auto *X = std::get_if<SlotAddr>(&I)) {
+            SlotIn[X->Result.Id] = X->Slot;
             if (!llvm::is_contained(SlotsOf[X->Result.Id], X->Slot)) {
               SlotsOf[X->Result.Id].push_back(X->Slot);
               Changed = true;
@@ -4021,8 +4101,13 @@ private:
                      X && std::holds_alternative<Arith>(X->Kind)) {
             Changed |= Join(X->Result.Id, X->LHS);
             Changed |= Join(X->Result.Id, X->RHS);
+            const Arith Kind = std::get<Arith>(X->Kind);
+            if (X->Type->isPointerType() &&
+                (Kind == Arith::Add || Kind == Arith::Sub))
+              Changed |= StaysIn(X->Result.Id, X->LHS);
           } else if (const auto *X = std::get_if<Narrow>(&I)) {
             Changed |= Join(X->Result.Id, X->Pointer);
+            Changed |= StaysIn(X->Result.Id, X->Pointer);
           }
         }
     }
@@ -4042,6 +4127,35 @@ private:
       if (const auto *R = std::get_if<Ret>(&B.Term); R && R->Value)
         Leaves(*R->Value);
     }
+  }
+
+  void findSubtracted() {
+    std::vector<std::optional<Cell>> From(NumRegs);
+    auto CellOf = [&](const Operand &O) -> std::optional<Cell> {
+      const auto *R = std::get_if<Reg>(&O);
+      return R ? From[R->Id] : std::nullopt;
+    };
+    llvm::DenseMap<unsigned, unsigned> SlotOf;
+    for (const Block &B : F.Blocks)
+      for (const Instruction &I : B.Insts)
+        if (const auto *A = std::get_if<SlotAddr>(&I)) {
+          SlotOf[A->Result.Id] = A->Slot;
+        } else if (const auto *L = std::get_if<Load>(&I)) {
+          const auto *R = std::get_if<Reg>(&L->Address);
+          auto At = R ? SlotOf.find(R->Id) : SlotOf.end();
+          if (At != SlotOf.end())
+            From[L->Result.Id] =
+                Cell{At->second, 0, L->Type.getCanonicalType().getTypePtr()};
+        } else if (const auto *X = std::get_if<Op>(&I);
+                   X && X->Type->isUnsignedIntegerType()) {
+          const auto *K = std::get_if<Arith>(&X->Kind);
+          if (K && *K == Arith::Add &&
+              std::holds_alternative<llvm::APSInt>(X->RHS))
+            From[X->Result.Id] = CellOf(X->LHS);
+          std::optional<Cell> L = CellOf(X->LHS), R = CellOf(X->RHS);
+          if (K && *K == Arith::Sub && L && R)
+            Subtracted.insert({*R, *L});
+        }
   }
 
   /// Each register's definition dominates its uses in every reachable block.
@@ -4282,6 +4396,44 @@ private:
     }
     return N;
   }
+  unsigned objectName(std::variant<unsigned, const void *> Object) {
+    auto [It, New] =
+        ObjectIds.try_emplace(Object, unsigned(NumRegs + 1 + NameBlock.size()));
+    if (New)
+      NameBlock.push_back(~0u);
+    return It->second;
+  }
+  static const PointerValue *boundsIn(const Value &V) {
+    const auto *M = std::get_if<MaybeNull>(&V);
+    return M ? &M->Bounds : std::get_if<PointerValue>(&V);
+  }
+  /// The variable T's offset counts from: T itself at offset 0.
+  static std::optional<unsigned> originOf(const Term &T,
+                                          const PointerValue &P) {
+    if (P.Origin)
+      return P.Origin;
+    const auto *V = std::get_if<unsigned>(&T);
+    if (V && P.OffsetTerms.empty() && P.Offset.Lo && P.Offset.Hi &&
+        P.Offset.Lo->isZero() && P.Offset.Hi->isZero())
+      return *V;
+    return std::nullopt;
+  }
+  /// The values of two pointers that count from one address, each within its
+  /// bounds, so that neither address wrapped: they are ordered, and as far
+  /// apart, as their offsets.
+  std::optional<std::pair<PointerValue, PointerValue>>
+  fromOneAddress(const State &St, const Term &X, const Term &Y) const {
+    Value XV = valueOf(St, X), YV = valueOf(St, Y);
+    const PointerValue *XP = boundsIn(XV), *YP = boundsIn(YV);
+    if (!XP || !YP)
+      return std::nullopt;
+    std::optional<unsigned> Origin = originOf(X, *XP);
+    const Term None(llvm::APInt(ProofBits, 0));
+    if (!Origin || Origin != originOf(Y, *YP) || !within(St, *XP, None) ||
+        !within(St, *YP, None))
+      return std::nullopt;
+    return std::pair(*XP, *YP);
+  }
   /// Base + Shift, as an integer.
   struct Measured {
     Term Base;
@@ -4312,13 +4464,14 @@ private:
         return std::nullopt;
       Term Of = T.T;
       llvm::APInt K = T.K;
-      while (K != Unit) {
-        const Product *By = exactProduct(St, Of);
-        if (!By)
-          return std::nullopt;
+      while (const Product *By = exactProduct(St, Of)) {
+        if (K == Unit && !By->K.isOne())
+          break;
         Of = By->Factor;
         K *= By->K;
       }
+      if (K != Unit)
+        return std::nullopt;
       Base = Of;
     }
     if (!Constant.srem(Unit).isZero())
@@ -4574,8 +4727,9 @@ private:
   /// X K Y holds in St, and what it says of the operands of the numbered terms
   /// that X or Y names, is an operand of, or is bounded against; false if St
   /// becomes contradictory.
-  bool compare(State &St, Cmp K, const Term &X, const Term &Y) {
-    if (!order(St, K, X, Y))
+  bool compare(State &St, Cmp K, const Term &X, const Term &Y,
+               const llvm::APInt &By = llvm::APInt(ProofBits, 0)) {
+    if (!order(St, K, X, Y, By))
       return false;
     llvm::SmallSetVector<unsigned, 8> Touched;
     auto Touch = [&](unsigned V) {
@@ -4614,12 +4768,11 @@ private:
       return true;
     const Numbered &Op = It->second;
     const auto *X = std::get_if<unsigned>(&Op.X);
-    if (!X)
+    if (!X && Op.Kind == Arith::Add)
       return true;
-    auto State = [&](unsigned A, unsigned B,
+    auto State = [&](const Term &A, const Term &B,
                      const std::optional<llvm::APInt> &C) {
-      return !C || provesLE(St, Term(A), Term(B), *C) ||
-             le(St, Term(A), Term(B), *C);
+      return !C || provesLE(St, A, B, *C) || le(St, A, B, *C);
     };
     auto Below = [](std::optional<llvm::APInt> Least) {
       if (Least)
@@ -4630,29 +4783,36 @@ private:
     if (!exact(St, Op, 0, Search))
       return true;
     if (Op.Kind == Arith::Add)
-      return State(*X, N, Below(lo(St, Op.Y))) &&
-             State(Op.Y, N, Below(lo(St, *X)));
-    return State(Op.Y, *X, Below(lo(St, N))) && State(*X, Op.Y, hi(St, N));
+      return State(Term(*X), Term(N), Below(lo(St, Op.Y))) &&
+             State(Term(Op.Y), Term(N), Below(lo(St, *X)));
+    if (!State(Term(Op.Y), Op.X, Below(lo(St, N))) ||
+        !State(Op.X, Term(Op.Y), hi(St, N)))
+      return false;
+    const Term None(llvm::APInt(ProofBits, 0));
+    return !X || (State(Term(N), None, boundOf(St.Bounds, *X, Op.Y)) &&
+                  State(None, Term(N), boundOf(St.Bounds, Op.Y, *X)));
   }
-  bool order(State &St, Cmp K, const Term &X, const Term &Y) {
-    llvm::APInt Zero0(ProofBits, 0), MinusOne = -llvm::APInt(ProofBits, 1);
+  /// X K Y + By stated in St; false if St becomes contradictory.
+  bool order(State &St, Cmp K, const Term &X, const Term &Y,
+             const llvm::APInt &By) {
+    const llvm::APInt One(ProofBits, 1);
     switch (K) {
     case Cmp::Lt:
-      return le(St, X, Y, MinusOne);
+      return le(St, X, Y, By - One);
     case Cmp::Le:
-      return le(St, X, Y, Zero0);
+      return le(St, X, Y, By);
     case Cmp::Gt:
-      return le(St, Y, X, MinusOne);
+      return le(St, Y, X, -By - One);
     case Cmp::Ge:
-      return le(St, Y, X, Zero0);
+      return le(St, Y, X, -By);
     case Cmp::Eq:
-      return le(St, X, Y, Zero0) && le(St, Y, X, Zero0);
+      return le(St, X, Y, By) && le(St, Y, X, -By);
     case Cmp::Ne:
-      if (provesLE(St, X, Y, Zero0) && provesLE(St, Y, X, Zero0))
+      if (provesLE(St, X, Y, By) && provesLE(St, Y, X, -By))
         return false;
-      if (provesLE(St, X, Y, Zero0) && !le(St, X, Y, MinusOne))
+      if (provesLE(St, X, Y, By) && !le(St, X, Y, By - One))
         return false;
-      return !provesLE(St, Y, X, Zero0) || le(St, Y, X, MinusOne);
+      return !provesLE(St, Y, X, -By) || le(St, Y, X, -By - One);
     }
     llvm_unreachable("every comparison is handled");
   }
@@ -4802,22 +4962,25 @@ private:
     NumberedOf[R.Id].reset();
     Address[R.Id] = std::monostate();
   }
-  Value object(uint64_t Bytes) const {
+  Value object(uint64_t Bytes, unsigned Origin) const {
     if (Bytes == 0)
       return {};
     return PointerValue{exactly(llvm::APInt(ProofBits, 0)),
-                        llvm::APInt(ProofBits, Bytes)};
+                        llvm::APInt(ProofBits, Bytes),
+                        {},
+                        std::nullopt,
+                        Origin};
   }
 
-  /// The cell a scalar access of type T at A reaches: A derived from one
-  /// non-escaped slot of a fixed size at a constant offset from its start.
+  /// The cell a scalar access of type T at A reaches: A derived from one slot
+  /// of a fixed size at a constant offset from its start.
   std::optional<Cell> cellAt(const Operand &A, QualType T) const {
     const auto *R = std::get_if<Reg>(&A);
     const auto *At = R ? std::get_if<SlotAt>(&Address[R->Id]) : nullptr;
     if (!At || SlotsOf[R->Id].size() != 1)
       return std::nullopt;
     unsigned Sl = SlotsOf[R->Id][0];
-    if (Escaped[Sl] || !std::holds_alternative<FixedSize>(F.Slots[Sl].Size))
+    if (!std::holds_alternative<FixedSize>(F.Slots[Sl].Size))
       return std::nullopt;
     return Cell{Sl, At->Offset, T.getCanonicalType().getTypePtr()};
   }
@@ -4859,8 +5022,8 @@ private:
       return !Bounds || Bounds->Size.sle(IntBytes);
     }
     if (const auto *A = std::get_if<ArgsWrite>(&W)) {
-      if (std::holds_alternative<Cell>(P))
-        return false;
+      if (const auto *C = std::get_if<Cell>(&P))
+        return Escaped[C->Slot];
       const auto *F = std::get_if<FieldPlace>(&P);
       if (F && F->Invariant)
         return llvm::any_of(A->Types, [&](QualType T) {
@@ -4872,11 +5035,15 @@ private:
         });
       return true;
     }
+    const auto *Slot = std::get_if<SlotWrite>(&W);
     if (!std::holds_alternative<Cell>(P))
-      return std::holds_alternative<AnyWrite>(W);
+      return std::holds_alternative<AnyWrite>(W) ||
+             Escaped[Slot ? Slot->Slot : std::get<CellWrite>(W).At.Slot];
     const Cell &C = std::get<Cell>(P);
+    if (Slot)
+      return C.Slot == Slot->Slot;
     if (const auto *A = std::get_if<AnyWrite>(&W))
-      return llvm::is_contained(A->Slots, C.Slot);
+      return Escaped[C.Slot] || llvm::is_contained(A->Slots, C.Slot);
     const CellWrite &CW = std::get<CellWrite>(W);
     int64_t End = C.Offset + int64_t(sizeOfFixed(Ctx, QualType(C.Ty, 0)));
     return C.Slot == CW.At.Slot && C.Offset < CW.End && CW.At.Offset < End;
@@ -4899,11 +5066,19 @@ private:
         T = E->getType();
       }
     }
-    define(I.Result, T.isNull() ? Value() : object(sizeOfFixed(Ctx, T)));
+    if (T.isNull()) {
+      define(I.Result, {});
+      return;
+    }
+    const auto *D = dyn_cast<const Decl *>(I.Of);
+    const void *Object = D ? static_cast<const void *>(D->getCanonicalDecl())
+                           : cast<const Stmt *>(I.Of);
+    define(I.Result, object(sizeOfFixed(Ctx, T), objectName(Object)));
   }
   void inst(const SlotAddr &I) {
     const auto *Size = std::get_if<FixedSize>(&F.Slots[I.Slot].Size);
-    define(I.Result, Size ? object(Size->Bytes) : Value());
+    define(I.Result, Size ? object(Size->Bytes, objectName(I.Slot))
+                          : Value());
     Address[I.Result.Id] = SlotAt{0};
   }
   void inst(const Op &I) {
@@ -4965,7 +5140,10 @@ private:
       PointerValue Sum{Forward ? add(P->Offset, *B) : subtract(P->Offset, *B),
                        P->Size,
                        {},
-                       P->SizeTerm};
+                       P->SizeTerm,
+                       std::nullopt};
+      if (std::optional<Term> Base = term(I.LHS))
+        Sum.Origin = originOf(*Base, *P);
       bool StepZero = B->Lo && B->Hi && B->Lo->isZero() && B->Hi->isZero();
       bool AtZero = P->Offset.Lo && P->Offset.Hi && P->Offset.Lo->isZero() &&
                     P->Offset.Hi->isZero();
@@ -4983,6 +5161,10 @@ private:
         Sum.OffsetTerms = P->OffsetTerms;
         Sum.OffsetTerms.push_back(ScaledTerm{*T});
       }
+      if (S && !StepZero && !(AtZero && Forward))
+        if (auto Named = steppedOffset(*P, *K, I.RHS, *B,
+                                       unitOf(I.Type.getTypePtr())))
+          Sum.OffsetTerms = std::move(*Named);
       if (M) {
         V = MaybeNull{std::move(Sum), M->Guards,
                       Forward ? add(M->FromNull, *B)
@@ -5143,7 +5325,7 @@ private:
         }
       }
     }
-    if (S && K && (*K == Arith::Add || *K == Arith::Sub) &&
+    if (S && !P && K && (*K == Arith::Add || *K == Arith::Sub) &&
         typeRange(Ctx, I.Type) &&
         (std::holds_alternative<Reg>(I.LHS) || *K == Arith::Sub) &&
         std::holds_alternative<Reg>(I.RHS)) {
@@ -5174,32 +5356,20 @@ private:
         if (!le(*S, Result, Term(N), llvm::APInt(ProofBits, 0)) ||
             !le(*S, Term(N), Result, llvm::APInt(ProofBits, 0)))
           S.reset();
-        if (const auto *XV = std::get_if<unsigned>(&*X))
-          for (auto [Other, Bounded] :
-               {std::pair(*XV, *Y), std::pair(*Y, *XV)}) {
-            if (!S || *K != Arith::Add)
-              break;
-            llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Ends;
-            for (const auto &[Key, D] : S->Bounds)
-              if (auto It = NumberedOperands.find(factRight(Key));
-                  factLeft(Key) == Bounded && It != NumberedOperands.end() &&
-                  It->second.Kind == Arith::Sub && It->second.Y == Other)
-                if (const auto *End = std::get_if<unsigned>(&It->second.X))
-                  Ends.push_back({*End, D});
-            for (const auto &[End, D] : Ends) {
-              Linear L;
-              L.add(Result, llvm::APInt(ProofBits, 1));
-              L.add(End, -llvm::APInt(ProofBits, 1));
-              L.C = -D;
-              if (provesLinear(*S, L) && !le(*S, Result, Term(End), D)) {
-                S.reset();
-                break;
-              }
-            }
-          }
+        if (S && *K == Arith::Add && !belowEnds(*S, Result, *X, *Y))
+          S.reset();
       }
     }
     Shifted[I.Result.Id].reset();
+    Apart[I.Result.Id].reset();
+    if (S && K && *K == Arith::Sub && P && !B && !I.Type->isPointerType())
+      if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS); X && Y)
+        Apart[I.Result.Id] = fromOneAddress(*S, *X, *Y);
+    if (const auto *Bytes = std::get_if<Reg>(&I.LHS);
+        S && K && *K == Arith::Div && Bytes && Apart[Bytes->Id])
+      if (std::optional<Term> Unit = term(I.RHS))
+        if (const auto *By = std::get_if<llvm::APInt>(&*Unit))
+          difference(I.Result, I.Type, *Apart[Bytes->Id], *By);
     if (!Source || !S)
       return;
     Shift Sh{I.Result.Id + 1, std::get<unsigned>(*Source), Step, I.Type};
@@ -5209,6 +5379,143 @@ private:
       Pending.push_back(Sh);
     else if (!*Added)
       S.reset();
+  }
+  Interval ends(const State &St, const Term &T) const {
+    if (const auto *K = std::get_if<llvm::APInt>(&T))
+      return exactly(*K);
+    return {lo(St, std::get<unsigned>(T)), hi(St, std::get<unsigned>(T))};
+  }
+  /// The least C with X - Y <= C that St states, by one fact or by intervals.
+  std::optional<llvm::APInt> atMost(const State &St, const Term &X,
+                                    const Term &Y) const {
+    std::optional<llvm::APInt> Out;
+    if (Interval XE = ends(St, X), YE = ends(St, Y); XE.Hi && YE.Lo)
+      Out = *XE.Hi - *YE.Lo;
+    const auto *XV = std::get_if<unsigned>(&X);
+    const auto *YV = std::get_if<unsigned>(&Y);
+    if (XV && YV)
+      if (std::optional<llvm::APInt> D = boundOf(St.Bounds, *XV, *YV);
+          D && (!Out || D->slt(*Out)))
+        Out = D;
+    return Out;
+  }
+  /// Result is the distance in units of Unit bytes of two pointers that count
+  /// from one address: the difference of their offsets.
+  void difference(Reg Result, QualType Ty,
+                  const std::pair<PointerValue, PointerValue> &Of,
+                  const llvm::APInt &Unit) {
+    std::optional<Measured>
+        X = measured(*S, Of.first, Measure::Offset, Unit),
+        Y = measured(*S, Of.second, Measure::Offset, Unit);
+    if (!X || !Y)
+      return;
+    const unsigned V = Result.Id + 1;
+    llvm::APInt By = X->Shift - Y->Shift;
+    const auto *XV = std::get_if<unsigned>(&X->Base);
+    const auto *YV = std::get_if<unsigned>(&Y->Base);
+    addThreshold(factKey(YV ? *YV : Zero, XV ? *XV : Zero), By);
+    const Term None(llvm::APInt(ProofBits, 0));
+    std::optional<llvm::APInt> Most = atMost(*S, X->Base, Y->Base),
+                               Least = atMost(*S, Y->Base, X->Base);
+    if ((Most && !le(*S, Term(V), None, *Most + By)) ||
+        (Least && !le(*S, None, Term(V), *Least - By))) {
+      S.reset();
+      return;
+    }
+    if (XV && YV && *XV == *YV)
+      return;
+    if (!YV) {
+      By -= std::get<llvm::APInt>(Y->Base);
+      if (!le(*S, Term(V), X->Base, By) || !le(*S, X->Base, Term(V), -By))
+        S.reset();
+      if (XV) {
+        Shifted[Result.Id] = Shift{V, *XV, By, Ty};
+        if (By.isZero())
+          Converted[Result.Id] = X->Base;
+      }
+      return;
+    }
+    const unsigned N = numbered(Arith::Sub, Ty, X->Base, *YV);
+    LinearSearch Search;
+    if (!By.isZero() &&
+        !exact(*S, NumberedOperands.find(N)->second, 0, Search))
+      return;
+    if (By.isZero())
+      NumberedOf[Result.Id] = N;
+    if (!le(*S, Term(V), Term(N), By) || !le(*S, Term(N), Term(V), -By))
+      S.reset();
+  }
+  /// Sum, which is X + Y, against each End where St bounds one operand by a
+  /// numbered End less the other; false if St becomes contradictory.
+  bool belowEnds(State &St, const Term &Sum, const Term &X, unsigned Y) {
+    const auto *XV = std::get_if<unsigned>(&X);
+    if (!XV)
+      return true;
+    for (auto [Other, Bounded] : {std::pair(*XV, Y), std::pair(Y, *XV)}) {
+      llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Ends;
+      for (const auto &[Key, D] : St.Bounds)
+        if (auto It = NumberedOperands.find(factRight(Key));
+            factLeft(Key) == Bounded && It != NumberedOperands.end() &&
+            It->second.Kind == Arith::Sub && It->second.Y == Other)
+          if (const auto *End = std::get_if<unsigned>(&It->second.X))
+            Ends.push_back({*End, D});
+      for (const auto &[End, D] : Ends) {
+        Linear L;
+        L.add(Sum, llvm::APInt(ProofBits, 1));
+        L.add(End, -llvm::APInt(ProofBits, 1));
+        L.C = -D;
+        if (provesLinear(St, L) && !le(St, Sum, Term(End), D))
+          return false;
+      }
+    }
+    return true;
+  }
+  /// The offset P has after a step K by Step bytes, where P's offset and the
+  /// step are each one variable of Unit bytes: a numbered term that S shows
+  /// does not wrap.
+  std::optional<llvm::SmallVector<ScaledTerm, 2>>
+  steppedOffset(const PointerValue &P, Arith K, const Operand &Bytes,
+                const Interval &Step, const llvm::APInt &Unit) {
+    std::optional<Term> T = term(Bytes);
+    if (!T || !std::holds_alternative<unsigned>(*T) ||
+        (Step.Lo && Step.Hi && *Step.Lo == *Step.Hi))
+      return std::nullopt;
+    std::optional<Measured>
+        X = measured(*S, P, Measure::Offset, Unit),
+        Y = measured(*S,
+                     PointerValue{Step, P.Size, {ScaledTerm{*T}}, {}, {}},
+                     Measure::Offset, Unit);
+    if (!X || !Y)
+      return std::nullopt;
+    const auto *YV = std::get_if<unsigned>(&Y->Base);
+    if (!YV)
+      return std::nullopt;
+    auto Sum = [&](unsigned V, const llvm::APInt &By) {
+      llvm::SmallVector<ScaledTerm, 2> Out{ScaledTerm{Term(V), Unit}};
+      if (!By.isZero())
+        Out.push_back(ScaledTerm{Term(By * Unit)});
+      return Out;
+    };
+    const bool Forward = K == Arith::Add;
+    if (const auto *From = std::get_if<llvm::APInt>(&X->Base); From && Forward)
+      return Sum(*YV, *From + Y->Shift);
+    const QualType Ty = Ctx.getPointerDiffType();
+    const Interval From = ends(*S, X->Base), By = ends(*S, Y->Base);
+    const Interval To = Forward ? add(From, By) : subtract(From, By);
+    const std::optional<Interval> Range = typeRange(Ctx, Ty);
+    if (!Range || !To.Lo || !To.Hi || To.Lo->slt(*Range->Lo) ||
+        To.Hi->sgt(*Range->Hi))
+      return std::nullopt;
+    const unsigned N = numbered(K, Ty, X->Base, *YV);
+    Tracked.insert(N);
+    if (!le(*S, Term(N), X->Base, Forward ? *By.Hi : -*By.Lo) ||
+        !le(*S, X->Base, Term(N), Forward ? -*By.Lo : *By.Hi) ||
+        !operands(*S, N) ||
+        (Forward && !belowEnds(*S, Term(N), X->Base, *YV))) {
+      S.reset();
+      return std::nullopt;
+    }
+    return Sum(N, Forward ? X->Shift + Y->Shift : X->Shift - Y->Shift);
   }
   /// Sh's equality added to St where St shows its sum does not wrap, by
   /// intervals or by two linear proofs (design 13's E8): none when St does
@@ -5279,6 +5586,9 @@ private:
                          *Count->Lo,
                          {},
                          ScaledTerm{*Size}};
+    Narrowed.Origin = originOf(*Source, *Ptr);
+    if (!Narrowed.Origin && Var)
+      Narrowed.Origin = *Var;
     if (!M) {
       define(I.Result, std::move(Narrowed));
       return;
@@ -5329,20 +5639,10 @@ private:
     Value Stored0At = value(I.Address);
     const auto *Within = std::get_if<PointerValue>(&Stored0At);
     if (std::optional<Term> V = term(I.Value);
-        V && Within && SlotsOf[A->Id].size() == 1 &&
+        V && Within && SlotIn[A->Id] &&
         within(*S, *Within, llvm::APInt(ProofBits, sizeOfFixed(Ctx, I.Type))))
       if (const auto *K = std::get_if<llvm::APInt>(&*V); K && K->isZero())
-        S->SlotZeros.insert_or_assign(SlotsOf[A->Id].front(), Stored{});
-    if (C) {
-      dropWritten(
-          CellWrite{*C, C->Offset + int64_t(sizeOfFixed(Ctx, I.Type))});
-      if (std::optional<Term> V = term(I.Value)) {
-        if (const auto *Var = std::get_if<unsigned>(&*V))
-          Tracked.insert(*Var);
-        S->Cells[*C] = *V;
-      }
-      return;
-    }
+        S->SlotZeros.insert_or_assign(*SlotIn[A->Id], Stored{});
     auto KeptWithin = [&](const Place &Q) {
       const auto *G = std::get_if<FieldPlace>(&Q);
       if (G && G->Ty->isPointerType() &&
@@ -5351,16 +5651,34 @@ private:
       return G && G->Invariant && !I.Within.isNull() &&
              !safec::mayHold(Ctx, I.Within, G->Parent);
     };
-    std::optional<Place> P = placeAt(I.Address, I.Type);
-    const auto *F = P ? std::get_if<FieldPlace>(&*P) : nullptr;
     uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
-    if (!F || Bytes == 0) {
-      AnyWrite Written{SlotsOf[A->Id]};
+    auto Drop = [&](const MayWrite &Written) {
       for (auto It = S->Cells.begin(); It != S->Cells.end();)
         if (!KeptWithin(It->first) && writes(Written, It->first))
           It = S->Cells.erase(It);
         else
           ++It;
+    };
+    auto Hold = [&](const Place &At) {
+      if (std::optional<Term> V = term(I.Value)) {
+        if (const auto *Var = std::get_if<unsigned>(&*V))
+          Tracked.insert(*Var);
+        S->Cells[At] = *V;
+      }
+    };
+    if (C) {
+      Drop(CellWrite{*C, C->Offset + int64_t(Bytes)});
+      Hold(*C);
+      return;
+    }
+    std::optional<Place> P = placeAt(I.Address, I.Type);
+    const auto *F = P ? std::get_if<FieldPlace>(&*P) : nullptr;
+    if (!F || Bytes == 0) {
+      if (Bytes != 0 && Within && SlotIn[A->Id] &&
+          within(*S, *Within, llvm::APInt(ProofBits, Bytes)))
+        Drop(SlotWrite{*SlotIn[A->Id]});
+      else
+        Drop(AnyWrite{SlotsOf[A->Id]});
       return;
     }
     int64_t End = F->Offset + int64_t(Bytes);
@@ -5370,17 +5688,14 @@ private:
       bool Disjoint = G ? G->Base == F->Base && KeptBytes != 0 &&
                               (G->Offset >= End ||
                                G->Offset + int64_t(KeptBytes) <= F->Offset)
-                        : std::holds_alternative<Cell>(It->first);
+                        : std::holds_alternative<Cell>(It->first) &&
+                              !Escaped[std::get<Cell>(It->first).Slot];
       if (Disjoint || (G && G->Base != F->Base && KeptWithin(It->first)))
         ++It;
       else
         It = S->Cells.erase(It);
     }
-    if (std::optional<Term> V = term(I.Value)) {
-      if (const auto *Var = std::get_if<unsigned>(&*V))
-        Tracked.insert(*Var);
-      S->Cells[*F] = *V;
-    }
+    Hold(*F);
   }
   void inst(const Havoc &I) { define(I.Result, {}); }
   void inst(const Length &I) {
@@ -5403,6 +5718,19 @@ private:
   }
   void inst(const Call &I) {
     S->ZeroWithin.clear();
+    if (const auto *O = std::get_if<WritesObject>(&I.Writes)) {
+      const auto *R = std::get_if<Reg>(&O->Address);
+      const std::optional<unsigned> Sl = R ? SlotIn[R->Id] : std::nullopt;
+      if (!Sl) {
+        S->SlotZeros.clear();
+        dropWritten(AnyWrite{});
+      } else if (Escaped[*Sl]) {
+        S->SlotZeros.erase(*Sl);
+        dropWritten(SlotWrite{*Sl});
+      }
+      define(I.Result, {});
+      return;
+    }
     if (std::holds_alternative<WritesAny>(I.Writes))
       S->SlotZeros.clear();
     else if (const auto *A = std::get_if<WritesArgs>(&I.Writes);
@@ -5430,10 +5758,10 @@ private:
       const auto *P = std::get_if<Reg>(&T->Pointer);
       std::optional<Term> Result = term(T->Result);
       const auto *Var = Result ? std::get_if<unsigned>(&*Result) : nullptr;
-      if (!P || !Var || !S || SlotsOf[P->Id].size() != 1 ||
+      if (!P || !Var || !S || !SlotIn[P->Id] ||
           !atSlotStart(value(T->Pointer)))
         return;
-      S->SlotZeros.insert_or_assign(SlotsOf[P->Id].front(),
+      S->SlotZeros.insert_or_assign(*SlotIn[P->Id],
                                     UnlessNegative{*Var});
       return;
     }
@@ -5668,6 +5996,20 @@ private:
           Held = testedAgainstZero(Value.Kind, Value.X, Value.Y);
         }
       }
+      std::optional<std::pair<Measured, Measured>> Offsets;
+      if (X && Y && C.Type->isPointerType())
+        if (auto Of = fromOneAddress(*S, *X, *Y)) {
+          const llvm::APInt Unit = unitOf(C.Type.getTypePtr());
+          std::optional<Measured>
+              XO = measured(*S, Of->first, Measure::Offset, Unit),
+              YO = measured(*S, Of->second, Measure::Offset, Unit);
+          if (XO && YO) {
+            Offsets.emplace(std::move(*XO), std::move(*YO));
+            addThresholds(C.Kind, through(Offsets->first.Base),
+                          through(Offsets->second.Base),
+                          Offsets->second.Shift - Offsets->first.Shift);
+          }
+        }
       std::optional<unsigned> Tested;
       if (X && Y &&
           (C.Type->isPointerType() || C.Type->isIntegralOrEnumerationType()))
@@ -5679,6 +6021,10 @@ private:
                                     std::pair(Branch->Else, negation(C.Kind))}) {
           std::optional<State> E = S;
           if (E && Facts && !compare(*E, Kind, *X, *Y))
+            E.reset();
+          if (E && Offsets &&
+              !compare(*E, Kind, Offsets->first.Base, Offsets->second.Base,
+                       Offsets->second.Shift - Offsets->first.Shift))
             E.reset();
           if (E && Facts &&
               !assume(*E, E->WhereNotZero, Kind, *X, *Y,
@@ -5733,7 +6079,8 @@ private:
     if (!llvm::is_contained(List, M))
       List.push_back(M);
   }
-  void addThresholds(Cmp K, const Term &X, const Term &Y) {
+  void addThresholds(Cmp K, const Term &X, const Term &Y,
+                     const llvm::APInt &By = llvm::APInt(ProofBits, 0)) {
     auto Base = [&](Term T) -> std::pair<Term, llvm::APInt> {
       const auto *V = std::get_if<unsigned>(&T);
       if (V && *V != Zero && !isName(*V) && Shifted[*V - 1])
@@ -5760,6 +6107,7 @@ private:
     };
     auto Add = [&](const Term &A, const Term &B, int64_t C) {
       llvm::APInt N(ProofBits, C, true);
+      N += &A == &X ? By : -By;
       StateBound(A, B, N);
       auto [SA, CA] = Base(A);
       auto [SB, CB] = Base(B);
@@ -5792,18 +6140,39 @@ private:
   }
 
   void findLive(const std::vector<unsigned> &PostOrder) {
+    const unsigned NumSlots = F.Slots.size();
     std::vector<llvm::BitVector> Live(F.Blocks.size(),
-                                      llvm::BitVector(NumRegs));
+                                      llvm::BitVector(NumRegs + NumSlots));
+    std::vector<std::optional<unsigned>> StartOf(NumRegs);
+    for (const Block &B : F.Blocks)
+      for (const Instruction &I : B.Insts)
+        if (const auto *A = std::get_if<SlotAddr>(&I))
+          StartOf[A->Result.Id] = A->Slot;
+    auto Overwritten = [&](const Instruction &I) -> std::optional<unsigned> {
+      const auto *St = std::get_if<Store>(&I);
+      const auto *R = St ? std::get_if<Reg>(&St->Address) : nullptr;
+      if (!R || !StartOf[R->Id])
+        return std::nullopt;
+      const auto *Size =
+          std::get_if<FixedSize>(&F.Slots[*StartOf[R->Id]].Size);
+      return Size && Size->Bytes != 0 &&
+                     Size->Bytes == sizeOfFixed(Ctx, St->Type)
+                 ? StartOf[R->Id]
+                 : std::nullopt;
+    };
     for (bool Changed = true; Changed;) {
       Changed = false;
       for (unsigned B : PostOrder) {
         const Block &Bl = F.Blocks[B];
-        llvm::BitVector L(NumRegs);
+        llvm::BitVector L(NumRegs + NumSlots);
         for (unsigned Sc : successors(B))
           L |= Live[Sc];
         auto Use = [&](const Operand &O) {
-          if (const auto *R = std::get_if<Reg>(&O))
+          if (const auto *R = std::get_if<Reg>(&O)) {
             L.set(R->Id);
+            for (unsigned Sl : SlotsOf[R->Id])
+              L.set(NumRegs + Sl);
+          }
         };
         if (const auto *T = std::get_if<CondBr>(&Bl.Term)) {
           Use(T->Condition.LHS);
@@ -5814,6 +6183,13 @@ private:
         for (const Instruction &I : llvm::reverse(Bl.Insts)) {
           if (std::optional<Reg> R = result(I))
             L.reset(R->Id);
+          if (std::optional<unsigned> Sl = Overwritten(I)) {
+            const auto &St = std::get<Store>(I);
+            L.reset(NumRegs + *Sl);
+            L.set(std::get<Reg>(St.Address).Id);
+            Use(St.Value);
+            continue;
+          }
           for (const Operand *O : uses(I))
             Use(*O);
         }
@@ -5825,7 +6201,15 @@ private:
     }
     for (unsigned B = 0; B < F.Blocks.size(); ++B)
       for (unsigned R : Live[B].set_bits())
-        LiveIn[B].push_back(R);
+        if (R < NumRegs)
+          LiveIn[B].push_back(R);
+        else
+          SlotsLiveIn[B].set(R - NumRegs);
+  }
+  /// Whether block B or a later one may read place P.
+  bool isLive(unsigned B, const Place &P) const {
+    const auto *C = std::get_if<Cell>(&P);
+    return !C || SlotsLiveIn[B].test(C->Slot);
   }
 
   /// The variables a block entered from Arms can still read: its live
@@ -5853,7 +6237,8 @@ private:
       Add(R + 1);
     for (const State *A : Arms) {
       for (const auto &Held : A->Cells)
-        AddTerm(Held.second);
+        if (isLive(B, Held.first))
+          AddTerm(Held.second);
       for (const auto &Sized : A->SizedBy)
         AddTerm(Sized.second);
       for (const auto &Set : A->WhereNotZero)
@@ -5936,6 +6321,8 @@ private:
     const llvm::APInt NoShift(ProofBits, 0);
     llvm::SmallDenseSet<unsigned, 8> IntegerNames;
     for (const auto &[C, First] : Arms[0]->Cells) {
+      if (!isLive(B, C))
+        continue;
       llvm::SmallVector<Term, 4> Held;
       bool Same = true;
       for (const State *A : Arms) {
@@ -6047,6 +6434,39 @@ private:
               With(&Q);
         }
       }
+    for (const Phi &P : Phis) {
+      auto Held = NameValues.find(P.Name);
+      const auto *Named = Held == NameValues.end()
+                              ? nullptr
+                              : std::get_if<PointerValue>(&Held->second);
+      if (!Named || Named->OffsetTerms.empty())
+        continue;
+      const ScaledTerm &Offset = Named->OffsetTerms.front();
+      std::optional<Measured> Size =
+          measured(*Arms[0], *Named, Measure::Size, Offset.K);
+      if (!Size)
+        continue;
+      const unsigned O = std::get<unsigned>(Offset.T);
+      const auto *Of = std::get_if<unsigned>(&Size->Base);
+      const uint64_t K = factKey(O, Of ? *Of : Zero);
+      addThreshold(K, Of ? Size->Shift : std::get<llvm::APInt>(Size->Base));
+      if (Of && Below.insert(K).second)
+        Paired.push_back(K);
+    }
+    for (const auto &[Y, X] : Subtracted) {
+      auto AtY = J.Cells.find(Y), AtX = J.Cells.find(X);
+      if (AtY == J.Cells.end() || AtX == J.Cells.end())
+        continue;
+      const auto *YV = std::get_if<unsigned>(&AtY->second);
+      const auto *XV = std::get_if<unsigned>(&AtX->second);
+      if (!YV || !XV || *YV == *XV ||
+          (!isNameOf(B, AtY->second) && !isNameOf(B, AtX->second)))
+        continue;
+      if (Below.insert(factKey(*YV, *XV)).second) {
+        addThreshold(factKey(*YV, *XV), NoShift);
+        Paired.push_back(factKey(*YV, *XV));
+      }
+    }
     for (const Phi &P : Sums)
       IntegerNames.insert(P.Name);
     IntegerNames.insert(MeasureNames.begin(), MeasureNames.end());
@@ -6141,9 +6561,8 @@ private:
               if (ConstantIn(P.Name, A))
                 Derivable.insert(P.Name);
           auto Derives = [&](unsigned X, unsigned Y) {
-            return (Derivable.count(X) || Derivable.count(Y)) &&
-                   (!LoopHead[B] || Thresholds.count(factKey(X, Y)) ||
-                    llvm::is_contained(Paired, factKey(X, Y)));
+            return Derivable.count(X) || Derivable.count(Y) ||
+                   Below.count(factKey(X, Y));
           };
           auto BoundIn = [&](unsigned A, unsigned X, unsigned Y,
                              bool &Explicit) -> std::optional<llvm::APInt> {
@@ -6174,9 +6593,9 @@ private:
             }
             Extra.push_back({K, *Most});
           };
+          for (uint64_t K : Paired)
+            Candidate(K);
           if (!Derivable.empty()) {
-            for (uint64_t K : Paired)
-              Candidate(K);
             for (unsigned From = 1; From < PerArm.size(); ++From)
               for (const auto &Stated : PerArm[From])
                 Candidate(Stated.first);
@@ -6335,11 +6754,14 @@ private:
       } else {
         return std::nullopt;
       }
+      P.Origin = originOf(T, P);
       Pointers.push_back({St, P});
       if (!H) {
-        H = PointerValue{P.Offset, P.Size, {}, std::nullopt};
+        H = PointerValue{P.Offset, P.Size, {}, std::nullopt, P.Origin};
         continue;
       }
+      if (H->Origin != P.Origin)
+        H->Origin.reset();
       auto Low = [](const std::optional<llvm::APInt> &A,
                     const std::optional<llvm::APInt> &B) {
         return A && B ? std::optional(A->slt(*B) ? *A : *B) : std::nullopt;
@@ -6355,6 +6777,8 @@ private:
     }
     if (!H)
       return std::nullopt;
+    if (Pointers.size() != Arms.size())
+      H->Origin.reset();
     auto Names = [&](Measure M) {
       return !MayBeNull && llvm::all_of(Pointers, [&](const auto &P) {
         return measured(*P.first, P.second, M, Unit).has_value();
@@ -6420,7 +6844,8 @@ private:
     };
     auto Same = [](const PointerValue &Held, const PointerValue &New) {
       return Held.OffsetTerms.empty() == New.OffsetTerms.empty() &&
-             (Held.SizeTerm == New.SizeTerm || !Held.SizeTerm);
+             (Held.SizeTerm == New.SizeTerm || !Held.SizeTerm) &&
+             (Held.Origin == New.Origin || !Held.Origin);
     };
     if (Hull) {
       auto *HeldP = std::get_if<PointerValue>(&It->second);
@@ -6438,6 +6863,8 @@ private:
         if (!HeldP->SizeTerm && NewP->SizeTerm &&
             !Named(*NewP->SizeTerm, Measure::Size))
           NewP->SizeTerm.reset();
+        if (HeldP->Origin != NewP->Origin)
+          NewP->Origin.reset();
         It->second = std::move(*Hull);
         NameValuesChanged = true;
         return;
@@ -6809,9 +7236,9 @@ private:
   /// size long: a stored 0, or snprintf's with its result at least 0 here.
   bool terminatedInSlot(const Operand &P) const {
     const auto *R = std::get_if<Reg>(&P);
-    if (!R || SlotsOf[R->Id].size() != 1)
+    if (!R || !SlotIn[R->Id])
       return false;
-    unsigned Sl = SlotsOf[R->Id].front();
+    unsigned Sl = *SlotIn[R->Id];
     auto It = S->SlotZeros.find(Sl);
     const auto *Fixed = std::get_if<FixedSize>(&F.Slots[Sl].Size);
     Value V = value(P);
@@ -6838,6 +7265,15 @@ private:
         return false;
       const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
       return Ptr && within(*S, *Ptr, *N);
+    }
+    if (const auto *B = std::get_if<NotBelow>(&C)) {
+      Value P = value(B->Pointer);
+      if (const auto *Null = std::get_if<Interval>(&P))
+        return Null->Lo && Null->Hi && Null->Lo->isZero() && Null->Hi->isZero();
+      const auto *M = std::get_if<MaybeNull>(&P);
+      const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
+      return Ptr && (!M || M->nullOrInBounds()) && Ptr->Offset.Lo &&
+             !Ptr->Offset.Lo->isNegative();
     }
     if (const auto *B = std::get_if<InBounds>(&C)) {
       Value P = value(B->Pointer);

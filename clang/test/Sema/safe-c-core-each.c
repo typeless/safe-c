@@ -23,8 +23,8 @@ int comp[4];
 // CHECK-NEXT: [[E:%[0-9]+]] = load int [[EA]]
 // CHECK-NEXT: assume ge int [[E]], -2147483648 type-range
 // CHECK-NEXT: assume le int [[E]], 2147483647 type-range
-// CHECK-NEXT: assume le int 0, [[E]] struct-invariant
-// CHECK-NEXT: assume lt int [[E]], 4 struct-invariant
+// CHECK-NEXT: assume le __int128 0, [[E]] struct-invariant
+// CHECK-NEXT: assume lt __int128 [[E]], 4 struct-invariant
 int element_read(const struct jpeg *z, int k) {
   if (k < 0 || k >= 4)
     return 0;
@@ -42,13 +42,12 @@ int global_element_read(void) { return shared_jpeg.order[2]; }
 // CHECK-LABEL: core element_write
 // CHECK: check bounds([[EA:%[0-9]+]], 4) subscript 'z->order[i]'
 // CHECK-NEXT: [[O:%[0-9]+]] = load int [[EA]]
-// CHECK: assume le int 0, [[O]] struct-invariant
-// CHECK-NEXT: assume lt int [[O]], 4 struct-invariant
+// CHECK: assume le __int128 0, [[O]] struct-invariant
+// CHECK-NEXT: assume lt __int128 [[O]], 4 struct-invariant
 // CHECK-NEXT: store int [[EA]], [[W:%[0-9]+]]
-// CHECK-NEXT: [[N:%[0-9]+]] = load int [[EA]]
 // CHECK-NOT: havoc
-// CHECK: check le int 0, [[N]] inv-write 'z->order[i] = which'
-// CHECK-NEXT: check lt int [[N]], 4 inv-write 'z->order[i] = which'
+// CHECK: check le __int128 0, [[W]] inv-write 'z->order[i] = which'
+// CHECK-NEXT: check lt __int128 [[W]], 4 inv-write 'z->order[i] = which'
 void element_write(struct jpeg *z, int i, int which) {
   if (i < 0 || i >= 4 || which < 0 || which >= 4)
     return;
@@ -59,8 +58,8 @@ void element_write(struct jpeg *z, int i, int which) {
 // CHECK-NOT: havoc
 // CHECK: [[S:%[0-9]+]] = load int
 // CHECK-NOT: havoc
-// CHECK: check le int 0, {{%[0-9]+}} inv-write 'z->scan_n = 4'
-// CHECK-NEXT: check le int {{%[0-9]+}}, 4 inv-write 'z->scan_n = 4'
+// CHECK: check le __int128 0, {{%[0-9]+}} inv-write 'z->scan_n = 4'
+// CHECK-NEXT: check le __int128 {{%[0-9]+}}, 4 inv-write 'z->scan_n = 4'
 // CHECK-NOT: havoc
 // CHECK: ret
 void count_write(struct jpeg *z) { z->scan_n = 4; }
@@ -76,13 +75,13 @@ struct buf {
 // CHECK: [[B:%[0-9]+]] = load struct buf *__single
 // CHECK: [[L:%[0-9]+]] = add int * [[B]], 8
 // CHECK-NEXT: [[N:%[0-9]+]] = load int [[L]]
-// CHECK: assume le int [[N]], 64 struct-invariant
+// CHECK: assume le __int128 [[N]], 64 struct-invariant
 // CHECK-NEXT: [[P:%[0-9]+]] = load char *{{.*}} [[B]]
 // CHECK-NEXT: store char *{{.*}} [[B]], 0
 // CHECK-NEXT: [[C:%[0-9]+]] = add int * [[B]], 8
 // CHECK-NEXT: store int [[C]], 0
 // CHECK-NOT: call
 // CHECK: [[Z:%[0-9]+]] = load int
-// CHECK: check le int [[Z]], 64 inv-write '_Take(b->data)'
+// CHECK: check le __int128 [[Z]], 64 inv-write '_Take(b->data)'
 // CHECK-NEXT: call free([[P]])
 void take(struct buf *b) { free(_Take(b->data)); }
