@@ -4066,7 +4066,8 @@ using MayWrite =
 
 /// Where an address register points, as a constant offset in bytes from a
 /// place's root: a slot's start, or a pointer variable that no slot's
-/// address derives.
+/// address derives. An offset is at most LargestObjectBytes either way, so
+/// that it and a size never overflow; an address further off has none.
 struct SlotAt {
   int64_t Offset;
 };
@@ -4431,6 +4432,8 @@ class Prover {
   };
   llvm::DenseMap<unsigned, Combined> CombinedOf;
   llvm::DenseMap<const Check *, Outcome> Outcomes;
+  /// The most bytes a load or a store of a held cell or field had.
+  int64_t WidestHeld = 0;
   const Sema &Sem;
 
 public:
@@ -5696,6 +5699,10 @@ private:
       return Z->Origin;
     return std::nullopt;
   }
+  /// The first place in the order of Cells that Base may be the base of.
+  static FieldPlace fieldsOf(unsigned Base) {
+    return {Base, std::numeric_limits<int64_t>::min(), nullptr, nullptr, false};
+  }
   std::optional<unsigned> slotNamed(unsigned Origin) const {
     auto It = SlotOfName.find(Origin);
     return It == SlotOfName.end() ? std::nullopt : std::optional(It->second);
@@ -5818,16 +5825,23 @@ private:
         K && (*K == Arith::Add || *K == Arith::Sub) && Base && B && B->Lo &&
         B->Hi && *B->Lo == *B->Hi && B->Lo->abs().ule(LargestObjectBytes)) {
       int64_t Step = (*K == Arith::Add ? 1 : -1) * B->Lo->getSExtValue();
+      auto InAnObject = [](int64_t Offset) {
+        return Offset >= -int64_t(LargestObjectBytes) &&
+               Offset <= int64_t(LargestObjectBytes);
+      };
       if (const auto *Sa = std::get_if<SlotAt>(&Address[Base->Id]);
           Sa && SlotsOf[I.Result.Id].size() == 1) {
-        At = SlotAt{Sa->Offset + Step};
+        if (InAnObject(Sa->Offset + Step))
+          At = SlotAt{Sa->Offset + Step};
       } else if (SlotsOf[I.Result.Id].empty() && I.Type->isPointerType()) {
         std::optional<Term> Root = term(*Base);
         const auto *RootVar = Root ? std::get_if<unsigned>(&*Root) : nullptr;
-        if (const auto *Fa = std::get_if<FieldAt>(&Address[Base->Id]))
-          At = FieldAt{Fa->Base, Fa->Offset + Step};
-        else if (RootVar)
+        if (const auto *Fa = std::get_if<FieldAt>(&Address[Base->Id])) {
+          if (InAnObject(Fa->Offset + Step))
+            At = FieldAt{Fa->Base, Fa->Offset + Step};
+        } else if (RootVar) {
           At = FieldAt{*RootVar, Step};
+        }
       }
     }
     std::optional<Term> Source;
@@ -6434,6 +6448,7 @@ private:
     Reads[I.Result.Id] = Held;
     if (P && !Held && std::holds_alternative<FieldPlace>(*P)) {
       Tracked.insert(I.Result.Id + 1);
+      WidestHeld = std::max(WidestHeld, int64_t(sizeOfFixed(Ctx, I.Type)));
       S->Cells[*P] = I.Result.Id + 1;
     }
     holdsByte(I.Address, I.Type, I.Result);
@@ -6621,9 +6636,9 @@ private:
   /// than the one it stores to, or of a parameter 'restrict' keeps apart.
   std::vector<std::pair<Place, Term>> zerosAfter(const Store &I) const {
     std::vector<std::pair<Place, Term>> Kept;
-    for (const auto &[P, E] : S->Cells)
-      if (std::holds_alternative<ZeroPlace>(P))
-        Kept.push_back({P, E});
+    for (auto It = S->Cells.lower_bound(ZeroPlace{0}); It != S->Cells.end();
+         ++It)
+      Kept.push_back(*It);
     const auto *K = std::get_if<llvm::APSInt>(&I.Value);
     if (Kept.empty() || (K && K->isZero()))
       return Kept;
@@ -6858,8 +6873,10 @@ private:
              !safec::mayHold(Ctx, I.Within, G->Parent);
     };
     uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
-    auto Drop = [&](const MayWrite &Written) {
-      for (auto It = S->Cells.begin(); It != S->Cells.end();)
+    WidestHeld = std::max(WidestHeld, int64_t(Bytes));
+    using Held = std::map<Place, Term>::iterator;
+    auto Drop = [&](const MayWrite &Written, Held It, Held End) {
+      while (It != End)
         if (!KeptWithin(It->first) && writes(Written, It->first))
           It = S->Cells.erase(It);
         else
@@ -6873,7 +6890,13 @@ private:
       }
     };
     if (C) {
-      Drop(CellWrite{*C, C->Offset + int64_t(Bytes)});
+      const int64_t End = C->Offset + int64_t(Bytes);
+      const Cell First{C->Slot, C->Offset - WidestHeld, nullptr},
+          Past{C->Slot, End, nullptr};
+      Drop(CellWrite{*C, End}, S->Cells.lower_bound(First),
+           S->Cells.lower_bound(Past));
+      Drop(CellWrite{*C, End}, S->Cells.lower_bound(fieldsOf(0)),
+           S->Cells.end());
       Hold(*C);
       return;
     }
@@ -6882,24 +6905,42 @@ private:
     if (!F || Bytes == 0) {
       if (Bytes != 0 && Within && SlotIn[A->Id] &&
           within(*S, *Within, llvm::APInt(ProofBits, Bytes)))
-        Drop(SlotWrite{*SlotIn[A->Id]});
+        Drop(SlotWrite{*SlotIn[A->Id]}, S->Cells.begin(), S->Cells.end());
       else
-        Drop(AnyWrite{SlotsOf[A->Id]});
+        Drop(AnyWrite{SlotsOf[A->Id]}, S->Cells.begin(), S->Cells.end());
       return;
     }
-    int64_t End = F->Offset + int64_t(Bytes);
-    for (auto It = S->Cells.begin(); It != S->Cells.end();) {
-      const auto *G = std::get_if<FieldPlace>(&It->first);
-      uint64_t KeptBytes = G ? sizeOfFixed(Ctx, QualType(G->Ty, 0)) : 0;
-      bool Disjoint = G ? G->Base == F->Base && KeptBytes != 0 &&
-                              (G->Offset >= End ||
-                               G->Offset + int64_t(KeptBytes) <= F->Offset)
-                        : !std::holds_alternative<LengthPlace>(It->first) &&
-                              !writes(AnyWrite{}, It->first);
-      if (Disjoint || (G && G->Base != F->Base && KeptWithin(It->first)))
-        ++It;
-      else
-        It = S->Cells.erase(It);
+    const int64_t End = F->Offset + int64_t(Bytes);
+    auto It = S->Cells.begin();
+    while (It != S->Cells.end() && std::holds_alternative<Cell>(It->first)) {
+      const unsigned Slot = std::get<Cell>(It->first).Slot;
+      It = Escaped[Slot]
+               ? S->Cells.erase(It)
+               : S->Cells.lower_bound(Cell{
+                     Slot + 1, std::numeric_limits<int64_t>::min(), nullptr});
+    }
+    auto DropOthers = [&](Held It, Held Last) {
+      while (It != Last) {
+        const bool Kept =
+            std::holds_alternative<FieldPlace>(It->first)
+                ? KeptWithin(It->first)
+                : !std::holds_alternative<LengthPlace>(It->first) &&
+                      !writes(AnyWrite{}, It->first);
+        It = Kept ? std::next(It) : S->Cells.erase(It);
+      }
+    };
+    DropOthers(It, S->Cells.lower_bound(fieldsOf(F->Base)));
+    DropOthers(S->Cells.lower_bound(fieldsOf(F->Base + 1)), S->Cells.end());
+    FieldPlace First = fieldsOf(F->Base), Past = First;
+    First.Offset = F->Offset - WidestHeld;
+    Past.Offset = End;
+    const Held Last = S->Cells.lower_bound(Past);
+    for (It = S->Cells.lower_bound(First); It != Last;) {
+      const FieldPlace &G = std::get<FieldPlace>(It->first);
+      const uint64_t KeptBytes = sizeOfFixed(Ctx, QualType(G.Ty, 0));
+      It = KeptBytes != 0 && G.Offset + int64_t(KeptBytes) <= F->Offset
+               ? std::next(It)
+               : S->Cells.erase(It);
     }
     Hold(*F);
   }
@@ -7509,7 +7550,8 @@ private:
 
   /// The variables a block entered from Arms can still read: its live
   /// registers, what Arms' cells and conditional facts hold, and each variable
-  /// that states one of these.
+  /// that states one of these. The key of a set in Where is none by itself: no
+  /// test can reach the set of a value that nothing else reads.
   llvm::DenseSet<unsigned> readable(unsigned B,
                                     llvm::ArrayRef<const State *> Arms) const {
     llvm::DenseSet<unsigned> Out;
@@ -7536,8 +7578,6 @@ private:
           AddTerm(Held.second);
       for (const auto &Sized : A->SizedBy)
         AddTerm(Sized.second);
-      for (const auto &Set : A->Where)
-        Add(Set.first.first);
       for (const GuardedLE &G : A->Guarded) {
         Add(G.Guard);
         AddTerm(G.LHS);
@@ -7679,9 +7719,7 @@ private:
       const auto *Of = std::get_if<unsigned>(&At.front());
       if (!Of)
         continue;
-      const FieldPlace Least{*Of, std::numeric_limits<int64_t>::min(), nullptr,
-                             nullptr, false};
-      for (auto It = Arms[0]->Cells.lower_bound(Least);
+      for (auto It = Arms[0]->Cells.lower_bound(fieldsOf(*Of));
            It != Arms[0]->Cells.end(); ++It) {
         const auto *Through = std::get_if<FieldPlace>(&It->first);
         if (!Through || Through->Base != *Of)
@@ -7894,6 +7932,13 @@ private:
     llvm::SmallVector<Phi, 8> Joined = Phis;
     llvm::append_range(Joined, Measures);
     llvm::append_range(Joined, Sums);
+    llvm::DenseMap<unsigned, bool> Staying;
+    auto Stays = [&](unsigned V) {
+      auto [It, New] = Staying.try_emplace(V);
+      if (New)
+        It->second = IsRead(V) && !boundToNameOf(B, V);
+      return It->second;
+    };
     auto HullOf =
         [&](llvm::ArrayRef<std::pair<unsigned, const State *>> Which) {
           llvm::SmallVector<Facts, 4> PerArm;
@@ -7904,9 +7949,7 @@ private:
             const State &A = *Pair.second;
             Facts R;
             for (const auto &[K, C] : A.Bounds)
-              if (IsRead(factLeft(K)) && IsRead(factRight(K)) &&
-                  !boundToNameOf(B, factLeft(K)) &&
-                  !boundToNameOf(B, factRight(K)))
+              if (Stays(factLeft(K)) && Stays(factRight(K)))
                 R[K] = C;
             auto Put = [&](unsigned X, unsigned Y, const llvm::APInt &C) {
               if (X == Y || !fitsFact(C))
@@ -7920,7 +7963,7 @@ private:
               llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2> T;
               if (!IsRead(W))
                 return T;
-              if (!boundToNameOf(B, W))
+              if (Stays(W))
                 T.push_back({W, NoShift});
               for (const Phi &P : Joined)
                 if (const auto *V = std::get_if<unsigned>(&P.Held[I]);
@@ -8012,7 +8055,7 @@ private:
             llvm::SmallDenseSet<unsigned, 4> &Fixed = Pinned.emplace_back();
             for (const auto &[K, C] : A.Bounds) {
               const unsigned W = factLeft(K);
-              if (factRight(K) != Zero || !IsRead(W) || boundToNameOf(B, W) ||
+              if (factRight(K) != Zero || !Stays(W) ||
                   (!isName(W) &&
                    !std::holds_alternative<Interval>(Values[W - 1])))
                 continue;
@@ -8170,6 +8213,13 @@ private:
       return std::nullopt;
     auto Keep = [&](const WhereSets::key_type &Key,
                     llvm::ArrayRef<std::pair<unsigned, const State *>> Which) {
+      if (Which.size() == Arms.size() &&
+          llvm::all_of(Which, [&](const auto &W) {
+            return W.second->Bounds == Arms[W.first]->Bounds;
+          })) {
+        J.Where[Key] = Facts();
+        return;
+      }
       std::optional<Facts> Set = Which.empty() ? std::nullopt : HullOf(Which);
       if (Set && !closeFacts(*Set))
         Set.reset();
@@ -8180,7 +8230,7 @@ private:
     std::deque<State> Assumed;
     for (const auto &Entry : Arms[0]->Where) {
       const WhereSets::key_type &Key = Entry.first;
-      if (isNameOf(B, Term(Key.first)) ||
+      if (isNameOf(B, Term(Key.first)) || !IsRead(Key.first) ||
           !llvm::all_of(Arms,
                         [&](const State *A) { return A->Where.count(Key); }))
         continue;

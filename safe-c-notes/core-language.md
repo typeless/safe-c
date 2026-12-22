@@ -3161,6 +3161,19 @@ instruction can still read (`readable`): the block's live registers, what
 the arms' cells and conditional facts hold, and each variable that states
 one of these. Dropping a fact is sound.
 
+What the prover visits, 2026-12-23. `readable` counted the key of each
+`Where` set as read, so a set kept itself, and every fact on its key, in
+all later states, and each join computed its hull again. A key is no root
+now: a set goes when nothing else reads its value, since no test can then
+reach it. A store visits the places its bytes may overlap, not every held
+place: `Cells` is ordered by slot or base and then by offset, and
+`WidestHeld` bounds how far before the store an overlapping place starts.
+A struct copy of thousands of fields made the full scan quadratic. An
+address has a constant offset only up to `LargestObjectBytes` from its
+base, so that the range's ends do not overflow (lit
+safe-c-core-far-offset.c). CPU over 624 compilations: 48.5 s before,
+31.0 s after, and 28.9 s with the prover this one replaced.
+
 Sums a loop keeps, 2026-12-22 (design 29). `if (i + s > t) return;` before
 `while (s--) l[i++] = 0;` bounds `i` inside the loop only through
 `i + s`, which no turn changes. The core lost it twice: a comparison said
