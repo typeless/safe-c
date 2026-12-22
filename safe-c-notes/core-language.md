@@ -581,6 +581,11 @@ its counter-design taken; round 2: MINIMAL once one clause was cut):
   first is `count_or_null_unranged` (safe-c-core-nullable.c, review
   round 71): `if (n < 100) return table[n];` with a null p and a
   negative n reads outside `table`.
+  Third change, decided by the user 2026-12-22: test runs replace the
+  comparison of each gained key with its Lean rule, and
+  `ports/bounds-fuzz.py` exists before the old prover goes. The
+  comparison covers known keys alone; the fuzz test also covers later
+  changes.
 - Order: the harness with the prover that proves nothing (every
   old-proven key prints lost: the count to close); then the fact
   domain, after the design attorney and a surface comparison with the
@@ -3290,6 +3295,23 @@ them the ownership check or another check still gives an error; the other
 four (spatial/p/gen/g0044, g0064, g1167 and w7/g154) are accepted at the
 switch and run with no error. Limits: a program runs with one input, and the
 37 jobs from the ports and the tests were not run this way.
+
+The fuzz test, `ports/bounds-fuzz.py`: run it for each change of the prover.
+Random programs of seven shapes (pointers of one or two arrays, a sized
+allocation with mixed integer types, end pointers, flags, loop counters,
+structs, and indexes kept in memory that another pointer may change) are
+checked, then built with runtime bounds checks and run with 40 inputs for each
+function. A run that stops at a line the prover accepts is a finding. The
+refused accesses are then taken out and the rest is tested again, since a run
+stops at its first bad access. To test the test, seven faults were put into
+the prover one at a time (a relation's bound and a range's bound off by one, a
+negation of `<` as `>`, a sum taken not to wrap, a join that keeps one arm's
+facts, a widening that keeps a bound that grew, a write that forgets no
+place): two programs of each shape find every one, and none without a fault.
+The first six shapes missed the last fault, so the seventh was added. Not
+covered: ownership, nullability, varargs, unsequenced writes, program
+functions with contracts, and the bound builtins (`ports/alias-fuzz.sh` has
+those).
 
 Surface comparison, 2026-12-20 (design 27, trigger (c): how a field place
 names its struct). Candidates: A, a `Parent` pointer beside the
