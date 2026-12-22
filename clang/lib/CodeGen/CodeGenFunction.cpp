@@ -1767,23 +1767,27 @@ bool CodeGenFunction::ContainsLabel(const Stmt *S, bool IgnoreCaseStmts) {
 
 /// containsBreak - Return true if the statement contains a break out of it.
 /// If the statement (recursively) contains a switch or loop with a break
-/// inside of it, this is fine.
+/// inside of its body, this is fine.
 bool CodeGenFunction::containsBreak(const Stmt *S) {
   // Null statement, not a label!
   if (!S) return false;
 
-  // If this is a switch or loop that defines its own break scope, then we can
-  // include it and anything inside of it.
-  if (isa<SwitchStmt>(S) || isa<WhileStmt>(S) || isa<DoStmt>(S) ||
-      isa<ForStmt>(S))
-    return false;
+  const Stmt *OwnBreaks = nullptr;
+  if (const auto *Switch = dyn_cast<SwitchStmt>(S))
+    OwnBreaks = Switch->getBody();
+  else if (const auto *While = dyn_cast<WhileStmt>(S))
+    OwnBreaks = While->getBody();
+  else if (const auto *Do = dyn_cast<DoStmt>(S))
+    OwnBreaks = Do->getBody();
+  else if (const auto *For = dyn_cast<ForStmt>(S))
+    OwnBreaks = For->getBody();
 
   if (isa<BreakStmt>(S))
     return true;
 
   // Scan subexpressions for verboten breaks.
   for (const Stmt *SubStmt : S->children())
-    if (containsBreak(SubStmt))
+    if (SubStmt != OwnBreaks && containsBreak(SubStmt))
       return true;
 
   return false;

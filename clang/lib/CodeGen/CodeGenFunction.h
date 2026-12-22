@@ -5546,7 +5546,7 @@ public:
 
   /// containsBreak - Return true if the statement contains a break out of it.
   /// If the statement (recursively) contains a switch or loop with a break
-  /// inside of it, this is fine.
+  /// inside of its body, this is fine.
   static bool containsBreak(const Stmt *S);
 
   /// Determine if the given statement might introduce a declaration into the

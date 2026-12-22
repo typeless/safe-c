@@ -1642,10 +1642,15 @@ public:
   static const Stmt *continueIn(const Stmt *St) {
     if (isa<ContinueStmt>(St))
       return St;
-    if (isa<WhileStmt, DoStmt, ForStmt>(St))
-      return nullptr;
+    const Stmt *Inner = nullptr;
+    if (const auto *While = dyn_cast<WhileStmt>(St))
+      Inner = While->getBody();
+    else if (const auto *Do = dyn_cast<DoStmt>(St))
+      Inner = Do->getBody();
+    else if (const auto *For = dyn_cast<ForStmt>(St))
+      Inner = For->getBody();
     for (const Stmt *C : St->children())
-      if (const Stmt *Found = C ? continueIn(C) : nullptr)
+      if (const Stmt *Found = C && C != Inner ? continueIn(C) : nullptr)
         return Found;
     return nullptr;
   }

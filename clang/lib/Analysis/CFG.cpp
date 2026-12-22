@@ -3732,11 +3732,6 @@ CFGBlock *CFGBuilder::VisitForStmt(ForStmt *F) {
   } else
     LoopSuccessor = Succ;
 
-  // Save the current value for the break targets.
-  // All breaks should go to the code following the loop.
-  SaveAndRestore save_break(BreakJumpTarget);
-  BreakJumpTarget = JumpTarget(LoopSuccessor, ScopePos);
-
   CFGBlock *BodyBlock = nullptr, *TransitionBlock = nullptr;
 
   // Now create the loop body.
@@ -3745,7 +3740,8 @@ CFGBlock *CFGBuilder::VisitForStmt(ForStmt *F) {
 
     // Save the current values for Block, Succ, continue and break targets.
     SaveAndRestore save_Block(Block), save_Succ(Succ);
-    SaveAndRestore save_continue(ContinueJumpTarget);
+    SaveAndRestore save_continue(ContinueJumpTarget),
+        save_break(BreakJumpTarget);
 
     // Create an empty block to represent the transition block for looping back
     // to the head of the loop.  If we have increment code, it will
@@ -3777,6 +3773,8 @@ CFGBlock *CFGBuilder::VisitForStmt(ForStmt *F) {
    ContinueJumpTarget = JumpTarget(Succ, ContinueScopePos);
    ContinueJumpTarget.block->setLoopTarget(F);
 
+    // All breaks should go to the code following the loop.
+    BreakJumpTarget = JumpTarget(LoopSuccessor, ScopePos);
 
     // If body is not a compound statement create implicit scope
     // and add destructors.
@@ -4562,7 +4560,7 @@ CFGBlock *CFGBuilder::VisitSwitchStmt(SwitchStmt *Terminator) {
   // Save the current "switch" context.
   SaveAndRestore save_switch(SwitchTerminatedBlock),
       save_default(DefaultCaseBlock);
-  SaveAndRestore save_break(BreakJumpTarget);
+  JumpTarget OuterBreakTarget = BreakJumpTarget;
 
   // Set the "default" case to be the block after the switch statement.  If the
   // switch statement contains a "default:", this value will be overwritten with
@@ -4599,6 +4597,7 @@ CFGBlock *CFGBuilder::VisitSwitchStmt(SwitchStmt *Terminator) {
     addLocalScopeAndDtors(Terminator->getBody());
 
   addStmt(Terminator->getBody());
+  BreakJumpTarget = OuterBreakTarget;
   if (Block) {
     if (badCFG)
       return nullptr;
@@ -4920,11 +4919,6 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
   } else
     LoopSuccessor = Succ;
 
-  // Save the current value for the break targets.
-  // All breaks should go to the code following the loop.
-  SaveAndRestore save_break(BreakJumpTarget);
-  BreakJumpTarget = JumpTarget(LoopSuccessor, ScopePos);
-
   // The block for the __begin != __end expression.
   CFGBlock *ConditionBlock = createBlock(false);
   ConditionBlock->setTerminator(S);
@@ -4958,7 +4952,8 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
 
     // Save the current values for Block, Succ, and continue targets.
     SaveAndRestore save_Block(Block), save_Succ(Succ);
-    SaveAndRestore save_continue(ContinueJumpTarget);
+    SaveAndRestore save_continue(ContinueJumpTarget),
+        save_break(BreakJumpTarget);
 
     // Generate increment code in its own basic block.  This is the target of
     // continue statements.
@@ -4971,6 +4966,9 @@ CFGBlock *CFGBuilder::VisitCXXForRangeStmt(CXXForRangeStmt *S) {
     // The starting block for the loop increment is the block that should
     // represent the 'loop target' for looping back to the start of the loop.
     ContinueJumpTarget.block->setLoopTarget(S);
+
+    // All breaks should go to the code following the loop.
+    BreakJumpTarget = JumpTarget(LoopSuccessor, ScopePos);
 
     // Finish up the increment block and prepare to start the loop body.
     assert(Block);
