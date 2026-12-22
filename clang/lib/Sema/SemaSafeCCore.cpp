@@ -3792,6 +3792,11 @@ class Prover {
     QualType Type;
   };
   llvm::SmallVector<Shift, 4> Pending;
+  /// The shift each register names, for the thresholds of a comparison with it.
+  std::vector<std::optional<Shift>> Shifted;
+  /// For each loop head, the pairs its widening kept a bound of that the state
+  /// before did not have: once each, so that the visits end.
+  std::vector<std::set<uint64_t>> Entered;
   /// Design 15's E1: in the block being run, the comparison each register
   /// holds the value of, 1 where it holds and 0 where not, while its operands
   /// are unchanged.
@@ -3809,7 +3814,7 @@ public:
         Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
         SlotsOf(NumRegs), Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
         In(F.Blocks.size()), Changes(F.Blocks.size()), Preds(F.Blocks.size()),
-        LoopHead(F.Blocks.size()) {
+        LoopHead(F.Blocks.size()), Shifted(NumRegs), Entered(F.Blocks.size()) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -4253,7 +4258,8 @@ private:
       if (std::optional<PointerValue> P = boundsOf(St, It->second)) {
         if (St.NotZero.count(V))
           return *P;
-        return MaybeNull{std::move(*P), {V}, exactly(llvm::APInt(ProofBits, 0))};
+        return MaybeNull{
+            std::move(*P), {V}, exactly(llvm::APInt(ProofBits, 0))};
       }
     if (!L && !H &&
         (isName(V) || !std::holds_alternative<Interval>(Values[V - 1])))
@@ -4332,7 +4338,33 @@ private:
         return false;
     return true;
   }
+  /// X K Y holds in St, and what it says of the operands of a difference that
+  /// X or Y names; false if St becomes contradictory.
   bool compare(State &St, Cmp K, const Term &X, const Term &Y) {
+    return order(St, K, X, Y) && bothSides(St, X) && bothSides(St, Y);
+  }
+  /// T's bounds that St does not prove of X - Y, stated of it, where T is a
+  /// numbered X - Y that does not wrap.
+  bool bothSides(State &St, const Term &T) {
+    const auto *V = std::get_if<unsigned>(&T);
+    if (!V || *V == Zero || isName(*V) || !NumberedOf[*V - 1])
+      return true;
+    unsigned N = *NumberedOf[*V - 1];
+    const Numbered &Diff = NumberedOperands.at(N);
+    llvm::APInt Equal(ProofBits, 0);
+    LinearSearch Search;
+    if (Diff.Kind != Arith::Sub || !std::holds_alternative<unsigned>(Diff.X) ||
+        !provesLE(St, T, Term(N), Equal) || !provesLE(St, Term(N), T, Equal) ||
+        !exact(St, Diff, 0, Search))
+      return true;
+    std::optional<llvm::APInt> Least = lo(St, *V), Most = hi(St, *V);
+    auto State = [&](const Term &A, const Term &B, const llvm::APInt &C) {
+      return provesLE(St, A, B, C) || le(St, A, B, C);
+    };
+    return (!Least || State(Term(Diff.Y), Diff.X, -*Least)) &&
+           (!Most || State(Diff.X, Term(Diff.Y), *Most));
+  }
+  bool order(State &St, Cmp K, const Term &X, const Term &Y) {
     llvm::APInt Zero0(ProofBits, 0), MinusOne = -llvm::APInt(ProofBits, 1);
     switch (K) {
     case Cmp::Lt:
@@ -4914,6 +4946,7 @@ private:
     if (!Source || !S)
       return;
     Shift Sh{I.Result.Id + 1, std::get<unsigned>(*Source), Step, I.Type};
+    Shifted[I.Result.Id] = Sh;
     std::optional<bool> Added = shift(*S, Sh);
     if (!Added)
       Pending.push_back(Sh);
@@ -5173,7 +5206,8 @@ private:
         if (std::holds_alternative<PointerValue>(Values[R]))
           Values[R] = std::move(*P);
         else
-          Values[R] = MaybeNull{std::move(*P), {R + 1}, exactly(llvm::APInt(ProofBits, 0))};
+          Values[R] = MaybeNull{
+              std::move(*P), {R + 1}, exactly(llvm::APInt(ProofBits, 0))};
       } else
         sizeHeld(B->Pointer, B->Size);
       return;
@@ -5408,12 +5442,17 @@ private:
   /// The bounds a comparison of X and Y states on its two edges, and one more
   /// than each (static-bounds.md, Loops); an equality states both orders.
   void addThresholds(Cmp K, const Term &X, const Term &Y) {
-    auto Add = [&](const Term &A, const Term &B, int64_t C) {
+    auto Base = [&](Term T) -> std::pair<Term, llvm::APInt> {
+      const auto *V = std::get_if<unsigned>(&T);
+      if (V && *V != Zero && !isName(*V) && Shifted[*V - 1])
+        return {through(Term(Shifted[*V - 1]->Source)), Shifted[*V - 1]->K};
+      return {T, llvm::APInt(ProofBits, 0)};
+    };
+    auto StateBound = [&](const Term &A, const Term &B, llvm::APInt N) {
       const auto *KA = std::get_if<llvm::APInt>(&A);
       const auto *KB = std::get_if<llvm::APInt>(&B);
       if (KA && KB)
         return;
-      llvm::APInt N(ProofBits, C, true);
       if (KB)
         N += *KB;
       if (KA)
@@ -5427,6 +5466,14 @@ private:
         if (!llvm::is_contained(List, M))
           List.push_back(M);
       }
+    };
+    auto Add = [&](const Term &A, const Term &B, int64_t C) {
+      llvm::APInt N(ProofBits, C, true);
+      StateBound(A, B, N);
+      auto [SA, CA] = Base(A);
+      auto [SB, CB] = Base(B);
+      if (!(SA == A) || !(SB == B))
+        StateBound(SA, SB, N - CA + CB);
     };
     switch (K) {
     case Cmp::Lt:
@@ -5568,7 +5615,7 @@ private:
           if (PerArm.empty())
             return std::optional<Facts>();
           auto ConstantIn = [&](unsigned W, unsigned Arm) {
-            return !LoopHead[B] && IntegerNames.count(W) &&
+            return IntegerNames.count(W) &&
                    llvm::any_of(Phis, [&](const auto &P) {
                      return P.first == W &&
                             std::holds_alternative<llvm::APInt>(P.second[Arm]);
@@ -5589,11 +5636,15 @@ private:
             for (unsigned A : ArmOf)
               if (ConstantIn(N, A))
                 Derivable.insert(N);
+          auto Derives = [&](unsigned X, unsigned Y) {
+            return (Derivable.count(X) || Derivable.count(Y)) &&
+                   (!LoopHead[B] || Thresholds.count(factKey(X, Y)));
+          };
           auto BoundIn = [&](unsigned A, unsigned X, unsigned Y,
                              bool &Explicit) -> std::optional<llvm::APInt> {
             if (std::optional<llvm::APInt> Bound = boundOf(PerArm[A], X, Y))
               return Bound;
-            if ((!Derivable.count(X) && !Derivable.count(Y)) ||
+            if (!Derives(X, Y) ||
                 (!ConstantIn(X, ArmOf[A]) && !ConstantIn(Y, ArmOf[A])))
               return std::nullopt;
             Explicit = false;
@@ -5604,10 +5655,9 @@ private:
                ++From)
             for (const auto &[K, First] : PerArm[From]) {
               unsigned X = factLeft(K), Y = factRight(K);
-              if ((!Derivable.count(X) && !Derivable.count(Y)) ||
-                  PerArm[0].count(K) || llvm::any_of(Extra, [&](const auto &E) {
-                    return E.first == K;
-                  }))
+              if (!Derives(X, Y) || PerArm[0].count(K) ||
+                  llvm::any_of(Extra,
+                               [&](const auto &E) { return E.first == K; }))
                 continue;
               std::optional<llvm::APInt> Most;
               for (unsigned A = 0; A < PerArm.size(); ++A) {
@@ -5796,7 +5846,8 @@ private:
     if (!H)
       return std::nullopt;
     if (MayBeNull)
-      return Value(MaybeNull{std::move(*H), {N}, exactly(llvm::APInt(ProofBits, 0))});
+      return Value(
+          MaybeNull{std::move(*H), {N}, exactly(llvm::APInt(ProofBits, 0))});
     return Value(std::move(*H));
   }
 
@@ -5864,6 +5915,8 @@ private:
           C = *Bound;
           continue;
         }
+        if (!Bound && Thresholds.count(K) && Entered[B].insert(K).second)
+          continue;
         std::optional<llvm::APInt> Next;
         if (Bound)
           if (auto T = Thresholds.find(K); T != Thresholds.end())

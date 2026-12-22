@@ -3041,6 +3041,22 @@ adds to it. The same value now proves `q ? q[-4] : 0`. The nullability
 check also misses the arithmetic behind `(0, q)`. Lit
 safe-c-core-null-moved.c.
 
+Differences and counted loops, 2026-12-22. `if (n - k < 4) return 0;`
+bounded the difference and said nothing of `k` against `n`, the
+contraction design 13 left open. A comparison with a register that names
+an exact difference `x - y` now states the register's bounds on `x - y`
+too (`bothSides`; Lean `sub_le_of_le_diff`, `sub_le_of_diff_le`).
+
+A loop `i = 0; while (i < n) i++;` lost `i <= n`: `i = 0` and `0 <= n`
+imply it on the entry, but only through zero, which the join reads at no
+loop head (its cost, above), and the widening then drops a fact the
+state before did not have. A loop head now reads through zero for the
+pairs a comparison names, and its widening keeps a new bound of such a
+pair once, so the visits still end. A comparison with `y + c` names the
+pair with `y` too, for `i < n - 1` and `i + 1 < n`. The bound kept is
+the join's own, so soundness is the join's. Lit
+safe-c-core-difference.c.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with

@@ -792,6 +792,13 @@ theorem op_apply_same {o : Op} {a b v w : Val} (hv : Op.apply o a b = some v) (h
   rw [hv] at hw
   exact Option.some.inj hw
 
+/-- A bound on an exact difference bounds its operands' difference. -/
+theorem sub_le_of_le_diff {x y r c : Int} (h : r = x - y) (hc : c ≤ r) :
+    y - x ≤ -c := by omega
+
+theorem sub_le_of_diff_le {x y r d : Int} (h : r = x - y) (hd : r ≤ d) :
+    x - y ≤ d := by omega
+
 /-- The linear proof's substitution: a bound on `y` by an exact difference `z - x` bounds the sum `x + y` by `z`. -/
 theorem sum_le_of_le_sub {x y z d : Int} (h : y - (z - x) ≤ d) : x + y - z ≤ d := by
   omega
