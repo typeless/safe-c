@@ -9,9 +9,11 @@
 
 // CHECK-LABEL: core vla
 // CHECK: slot [[S:[0-9]+]] a : int[n] %[[SZ:[0-9]+]] bytes
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
 // CHECK: %[[SZ]] = mul __size_t
+// CHECK: = slot [[S]]
 // CHECK-NEXT: [[A:%[0-9]+]] = slot [[S]]
-// CHECK-NEXT: = call unknown<DeclStmt>([[A]])
+// CHECK: assume bounds([[A]], {{%[0-9]+}}) array-size
 int vla(int n) {
   if (n < 1 || n > 8)
     return 0;
@@ -30,7 +32,7 @@ unsigned long vla_sizeof(int n) {
 
 // CHECK-LABEL: core vla_countof
 // CHECK: [[N:%[0-9]+]] = add int {{%[0-9]+}}, 1
-// CHECK-NEXT: [[C:%[0-9]+]] = add __size_t [[N]], 0
+// CHECK: [[C:%[0-9]+]] = add __size_t [[N]], 0
 // CHECK-NEXT: ret [[C]]
 unsigned long vla_countof(int n) {
   return _Countof(int[n + 1][2]);

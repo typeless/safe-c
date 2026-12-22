@@ -82,8 +82,8 @@ again:;
 // CHECK-LABEL: core deref_after_decay_in_vla_operand
 // CHECK: slot [[R:[0-9]+]] r : int *__bidi_indexable
 // CHECK: slot [[T:[0-9]+]] t : int[2]
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
-// CHECK-NEXT: [[RA:%[0-9]+]] = slot [[R]]
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
+// CHECK: [[RA:%[0-9]+]] = slot [[R]]
 // CHECK-NEXT: [[TA:%[0-9]+]] = slot [[T]]
 // CHECK-NEXT: [[TN:%[0-9]+]] = narrow [[TA]], 8
 // CHECK-NEXT: store int *__bidi_indexable [[RA]], [[TN]]
@@ -113,7 +113,7 @@ again:;
 // CHECK-LABEL: core deref_after_address_in_vla_operand
 // CHECK: slot [[R:[0-9]+]] r : int *__bidi_indexable
 // CHECK: slot [[T:[0-9]+]] t : int[2]
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
 // CHECK: [[RA:%[0-9]+]] = slot [[R]]
 // CHECK-NEXT: [[TA:%[0-9]+]] = slot [[T]]
 // CHECK-NEXT: [[TN:%[0-9]+]] = narrow [[TA]], 8
@@ -143,7 +143,7 @@ again:;
 }
 
 // CHECK-LABEL: core deref_after_store_in_vla_operand
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
 // CHECK: [[P:%[0-9]+]] = load int *__single
 // CHECK-NEXT: store int [[P]], 9
 // CHECK: check bounds({{%[0-9]+}}, {{%[0-9]+}}) subscript 'vl[(*p = 9, 0)]'
@@ -160,7 +160,7 @@ int deref_after_store_in_vla_operand(int n, int *p) {
 }
 
 // CHECK-LABEL: core deref_after_store_in_vla_typeof
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
 // CHECK: [[P:%[0-9]+]] = load int *__single
 // CHECK-NEXT: store int [[P]], 9
 // CHECK: check bounds({{%[0-9]+}}, {{%[0-9]+}}) subscript 'vl[(*p = 9, 0)]'
@@ -177,7 +177,7 @@ int deref_after_store_in_vla_typeof(int n, int *p) {
 }
 
 // CHECK-LABEL: core deref_after_store_in_nested_vla_sizeof
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
 // CHECK: [[P:%[0-9]+]] = load int *__single
 // CHECK-NEXT: store int [[P]], 9
 // CHECK: check bounds({{%[0-9]+}}, {{%[0-9]+}}) subscript 'vl[0 * sizeof(int[(*p = 9, n)])]'
@@ -194,7 +194,7 @@ int deref_after_store_in_nested_vla_sizeof(int n, int *p) {
 }
 
 // CHECK-LABEL: core deref_after_store_in_nested_vla_operand
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
 // CHECK: [[P:%[0-9]+]] = load int *__single
 // CHECK-NEXT: store int [[P]], 9
 // CHECK: check bounds({{%[0-9]+}}, {{%[0-9]+}}) subscript 'vl[(*p = 9, 0)]'
@@ -211,8 +211,8 @@ int deref_after_store_in_nested_vla_operand(int n, int *p) {
 }
 
 // CHECK-LABEL: core deref_after_asm_in_vla_operand
-// CHECK: = call unknown<DeclStmt>({{%[0-9]+}})
-// CHECK-NEXT: [[PA:%[0-9]+]] = slot 1
+// CHECK: assume ge int {{%[0-9]+}}, 1 array-size
+// CHECK: [[PA:%[0-9]+]] = slot 1
 // CHECK-NEXT: [[P:%[0-9]+]] = load int *__single [[PA]]
 // CHECK-NEXT: = call unknown<GCCAsmStmt>([[P]])
 int deref_after_asm_in_vla_operand(int n, int *p) {

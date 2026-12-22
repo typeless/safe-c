@@ -25,7 +25,7 @@ int asm_output(void) {
 }
 
 // CHECK-LABEL: core written_operand
-// CHECK: = call unknown<DeclStmt>(
+// CHECK: = mul __size_t
 // CHECK: [[K:%[0-9]+]] = load int
 // CHECK: [[K1:%[0-9]+]] = add int [[K]], 1
 // CHECK-NEXT: store int {{%[0-9]+}}, [[K1]]
@@ -37,7 +37,7 @@ unsigned long written_operand(int k, int n) {
 }
 
 // CHECK-LABEL: core pure_operands
-// CHECK: = call unknown<DeclStmt>(
+// CHECK: = mul __size_t
 // CHECK: [[K:%[0-9]+]] = load int
 // CHECK: [[N:%[0-9]+]] = load int
 // CHECK: [[KT:%[0-9]+]] = ne int [[K]], 0

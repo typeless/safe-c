@@ -38,6 +38,7 @@ void buffer(void) {
 
 // CHECK-LABEL: core via_store
 // CHECK: check terminated({{%[0-9]+}}) term-from-indexable 's'
+// COMPARE: compare gained term-from-indexable {{.*}}safe-c-core-terminated.c:[[@LINE+3]]:8 's'
 void via_store(void) {
   const char *s = "abc";
   take(s);

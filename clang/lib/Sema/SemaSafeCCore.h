@@ -92,15 +92,18 @@ struct LeOrNull {
   Operand LHS, RHS;
 };
 
-/// Result is below 0, or Pointer is Terminated (Lean's Cond.terminatedOrNeg):
-/// what snprintf promises its buffer, with Result its result.
-struct TerminatedOrNeg {
+/// Result Unless 0 holds, or Pointer is Terminated: what snprintf promises its
+/// buffer unless its result is below 0 (Lt, Lean's Cond.terminatedOrNeg), and
+/// what a postcondition 'return == 0 || _Terminated(p)' says (Eq, Lean's
+/// Cond.terminatedOrZero).
+struct TerminatedUnless {
   Operand Pointer;
+  Cmp Unless;
   Operand Result;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull, NotBelow, Terminated,
-                          LeOrNull, TerminatedOrNeg>;
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull, NotBelow,
+                          Terminated, LeOrNull, TerminatedUnless>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {
@@ -137,6 +140,7 @@ enum class AssumeSource {
   StringLiteral,
   StringLength,
   ConstTable,
+  ArraySize,
 };
 
 /// What a register, a slot or a global lowers.
@@ -243,6 +247,7 @@ struct WritesErrno {
 struct WritesArgs {
   llvm::SmallVector<QualType, 2> Types;
   AssumeSource Why;
+  bool NamesGlobal = false;
 };
 /// The object at Address, if its address escapes. C runs the values of an
 /// initializer list between the stores to the object, and the core runs them
@@ -250,16 +255,26 @@ struct WritesArgs {
 struct WritesObject {
   Operand Address;
 };
-using CallWrites =
-    std::variant<WritesAny, WritesNothing, WritesErrno, WritesArgs,
-                 WritesObject>;
+using CallWrites = std::variant<WritesAny, WritesNothing, WritesErrno,
+                                WritesArgs, WritesObject>;
 
-/// r := call f(args).
+/// What a call stores through a pointer argument, and whether the address may
+/// be used after the call returns: in any way, only as the result, or not.
+enum class ArgStores { None, Zeros, Any };
+enum class ArgAddress { Kept, Returned, Dropped };
+struct ArgUse {
+  ArgStores Stores = ArgStores::Any;
+  ArgAddress Address = ArgAddress::Kept;
+};
+
+/// r := call f(args), each argument used as Uses says, or in any way where
+/// Uses has no entry for it.
 struct Call {
   Reg Result;
   Callee Target;
   llvm::SmallVector<Operand, 4> Args;
   CallWrites Writes = WritesAny{};
+  llvm::SmallVector<ArgUse, 4> Uses = {};
 };
 
 /// The condition holds here, believed for Why.
@@ -366,9 +381,10 @@ lowerSafeCCore(Sema &S, const Decl *D, AnalysisDeclContext &AC,
 void printSafeCCore(const safec::core::Function &F, ASTContext &Ctx,
                     llvm::raw_ostream &OS);
 
-/// One verdict per check in F, whose construct S places in __unsafe code or not.
-std::vector<safec::core::Verdict>
-proveSafeCCore(const safec::core::Function &F, const Sema &S);
+/// One verdict per check in F, whose construct S places in __unsafe code or
+/// not.
+std::vector<safec::core::Verdict> proveSafeCCore(const safec::core::Function &F,
+                                                 const Sema &S);
 } // namespace clang
 
 #endif
