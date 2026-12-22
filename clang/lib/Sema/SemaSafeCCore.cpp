@@ -35,6 +35,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <deque>
 #include <functional>
@@ -95,6 +96,7 @@ class Lowering {
   Function F;
   unsigned Cur = 0;
   std::optional<unsigned> Halt;
+  std::optional<unsigned> Leave;
   std::optional<std::optional<Operand>> Returned;
   llvm::DenseSet<const Stmt *> Elements;
   llvm::DenseMap<const Stmt *, Operand> Values;
@@ -245,9 +247,23 @@ private:
   }
   unsigned target(const CFGBlock::AdjacentBlock &A) {
     const CFGBlock *B = A.getReachableBlock();
-    if (!B || B == &G.getExit())
+    if (!B)
       return halt();
-    return BlockOf.lookup(B);
+    return B == &G.getExit() ? leave() : BlockOf.lookup(B);
+  }
+  /// The block that runs off the end of the body.
+  unsigned leave() {
+    if (!Leave) {
+      Leave = newBlock();
+      llvm::SaveAndRestore<unsigned> At(Cur, *Leave);
+      runOff();
+    }
+    return *Leave;
+  }
+  void runOff() {
+    std::optional<Operand> V = returnValue();
+    checkPost(V, nullptr, F.D->getBody());
+    F.Blocks[Cur].Term = Ret{V};
   }
 
   Reg newReg(Source Src) {
@@ -394,8 +410,8 @@ private:
     return op(Cmp::Ne, T, std::move(V), constant(T, 0), Src);
   }
   void check(Cond C, CheckKind K, const Expr *E, const Expr *Atom = nullptr,
-             const Expr *Element = nullptr) {
-    emit(Check{std::move(C), K, E, Atom, Element});
+             const Expr *Element = nullptr, const Stmt *Exit = nullptr) {
+    emit(Check{std::move(C), K, E, Atom, Element, Exit});
   }
   void checkTrue(Operand V, CheckKind K, const Expr *E) {
     check(Compare{Cmp::Ne, Ctx.IntTy, std::move(V), constant(Ctx.IntTy, 0)}, K,
@@ -1217,11 +1233,23 @@ private:
         }
       } else if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
         QualType ET = CAT->getElementType();
+        const auto Listed = safec::listedElements(ILE);
         for (uint64_t I = 0; I < CAT->getZExtSize(); ++I) {
           Operand EA = elementAddress(A, ET, I, src(ILE));
-          const Expr *Init =
-              I < ILE->getNumInits() ? ILE->getInit(I) : ILE->getArrayFiller();
-          if (Init)
+          const safec::ListedElement Element =
+              I < Listed.size()
+                  ? Listed[I]
+                  : safec::ListedElement{ILE->getArrayFiller(), std::nullopt};
+          const Expr *Init = Element.Init;
+          if (Element.Byte && ET->isIntegralOrEnumerationType() &&
+              !ET->isAtomicType())
+            emit(Store{ET.getUnqualifiedType(), EA,
+                       constant(ET, ET->isBooleanType() ? *Element.Byte != 0
+                                                        : *Element.Byte),
+                       Ctx.VoidTy});
+          else if (Element.Byte)
+            storeHavoc(EA, ET, src(Init));
+          else if (Init)
             lowerInto(EA, ET, Init, Static);
           else
             storeZero(EA, ET, ILE);
@@ -1275,30 +1303,37 @@ private:
 
   void lowerReturn(const ReturnStmt *RS) {
     const Expr *RV = RS->getRetValue();
-    if (!RV) {
-      Returned = std::optional<Operand>();
+    if (RV && !RV->getType()->isVoidType()) {
+      Operand V = lower(RV);
+      if (isRecord(RV->getType()))
+        V = copyOut(RS, RV->getType(), V);
+      checkPost(V, RV, nullptr);
+      Returned = std::optional<Operand>(V);
       return;
     }
-    Operand V = lower(RV);
-    if (RV->getType()->isVoidType()) {
-      Returned = std::optional<Operand>();
+    if (RV)
+      lower(RV);
+    checkPost(std::nullopt, nullptr, RS);
+    Returned = std::optional<Operand>();
+  }
+
+  /// Checks the function's _Post where it leaves with V: the value of RV, or
+  /// at Exit with none the source gives.
+  void checkPost(const std::optional<Operand> &V, const Expr *RV,
+                 const Stmt *Exit) {
+    const auto *FD = dyn_cast<FunctionDecl>(F.D);
+    const FunctionProtoType *FPT = FD ? safec::contractType(FD) : nullptr;
+    if (!FPT || FPT->getExtraAttributeInfo().SafeCPost.empty())
       return;
-    }
-    if (isRecord(RV->getType()))
-      V = copyOut(RS, RV->getType(), V);
-    if (const auto *FD = dyn_cast<FunctionDecl>(F.D))
-      if (const FunctionProtoType *FPT = safec::contractType(FD);
-          FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty()) {
-        llvm::SmallVector<Operand, 4> Params;
-        for (unsigned I = 0; I < F.NumParams; ++I)
-          Params.push_back(Reg{I});
-        for (Conjunct &C :
-             conjuncts(FPT->getExtraAttributeInfo().SafeCPost,
-                       Names{Params, V, std::nullopt, false, std::nullopt},
-                       Polarity::Check))
-          check(std::move(C.Fact), CheckKind::Post, RV, C.Atom);
-      }
-    Returned = std::optional<Operand>(V);
+    llvm::SmallVector<Operand, 4> Params;
+    for (unsigned I = 0; I < F.NumParams; ++I)
+      Params.push_back(Reg{I});
+    for (Conjunct &C :
+         conjuncts(FPT->getExtraAttributeInfo().SafeCPost,
+                   Names{Params, V, std::nullopt, false, std::nullopt},
+                   Polarity::Check))
+      check(std::move(C.Fact), CheckKind::Post, RV ? RV : C.Atom, C.Atom,
+            nullptr, Exit);
   }
 
   void terminate(const CFGBlock &B) {
@@ -1310,7 +1345,10 @@ private:
     for (const CFGBlock::AdjacentBlock &A : B.succs())
       Succs.push_back(&A);
     if (Succs.size() == 1 && Succs[0]->getReachableBlock() == &G.getExit()) {
-      F.Blocks[Cur].Term = Ret{returnValue()};
+      if (Returned)
+        F.Blocks[Cur].Term = Ret{*Returned};
+      else
+        runOff();
       return;
     }
     const Stmt *T = B.getTerminatorStmt();
@@ -1379,8 +1417,6 @@ private:
   }
 
   std::optional<Operand> returnValue() {
-    if (Returned)
-      return *Returned;
     const auto *FD = dyn_cast<FunctionDecl>(F.D);
     if (!FD || FD->getReturnType()->isVoidType())
       return std::nullopt;
@@ -2236,17 +2272,19 @@ private:
       Operand Array = fieldAddress(A, FD, src(E));
       const Expr *Given = fieldInit(E, FD);
       const auto *List = dyn_cast_or_null<InitListExpr>(Given);
+      const auto Listed = List ? safec::listedElements(List)
+                               : llvm::SmallVector<safec::ListedElement, 8>();
       const Expr *Filler = List ? List->getArrayFiller() : nullptr;
       const bool RestZero =
           !Given || (List && (!Filler || isa<ImplicitValueInitExpr>(Filler)));
       bool LeavesZero = false;
       for (uint64_t I = 0; I < CAT->getZExtSize(); ++I) {
-        const Expr *Init = !List                     ? Given
-                           : I < List->getNumInits() ? List->getInit(I)
-                                                     : Filler;
+        const Expr *Init = !List               ? Given
+                           : I < Listed.size() ? Listed[I].Init
+                                               : Filler;
         if (RestZero && (!Init || isa<ImplicitValueInitExpr>(Init))) {
           LeavesZero = true;
-          if (!List || I >= List->getNumInits())
+          if (I >= Listed.size())
             break;
           continue;
         }
@@ -2998,6 +3036,16 @@ private:
       check(Compare{Cmp::Le, AT, Args[0], constant(AT, 255)}, CheckKind::Ctype,
             CE);
     }
+    if (FD && safec::hasCheckedRestrict(FD)) {
+      const FunctionDecl *First = FD->getFirstDecl();
+      for (unsigned I = 0; I < Args.size() && I < First->getNumParams(); ++I)
+        for (unsigned J = 0; J < Args.size(); ++J)
+          if (const QualType PT = First->getParamDecl(I)->getType();
+              I != J && PT->isPointerType() && PT.isRestrictQualified() &&
+              CE->getArg(J)->getType()->isPointerType())
+            check(Apart{Args[I], Args[J]}, CheckKind::Restrict, CE,
+                  CE->getArg(I), CE->getArg(J));
+    }
     const FunctionProtoType *FPT = safec::contractType(CE);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPre.empty())
       for (Conjunct &C : conjuncts(
@@ -3599,6 +3647,14 @@ private:
       operand(G->LHS);
       OS << ", ";
       operand(G->RHS);
+      return;
+    }
+    if (const auto *Two = std::get_if<Apart>(&C)) {
+      OS << "apart(";
+      operand(Two->P);
+      OS << ", ";
+      operand(Two->Q);
+      OS << ")";
       return;
     }
     compare(std::get<Compare>(C));
@@ -4268,6 +4324,13 @@ class Prover {
   /// Whether an address of each slot may outlive the instructions that take a
   /// register with it: a call given one without keeping it does not count.
   std::vector<bool> Retained;
+  /// The block and the instruction of each store and call that makes it so.
+  struct Keeper {
+    unsigned Block;
+    const Instruction *At;
+  };
+  std::vector<llvm::SmallVector<Keeper, 1>> KeptAt;
+  const Instruction *CurInst = nullptr;
   /// The cells (Y, X) of each unsigned X - Y: a difference that does not wrap
   /// has Y <= X, so a join keeps that order.
   std::set<std::pair<Cell, Cell>> Subtracted;
@@ -4312,9 +4375,14 @@ class Prover {
   /// pointers count from these addresses, and how many arms it joins.
   std::map<std::pair<unsigned, std::vector<unsigned>>, unsigned> JoinedOrigins;
   llvm::DenseMap<unsigned, size_t> JoinedArms;
+  /// What a joined origin is at each arm, Zero where it is what it was.
+  llvm::DenseMap<unsigned, std::vector<unsigned>> JoinedFrom;
+  /// Two variables are two objects; two string literals may be one.
+  enum class GlobalKind { Variable, Other };
+  llvm::DenseMap<unsigned, GlobalKind> GlobalNames;
   /// The two pointers each register is the difference in bytes of, where they
   /// count from one address and each is within its bounds.
-  std::vector<std::optional<std::pair<PointerValue, PointerValue>>> Apart;
+  std::vector<std::optional<std::pair<PointerValue, PointerValue>>> OneAddress;
   /// The shift each register names, for the thresholds of a comparison with it.
   std::vector<std::optional<Shift>> Shifted;
   /// Whether some check asks for a terminator.
@@ -4358,11 +4426,12 @@ public:
         DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
         Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
         SlotsOf(NumRegs), SlotIn(NumRegs), Escaped(F.Slots.size()),
-        Retained(F.Slots.size()), HasNames(F.Blocks.size()),
-        In(F.Blocks.size()), Changes(F.Blocks.size()), Preds(F.Blocks.size()),
+        Retained(F.Slots.size()), KeptAt(F.Slots.size()),
+        HasNames(F.Blocks.size()), In(F.Blocks.size()),
+        Changes(F.Blocks.size()), Preds(F.Blocks.size()),
         LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
-        Apart(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()),
+        OneAddress(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()),
         Dropped(F.Blocks.size()), Sem(Sem) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
@@ -4477,7 +4546,7 @@ public:
       for (const Instruction &I : B.Insts)
         if (const auto *C = std::get_if<Check>(&I))
           Verdicts.push_back(
-              {C->Kind, C->E, OutcomeOf(*C), C->Atom, C->Element});
+              {C->Kind, C->E, OutcomeOf(*C), C->Atom, C->Element, C->Exit});
     return Verdicts;
   }
 
@@ -4515,6 +4584,9 @@ private:
       } else if (const auto *T = std::get_if<TerminatedUnless>(&C)) {
         U.push_back(&T->Pointer);
         U.push_back(&T->Result);
+      } else if (const auto *Two = std::get_if<Apart>(&C)) {
+        U.push_back(&Two->P);
+        U.push_back(&Two->Q);
       } else {
         U.push_back(&std::get<Terminated>(C).Pointer);
       }
@@ -4612,15 +4684,20 @@ private:
           }
         }
     }
+    std::optional<Keeper> Here;
     auto Leaves = [&](const Operand &O, bool Kept = true) {
       if (const auto *R = std::get_if<Reg>(&O))
         for (unsigned Sl : SlotsOf[R->Id]) {
           Escaped[Sl] = true;
           Retained[Sl] = Retained[Sl] || Kept;
+          if (Kept && Here)
+            KeptAt[Sl].push_back(*Here);
         }
     };
-    for (const Block &B : F.Blocks) {
+    for (unsigned BI = 0; BI < F.Blocks.size(); ++BI) {
+      const Block &B = F.Blocks[BI];
       for (const Instruction &I : B.Insts) {
+        Here = Keeper{BI, &I};
         if (const auto *X = std::get_if<Store>(&I))
           Leaves(X->Value);
         else if (const auto *X = std::get_if<Call>(&I))
@@ -4630,6 +4707,7 @@ private:
             Leaves(X->Args[K], Kept);
           }
       }
+      Here.reset();
       if (const auto *R = std::get_if<Ret>(&B.Term); R && R->Value)
         Leaves(*R->Value);
     }
@@ -4921,6 +4999,7 @@ private:
     if (New) {
       NameBlock.push_back(B);
       JoinedArms[It->second] = It->first.second.size();
+      JoinedFrom[It->second] = It->first.second;
     }
     return It->second;
   }
@@ -5697,6 +5776,9 @@ private:
                            : cast<const Stmt *>(I.Of);
     const uint64_t Bytes = sizeOfFixed(Ctx, T);
     const unsigned Name = objectName(Object);
+    GlobalNames[Name] = D && isa<VarDecl>(D) && !D->hasAttr<AliasAttr>()
+                            ? GlobalKind::Variable
+                            : GlobalKind::Other;
     if (Bytes)
       setNameValue(Name, object(Bytes, Name));
     define(I.Result, object(Bytes, Name));
@@ -6026,15 +6108,15 @@ private:
       }
     }
     Shifted[I.Result.Id].reset();
-    Apart[I.Result.Id].reset();
+    OneAddress[I.Result.Id].reset();
     if (S && K && *K == Arith::Sub && P && !B && !I.Type->isPointerType())
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS); X && Y)
-        Apart[I.Result.Id] = fromOneAddress(*S, *X, *Y);
+        OneAddress[I.Result.Id] = fromOneAddress(*S, *X, *Y);
     if (const auto *Bytes = std::get_if<Reg>(&I.LHS);
-        S && K && *K == Arith::Div && Bytes && Apart[Bytes->Id])
+        S && K && *K == Arith::Div && Bytes && OneAddress[Bytes->Id])
       if (std::optional<Term> Unit = term(I.RHS))
         if (const auto *By = std::get_if<llvm::APInt>(&*Unit))
-          difference(I.Result, I.Type, *Apart[Bytes->Id], *By);
+          difference(I.Result, I.Type, *OneAddress[Bytes->Id], *By);
     if (!Source || !S)
       return;
     Shift Sh{I.Result.Id + 1, std::get<unsigned>(*Source), Step, I.Type};
@@ -6429,6 +6511,96 @@ private:
       return I < First->getNumParams() &&
              First->getParamDecl(I)->getType().isRestrictQualified();
     });
+  }
+  /// What a pointer may point into: a slot, or what Origin names.
+  struct Pointee {
+    std::optional<unsigned> Slot;
+    unsigned Origin = Zero;
+  };
+  void addPointees(unsigned Origin, llvm::DenseSet<unsigned> &Seen,
+                   llvm::SmallVectorImpl<Pointee> &Out) const {
+    if (Origin == Zero || !Seen.insert(Origin).second)
+      return;
+    auto Arms = JoinedFrom.find(Origin);
+    if (Arms == JoinedFrom.end()) {
+      Out.push_back({slotNamed(Origin), Origin});
+      return;
+    }
+    for (unsigned Arm : Arms->second)
+      addPointees(Arm, Seen, Out);
+  }
+  /// None for a null pointer; one of no slot and no origin where the state
+  /// does not know.
+  llvm::SmallVector<Pointee, 2> pointees(const Operand &P) const {
+    const auto *R = std::get_if<Reg>(&P);
+    if (R && SlotIn[R->Id])
+      return {Pointee{SlotIn[R->Id], Zero}};
+    const Value V = value(P);
+    if (const auto *Null = std::get_if<Interval>(&V);
+        Null && Null->Lo && Null->Hi && Null->Lo->isZero() &&
+        Null->Hi->isZero())
+      return {};
+    const PointerValue *Bounds = boundsIn(V);
+    const std::optional<Term> T = term(P);
+    if (const std::optional<unsigned> Origin =
+            Bounds && T ? originOf(*T, *Bounds) : std::nullopt) {
+      llvm::SmallVector<Pointee, 2> Out;
+      llvm::DenseSet<unsigned> Seen;
+      addPointees(*Origin, Seen, Out);
+      return Out;
+    }
+    return {Pointee{}};
+  }
+  /// Memory may hold an address of Slot where the current instruction runs.
+  bool heldInMemory(unsigned Slot) const {
+    llvm::BitVector Seen(F.Blocks.size());
+    llvm::SmallVector<unsigned, 8> Work;
+    for (const Keeper &K : KeptAt[Slot]) {
+      if (K.Block == Cur && K.At < CurInst)
+        return true;
+      Work.push_back(K.Block);
+    }
+    while (!Work.empty())
+      for (unsigned Next : successors(Work.pop_back_val())) {
+        if (Next == Cur)
+          return true;
+        if (!Seen.test(Next)) {
+          Seen.set(Next);
+          Work.push_back(Next);
+        }
+      }
+    return false;
+  }
+  /// P and Q point into no common object: two slots, two global variables, a
+  /// slot and what a parameter or a global names, a slot whose address no
+  /// memory holds yet and any pointer not made from it, or two parameters that
+  /// 'restrict' keeps apart.
+  bool pointApart(const Operand &P, const Operand &Q) const {
+    auto OutsideSlot = [&](unsigned Slot, const Pointee &Of,
+                           const Operand &Pointer) {
+      if (parameterNamed(Of.Origin) || GlobalNames.count(Of.Origin))
+        return true;
+      const auto *R = std::get_if<Reg>(&Pointer);
+      return !heldInMemory(Slot) && R &&
+             !llvm::is_contained(SlotsOf[R->Id], Slot);
+    };
+    for (const Pointee &A : pointees(P))
+      for (const Pointee &B : pointees(Q)) {
+        const bool Differ =
+            A.Slot && B.Slot ? *A.Slot != *B.Slot
+            : A.Slot         ? OutsideSlot(*A.Slot, B, Q)
+            : B.Slot ? OutsideSlot(*B.Slot, A, P)
+                     : restrictApart(A.Origin, B.Origin) ||
+                           (A.Origin != B.Origin && isVariable(A.Origin) &&
+                            isVariable(B.Origin));
+        if (!Differ)
+          return false;
+      }
+    return true;
+  }
+  bool isVariable(unsigned Origin) const {
+    auto It = GlobalNames.find(Origin);
+    return It != GlobalNames.end() && It->second == GlobalKind::Variable;
   }
   /// The ZeroPlaces a store leaves that its address alone does not show to be
   /// apart from it: all where it stores zeros, and else those of another slot
@@ -7041,6 +7213,7 @@ private:
           Outcomes[C] = Outcome::Proven;
         continue;
       }
+      CurInst = &I;
       std::visit([&](const auto &X) { inst(X); }, I);
     }
     bool Changed = false;
@@ -8758,6 +8931,8 @@ private:
       return proves(Compare{T->Unless, Ctx.IntTy, T->Result, None}) ||
              proves(Terminated{T->Pointer});
     }
+    if (const auto *Two = std::get_if<Apart>(&C))
+      return S && pointApart(Two->P, Two->Q);
     if (const auto *T = std::get_if<Terminated>(&C))
       return S && (terminatedByCall(T->Pointer) || endsAtHeldZero(T->Pointer) ||
                    endsAtZero(T->Pointer));
@@ -8814,7 +8989,7 @@ private:
 bool clang::safec::core::isContract(CheckKind K) {
   return K == CheckKind::Pre || K == CheckKind::Post ||
          K == CheckKind::InvWrite || K == CheckKind::InvInit ||
-         K == CheckKind::LoopInv;
+         K == CheckKind::LoopInv || K == CheckKind::Restrict;
 }
 
 StringRef clang::safec::core::name(CheckKind K) {
@@ -8824,7 +8999,7 @@ StringRef clang::safec::core::name(CheckKind K) {
       "bounds-check", "flex-count",   "ctype",
       "term-step",    "term-assign",  "term-from-indexable",
       "pre",          "post",         "inv-write",
-      "inv-init",     "loop-inv"};
+      "inv-init",     "loop-inv",     "restrict"};
   return Names[static_cast<unsigned>(K)];
 }
 

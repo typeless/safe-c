@@ -610,12 +610,52 @@ bool safec::invariantUses(const CCond &C, CLeaf::Kind K, const FieldDecl *FD) {
   return llvm::any_of(C, [&](const CCmp &Cmp) { return Cmp.uses(L); });
 }
 
-bool safec::zeroSatisfies(const CCond &C) {
-  for (const CCmp &Cmp : C)
-    for (const CAtom &A : Cmp.Atoms)
-      if (A.NE ? A.C == 0 : A.C < 0)
+bool safec::satisfies(
+    const CCond &C,
+    llvm::function_ref<std::optional<llvm::APInt>(const CLeaf &)> ValueOf) {
+  constexpr unsigned Bits = 128;
+  auto Operand = [&](const CLeaf &L) -> std::optional<llvm::APInt> {
+    return L.K == CLeaf::None ? llvm::APInt(Bits, 0) : ValueOf(L);
+  };
+  return llvm::all_of(C, [&](const CCmp &Cmp) {
+    return llvm::all_of(Cmp.Atoms, [&](const CAtom &A) {
+      const std::optional<llvm::APInt> X = Operand(A.X), Y = Operand(A.Y);
+      if (!X || !Y)
         return false;
-  return true;
+      const llvm::APInt By(Bits, A.C, /*isSigned=*/true);
+      return A.NE ? *X - *Y != By : (*X - *Y).sle(By);
+    });
+  });
+}
+
+bool safec::zeroSatisfies(const CCond &C) {
+  return satisfies(C, [](const CLeaf &) { return llvm::APInt(128, 0); });
+}
+
+llvm::SmallVector<ListedElement, 8>
+safec::listedElements(const InitListExpr *List) {
+  llvm::SmallVector<ListedElement, 8> Elements;
+  for (const Expr *Init : List->inits()) {
+    const auto *Embed =
+        Init ? dyn_cast<EmbedExpr>(Init->IgnoreParenImpCasts()) : nullptr;
+    if (!Embed) {
+      Elements.push_back({Init, std::nullopt});
+      continue;
+    }
+    for (unsigned I = 0; I < Embed->getDataElementCount(); ++I)
+      Elements.push_back({Init, Embed->getDataStringLiteral()->getCodeUnit(
+                                    Embed->getStartingElementPos() + I)});
+  }
+  return Elements;
+}
+
+bool safec::hasCheckedRestrict(const FunctionDecl *FD) {
+  return !FD->isExternallyVisible() &&
+         llvm::any_of(FD->getFirstDecl()->parameters(),
+                      [](const ParmVarDecl *P) {
+                        return P->getType()->isPointerType() &&
+                               P->getType().isRestrictQualified();
+                      });
 }
 
 const Expr *safec::writtenLValue(const Expr *E) {
@@ -649,6 +689,8 @@ std::string safec::spelled(const ASTContext &Ctx, const Expr *E) {
       ME && ME->getMemberLoc().isInvalid())
     return spelled(Ctx, ME->getBase()) + (ME->isArrow() ? "->" : ".") +
            ME->getMemberDecl()->getNameAsString();
+  if (isa<EmbedExpr>(E->IgnoreParenImpCasts()))
+    return "#embed";
   SourceRange R = E->getSourceRange();
   if (R.isValid() && !R.getBegin().isMacroID() && !R.getEnd().isMacroID()) {
     StringRef T = Lexer::getSourceText(CharSourceRange::getTokenRange(R), SM,

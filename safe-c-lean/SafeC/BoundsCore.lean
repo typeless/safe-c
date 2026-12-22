@@ -75,6 +75,9 @@ inductive Cond where
   | leOrNull (p a b : Opd)
   /-- `r` is below 0, or `terminated p` holds: what `snprintf` promises its buffer, with `r` its result. -/
   | terminatedOrNeg (p r : Opd)
+  /-- No cell is within the bounds of both `p` and `q`: what a call checks of a `restrict` parameter's argument
+  and each other pointer argument. -/
+  | apart (p q : Opd)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
@@ -178,6 +181,10 @@ def Cond.eval (st : St) : Cond → Bool
       match p.eval st with
       | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
       | _ => false
+  | .apart p q =>
+    match p.eval st, q.eval st with
+    | .ptr _ lo hi, .ptr _ lo' hi' => decide (hi ≤ lo ∨ hi' ≤ lo' ∨ hi ≤ lo' ∨ hi' ≤ lo)
+    | _, _ => true
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))

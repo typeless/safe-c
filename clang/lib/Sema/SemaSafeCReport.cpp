@@ -24,6 +24,12 @@ using namespace clang;
 using namespace clang::safec;
 using namespace clang::safec::core;
 
+// Forces the CodeGen backstop in tests: proofs are made but not recorded.
+static llvm::cl::opt<bool> SafeCBoundsDropProofs(
+    "safe-c-bounds-drop-proofs", llvm::cl::Hidden, llvm::cl::init(false),
+    llvm::cl::desc("Safe C: do not record proven bounds obligations (tests "
+                   "the CodeGen backstop)"));
+
 namespace {
 
 /// _Take(lv) where lv is a __counted_by field: lv, and the count fields
@@ -128,6 +134,37 @@ public:
 
   void report(const Verdict &V);
 
+  /// The named fields of RD in the order an initializer list holds them.
+  static llvm::SmallVector<const FieldDecl *, 8>
+  initFields(const RecordDecl *RD) {
+    llvm::SmallVector<const FieldDecl *, 8> Fs;
+    for (const FieldDecl *F : RD->fields())
+      if (!F->isUnnamedBitField())
+        Fs.push_back(F);
+    return Fs;
+  }
+
+  /// A struct whose _Invariant the parts ILE leaves zero break, or null.
+  const RecordDecl *zeroPartBreaks(const InitListExpr *ILE) const {
+    for (const Expr *I : ILE->inits())
+      if (isa<ImplicitValueInitExpr>(I))
+        if (const RecordDecl *RD = safeCInvariantZeroFails(Ctx, I->getType()))
+          return RD;
+    if (ILE->hasArrayFiller())
+      if (const RecordDecl *RD =
+              safeCInvariantZeroFails(Ctx, ILE->getArrayFiller()->getType()))
+        return RD;
+    const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
+    if (!RD || RD->isUnion())
+      return nullptr;
+    auto Fs = initFields(RD);
+    for (unsigned I = ILE->getNumInits(); I < Fs.size(); ++I)
+      if (const RecordDecl *Zero =
+              safeCInvariantZeroFails(Ctx, Fs[I]->getType()))
+        return Zero;
+    return nullptr;
+  }
+
 private:
   std::string text(const Expr *E) const { return spelled(Ctx, E); }
 
@@ -148,6 +185,13 @@ private:
     return (P && P->getFunctionScopeIndex() == Param) ||
            llvm::any_of(X->children(),
                         [&](const Stmt *Y) { return Y && names(Y, Param); });
+  }
+  /// Where the function leaves with the _Post of V not proven.
+  SourceLocation leavesAt(const Verdict &V) const {
+    if (!V.Exit)
+      return Parents.getParentIgnoreParens(V.E)->getBeginLoc();
+    return isa<ReturnStmt>(V.Exit) ? V.Exit->getBeginLoc()
+                                   : V.Exit->getEndLoc();
   }
   void reportContract(const Verdict &V);
   /// A conjunct that is no comparison: '_Terminated(p)', or 'return == 0 ||
@@ -186,37 +230,6 @@ private:
     I.ME = cast<MemberExpr>(L);
     I.FD = I.Self = cast<FieldDecl>(I.ME->getMemberDecl());
     return I;
-  }
-
-  /// The named fields of RD in the order an initializer list holds them.
-  static llvm::SmallVector<const FieldDecl *, 8>
-  initFields(const RecordDecl *RD) {
-    llvm::SmallVector<const FieldDecl *, 8> Fs;
-    for (const FieldDecl *F : RD->fields())
-      if (!F->isUnnamedBitField())
-        Fs.push_back(F);
-    return Fs;
-  }
-
-  /// A struct whose _Invariant the parts ILE leaves zero break, or null.
-  const RecordDecl *zeroPartBreaks(const InitListExpr *ILE) const {
-    for (const Expr *I : ILE->inits())
-      if (isa<ImplicitValueInitExpr>(I))
-        if (const RecordDecl *RD = safeCInvariantZeroFails(Ctx, I->getType()))
-          return RD;
-    if (ILE->hasArrayFiller())
-      if (const RecordDecl *RD =
-              safeCInvariantZeroFails(Ctx, ILE->getArrayFiller()->getType()))
-        return RD;
-    const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
-    if (!RD || RD->isUnion())
-      return nullptr;
-    auto Fs = initFields(RD);
-    for (unsigned I = ILE->getNumInits(); I < Fs.size(); ++I)
-      if (const RecordDecl *Zero =
-              safeCInvariantZeroFails(Ctx, Fs[I]->getType()))
-        return Zero;
-    return nullptr;
   }
 };
 } // namespace
@@ -502,6 +515,11 @@ void Reporter::report(const Verdict &V) {
   case CheckKind::LoopInv:
     reportContract(V);
     return;
+  case CheckKind::Restrict:
+    S.SafeCDiag(V.Atom->getExprLoc(), "restrict-overlap")
+        << text(V.Atom->IgnoreImpCasts()) << text(V.Element->IgnoreImpCasts())
+        << cast<CallExpr>(E)->getDirectCallee();
+    return;
   }
 }
 
@@ -531,9 +549,7 @@ void Reporter::reportConjunct(const Verdict &V) {
     return;
   }
   if (V.Kind == CheckKind::Post) {
-    S.SafeCDiag(Parents.getParentIgnoreParens(V.E)->getBeginLoc(),
-                "contract-post")
-        << Cond << cast<FunctionDecl>(D);
+    S.SafeCDiag(leavesAt(V), "contract-post") << Cond << cast<FunctionDecl>(D);
     return;
   }
   if (V.Kind == CheckKind::Pre) {
@@ -598,9 +614,14 @@ void Reporter::reportContract(const Verdict &V) {
     const auto *FD = cast<FunctionDecl>(D);
     if (llvm::any_of(safeCPostParamWrites(Ctx, FD),
                      [&](const SafeCParamWrite &W) {
-                       return names(V.Atom, W.Param->getFunctionScopeIndex());
+                       return !S.isInSafeCUnsafeRegion(W.At) &&
+                              names(V.Atom, W.Param->getFunctionScopeIndex());
                      }))
       return;
+    if (isa_and_nonnull<CompoundStmt>(V.Exit)) {
+      S.SafeCDiag(leavesAt(V), "contract-post-end") << FD;
+      return;
+    }
     const FunctionProtoType *Owner = contractType(FD);
     const CCond C = readFnContracts(Ctx, Owner).Post;
     const CCmp *Cmp = comparison(C, V.Atom);
@@ -613,8 +634,7 @@ void Reporter::reportContract(const Verdict &V) {
         return FD->getParamDecl(L.Idx)->getNameAsString();
       return "?";
     };
-    S.SafeCDiag(Parents.getParentIgnoreParens(E)->getBeginLoc(),
-                "contract-post")
+    S.SafeCDiag(leavesAt(V), "contract-post")
         << renderCond(Ctx, Cmp->Src, Owner, SafeCContractKind::Post, Leaf,
                       false)
         << FD;
@@ -622,8 +642,10 @@ void Reporter::reportContract(const Verdict &V) {
         Ctx.getSourceManager(), FD, Owner->getExtraAttributeInfo().SafeCPost,
         Cmp->Src);
     S.SafeCDiag(PostAt, "contract-note-post");
-    S.SafeCDiag(E->getExprLoc(), "contract-note-post-check") << renderCond(
-        Ctx, Cmp->Src, Owner, SafeCContractKind::Post, Leaf, true);
+    S.SafeCDiag(V.Exit ? leavesAt(V) : E->getExprLoc(),
+                "contract-note-post-check")
+        << renderCond(Ctx, Cmp->Src, Owner, SafeCContractKind::Post, Leaf,
+                      true);
     return;
   }
   case CheckKind::InvWrite: {
@@ -744,23 +766,29 @@ void clang::reportSafeCVerdicts(Sema &S, const Decl *D,
                                 llvm::ArrayRef<Verdict> Verdicts) {
   ASTContext &Ctx = S.getASTContext();
   const SourceManager &SM = Ctx.getSourceManager();
-  llvm::DenseSet<std::pair<const Expr *, int>> Reported;
+  llvm::DenseSet<std::pair<const Stmt *, int>> Reported;
+  auto Place = [](const Verdict &V) {
+    return V.Exit ? V.Exit->getEndLoc() : V.E->getExprLoc();
+  };
   llvm::SmallVector<const Verdict *, 4> Failed;
   for (const Verdict &V : Verdicts) {
     const bool Proven = V.How == Outcome::Proven;
-    if (!isContract(V.Kind)) {
+    if (!isContract(V.Kind) && !(Proven && SafeCBoundsDropProofs)) {
       auto [It, New] = Ctx.SafeCBoundsVerdicts.try_emplace(
           V.E, ASTContext::SafeCBoundsVerdict::Proven);
       if (!Proven)
         It->second = ASTContext::SafeCBoundsVerdict::Runtime;
     }
-    if (Proven || SM.isInSystemHeader(V.E->getExprLoc()))
+    if (Proven || SM.isInSystemHeader(Place(V)))
       continue;
-    if (Reported.insert({V.E, isContract(V.Kind) ? int(V.Kind) : -1}).second)
+    if (Reported
+            .insert(
+                {V.Exit ? V.Exit : V.E, isContract(V.Kind) ? int(V.Kind) : -1})
+            .second)
       Failed.push_back(&V);
   }
   llvm::stable_sort(Failed, [&](const Verdict *A, const Verdict *B) {
-    const SourceLocation LA = A->E->getExprLoc(), LB = B->E->getExprLoc();
+    const SourceLocation LA = Place(*A), LB = Place(*B);
     if (LA.isInvalid() || LB.isInvalid())
       return LA.isValid() && LB.isInvalid();
     return SM.isBeforeInTranslationUnit(LA, LB);
@@ -768,4 +796,110 @@ void clang::reportSafeCVerdicts(Sema &S, const Decl *D,
   Reporter R(S, D, Parents);
   for (const Verdict *V : Failed)
     R.report(*V);
+}
+
+/// Checks the initializer List of a global or static variable against the
+/// _Invariant of its struct, whose integers are constants, and reports the
+/// first comparison they break.
+static void checkGlobalList(Sema &S, const InitListExpr *List, Reporter &R) {
+  ASTContext &Ctx = S.getASTContext();
+  if (List->isTransparent())
+    return;
+  if (R.zeroPartBreaks(List))
+    return R.report({CheckKind::InvInit, List, Outcome::Unproven});
+  const RecordDecl *RD = List->getType()->getAsRecordDecl();
+  if (!RD || RD->isUnion())
+    return;
+  QualType ElementType;
+  auto Given = [&](const FieldDecl *FD) -> const Expr * {
+    auto Fields = Reporter::initFields(RD);
+    const unsigned At = llvm::find(Fields, FD) - Fields.begin();
+    const Expr *Init = At < List->getNumInits() ? List->getInit(At) : nullptr;
+    return Init && !isa<ImplicitValueInitExpr>(Init) ? Init : nullptr;
+  };
+  auto Constant = [&](const ListedElement &Of) -> std::optional<llvm::APInt> {
+    const Expr *Init = Of.Init;
+    Expr::EvalResult Value;
+    if (!Init || isa<ImplicitValueInitExpr>(Init))
+      return llvm::APInt(128, 0);
+    if (Of.Byte) {
+      if (!Init->getType()->isIntegralOrEnumerationType())
+        return std::nullopt;
+      const llvm::APSInt K = Ctx.MakeIntValue(
+          ElementType->isBooleanType() ? *Of.Byte != 0 : *Of.Byte, ElementType);
+      return K.isSigned() ? K.sext(128) : K.zext(128);
+    }
+    if (!Init->EvaluateAsInt(Value, Ctx))
+      return std::nullopt;
+    const llvm::APSInt &K = Value.Val.getInt();
+    return K.isSigned() ? K.sextOrTrunc(128) : K.zextOrTrunc(128);
+  };
+  for (const CCmp &Cmp : invariantOf(Ctx, RD)) {
+    llvm::SmallVector<ListedElement, 8> Elements{{}};
+    ElementType = QualType();
+    for (const CAtom &A : Cmp.Atoms)
+      for (const CLeaf *L : {&A.X, &A.Y})
+        if (L->K == CLeaf::Each)
+          if (const Expr *Init = Given(L->FD)) {
+            const auto *Listed = dyn_cast<InitListExpr>(Init);
+            const auto *CAT = Ctx.getAsConstantArrayType(L->FD->getType());
+            if (Listed && CAT) {
+              ElementType = CAT->getElementType();
+              Elements = listedElements(Listed);
+              if (CAT->getZExtSize() > Elements.size())
+                Elements.push_back({Listed->getArrayFiller(), std::nullopt});
+            } else {
+              Elements.assign({{Init, std::nullopt}});
+            }
+          }
+    for (const ListedElement &Element : Elements) {
+      if (satisfies(CCond{Cmp},
+                    [&](const CLeaf &L) -> std::optional<llvm::APInt> {
+                      if (L.K == CLeaf::Each)
+                        return Constant(Element);
+                      if (L.K == CLeaf::Field)
+                        return Constant({Given(L.FD), std::nullopt});
+                      return std::nullopt;
+                    }))
+        continue;
+      const bool IsZero =
+          !Element.Init || isa<ImplicitValueInitExpr>(Element.Init);
+      return R.report({CheckKind::InvInit, List, Outcome::Unproven, Cmp.Src,
+                       IsZero ? nullptr : Element.Init});
+    }
+  }
+}
+
+void clang::checkSafeCInvariantGlobal(Sema &S, const VarDecl *VD,
+                                      bool EndOfTU) {
+  ASTContext &Ctx = S.getASTContext();
+  if (!VD->hasGlobalStorage() ||
+      S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
+      !safeCInvariantIn(Ctx, VD->getType()))
+    return;
+  if (VD->isFileVarDecl() && !VD->getInit()) {
+    // Zero, unless some declaration of it has an initializer.
+    if (!EndOfTU || VD != VD->getCanonicalDecl() || VD->getAnyInitializer() ||
+        VD->hasDefinition() == VarDecl::DeclarationOnly)
+      return;
+  } else if (EndOfTU) {
+    return;
+  }
+  if (!VD->getInit()) {
+    checkSafeCInvariantZero(S, VD->getLocation(), VD->getType());
+    return;
+  }
+  const ParentMap Parents(const_cast<Expr *>(VD->getInit()));
+  Reporter R(S, VD, Parents);
+  llvm::SmallVector<const Stmt *, 16> Work{VD->getInit()};
+  while (!Work.empty()) {
+    const Stmt *E = Work.pop_back_val();
+    if (!E)
+      continue;
+    if (const auto *List = dyn_cast<InitListExpr>(E);
+        List && safeCInvariantIn(Ctx, List->getType()))
+      checkGlobalList(S, List, R);
+    for (const Stmt *Child : E->children())
+      Work.push_back(Child);
+  }
 }

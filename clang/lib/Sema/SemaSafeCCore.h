@@ -110,8 +110,13 @@ struct TerminatedUnless {
   Operand Result;
 };
 
+/// P and Q point into no common object (Lean's Cond.apart).
+struct Apart {
+  Operand P, Q;
+};
+
 using Cond = std::variant<Compare, InBounds, InBoundsOrNull, HasRoom, NotBelow,
-                          Terminated, LeOrNull, TerminatedUnless>;
+                          Terminated, LeOrNull, TerminatedUnless, Apart>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {
@@ -132,6 +137,7 @@ enum class CheckKind {
   InvWrite,
   InvInit,
   LoopInv,
+  Restrict,
 };
 
 /// Why an assume may be believed.
@@ -303,13 +309,17 @@ struct Assume {
 
 /// An obligation: the condition must hold here. Atom is the conjunct of a
 /// contract it comes from, and Element the initializer whose value an atom
-/// over 'field[]' is checked of (null where the list leaves it 0).
+/// over 'field[]' is checked of (null where the list leaves it 0). A 'restrict'
+/// check of the call E has the argument for the 'restrict' parameter as Atom
+/// and the other one as Element. A _Post checked with no returned value has
+/// Atom as E, and as Exit the return, or the body whose end is reached.
 struct Check {
   Cond Fact;
   CheckKind Kind;
   const Expr *E;
   const Expr *Atom = nullptr;
   const Expr *Element = nullptr;
+  const Stmt *Exit = nullptr;
 };
 
 using Instruction = std::variant<GlobalAddr, Op, Narrow, Bound, Load, Store,
@@ -388,9 +398,11 @@ struct Verdict {
   Outcome How;
   const Expr *Atom = nullptr;
   const Expr *Element = nullptr;
+  const Stmt *Exit = nullptr;
 };
 
-/// K is a contract's kind: _Pre, _Post, a struct's _Invariant, a loop's.
+/// K is checked at compile time only: a contract's kind (_Pre, _Post, a
+/// struct's _Invariant, a loop's), or what 'restrict' says of a call.
 bool isContract(CheckKind K);
 
 /// K as the printer writes it.

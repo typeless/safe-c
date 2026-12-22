@@ -3270,10 +3270,23 @@ rejects. The other 39 each have a cause, and none blocks the removal:
 Two faults of the `restrict` check, found by review round 160; both let -O2
 change what an accepted program prints. A later declaration could add
 `restrict` to a parameter, after a call that was not checked: refused now, as
-the other promises are (safe-c-restrict-redecl.c). Open: the check compares a
-call's arguments with each other alone, so `h(&g)` is accepted where `h`
-writes the global `g` by name through no parameter. The check moves out of
-SemaSafeCBounds.cpp before that file goes, and should be corrected then.
+the other promises are (safe-c-restrict-redecl.c). The check compares a call's
+arguments with each other alone, so `h(&g)` is accepted where `h` writes the
+global `g` by name through no parameter: CodeGen no longer marks a `restrict`
+parameter `noalias` in Safe C, which leaves the prover's use of `restrict`,
+the separation of two parameters, as the only one (CodeGen/safe-c-restrict.c).
+
+The check is the core's `apart(p, q)` at the call (Lean's `Cond.apart`). It
+holds for two slots, two global variables, a slot and what a parameter or a
+global names, and a slot and a pointer not made from its address where no
+store or call that may run before the check keeps that address
+(safe-c-core-restrict.c).
+
+A `_Post` is checked at each return, with or without a value, and at the end
+of the body. Before, `return;` in a `void` function was accepted with no proof
+(safe-c-core-post-exit.c). An `#embed` in an initializer list gives one array
+element for each byte; before, an `_Invariant` was checked of the first alone
+(safe-c-embed-initializer.c).
 
 One gained key is in safe-c-static-bounds-reject.c, `*op++`: `ip - anchor` is
 always 1 there, so the branch `litLength >= 15` never runs. The test's

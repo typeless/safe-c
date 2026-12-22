@@ -59,12 +59,6 @@
 using namespace clang;
 using namespace clang::safec;
 
-// Forces the CodeGen backstop in tests: proofs are made but not recorded.
-static llvm::cl::opt<bool> SafeCBoundsDropProofs(
-    "safe-c-bounds-drop-proofs", llvm::cl::Hidden, llvm::cl::init(false),
-    llvm::cl::desc("Safe C: do not record proven bounds obligations (tests "
-                   "the CodeGen backstop)"));
-
 static llvm::cl::opt<bool> SafeCCoreReport(
     "safe-c-core-report", llvm::cl::Hidden, llvm::cl::init(false),
     llvm::cl::desc("Safe C: report and record the core prover's verdicts "
@@ -1088,7 +1082,6 @@ public:
   void run();
   std::vector<safec::core::Verdict> verdicts() const;
   /// A global or static variable's initializer, or its zero value.
-  void checkGlobal(const VarDecl *VD);
 
 private:
   //===--- Variables
@@ -4614,10 +4607,10 @@ private:
   llvm::DenseSet<const CallExpr *> RestrictReported;
   void checkRestrict(const CallExpr *CE) {
     const FunctionDecl *FD = CE->getDirectCallee();
-    if (!FD || InUnsafeCode)
+    if (!FD || InUnsafeCode || SafeCCoreReport)
       return;
     const FunctionDecl *First = FD->getFirstDecl();
-    if (!hasRestrictParam(FD))
+    if (!hasCheckedRestrict(FD))
       return;
     for (unsigned I = 0; I < CE->getNumArgs() && I < First->getNumParams();
          ++I) {
@@ -4640,14 +4633,6 @@ private:
       }
     }
   }
-  static bool hasRestrictParam(const FunctionDecl *FD) {
-    return !FD->isExternallyVisible() &&
-           llvm::any_of(FD->getFirstDecl()->parameters(),
-                        [](const ParmVarDecl *P) {
-                          return P->getType()->isPointerType() &&
-                                 P->getType().isRestrictQualified();
-                        });
-  }
   llvm::SmallVector<const CallExpr *, 4> RestrictCalls;
   void findRestrictCalls() {
     std::function<void(const Stmt *)> Walk = [&](const Stmt *S0) {
@@ -4655,7 +4640,7 @@ private:
         return;
       if (const auto *CE = dyn_cast<CallExpr>(S0))
         if (const FunctionDecl *FD = CE->getDirectCallee();
-            FD && hasRestrictParam(FD))
+            FD && hasCheckedRestrict(FD))
           RestrictCalls.push_back(CE);
       if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S0))
         Walk(OVE->getSourceExpr());
@@ -4665,6 +4650,8 @@ private:
     Walk(D->getBody());
   }
   void reportRestrictCalls() {
+    if (SafeCCoreReport)
+      return;
     for (const CallExpr *CE : RestrictCalls)
       if (RestrictReported.insert(CE).second) {
         S.SafeCDiag(CE->getExprLoc(), "restrict-overlap")
@@ -6162,7 +6149,8 @@ void Analyzer::run() {
         runBlock(B, /*Check=*/true);
         // A _Post holds at every return; leaving by the end of the body is
         // one with no value to prove it of.
-        if (HasPost && !ReportedEnd && Cur.Live && !B->hasNoReturnElement() &&
+        if (HasPost && !SafeCCoreReport && !ReportedEnd && Cur.Live &&
+            !B->hasNoReturnElement() &&
             llvm::is_contained(B->succs(), &G->getExit()) &&
             llvm::none_of(*B, [](const CFGElement &El) {
               auto CS = El.getAs<CFGStmt>();
@@ -6316,36 +6304,6 @@ void Analyzer::run() {
   record();
   CensusStatesOf.PassesOf = nullptr;
   CensusStatesOf.IsBackEdge = nullptr;
-}
-
-void Analyzer::checkGlobal(const VarDecl *VD) {
-  State Live;
-  Live.Live = true;
-  Live.Deps = &Deps;
-  St = &Live;
-  if (!VD->getInit()) {
-    Failure F;
-    if (!zeroOk(VD->getType(), F))
-      checkSafeCInvariantZero(S, VD->getLocation(), VD->getType());
-    return;
-  }
-  // Every initializer list in it, nested ones included.
-  llvm::SmallVector<const Stmt *, 16> Work{VD->getInit()};
-  while (!Work.empty()) {
-    const Stmt *E = Work.pop_back_val();
-    if (!E)
-      continue;
-    if (const auto *ILE = dyn_cast<InitListExpr>(E);
-        ILE && safeCInvariantIn(Ctx, ILE->getType())) {
-      Failure F;
-      if (!proveInvInit(ILE, F))
-        if (std::optional<SourceLocation> At =
-                reportContract({ILE, OblKind::InvInit}, F))
-          censusSkip(*At, "kind");
-    }
-    for (const Stmt *C : E->children())
-      Work.push_back(C);
-  }
 }
 
 std::optional<SourceLocation> Analyzer::report(const Obligation &O,
@@ -6760,8 +6718,7 @@ void Analyzer::record() {
       continue;
     auto It = Verdict.find(O.E);
     if (It != Verdict.end() && It->second) {
-      if (!SafeCBoundsDropProofs)
-        Ctx.SafeCBoundsVerdicts[O.E] = ASTContext::SafeCBoundsVerdict::Proven;
+      Ctx.SafeCBoundsVerdicts[O.E] = ASTContext::SafeCBoundsVerdict::Proven;
       continue;
     }
     // Unproven: an error, or in __unsafe code (where the error is not shown)
@@ -7800,21 +7757,4 @@ clang::checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC) {
   Analyzer A(S, D, AC.getCFG(), &AC);
   A.run();
   return A.verdicts();
-}
-
-void clang::checkSafeCInvariantGlobal(Sema &S, const VarDecl *VD,
-                                      bool EndOfTU) {
-  if (!VD->hasGlobalStorage() ||
-      S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
-      !safeCInvariantIn(S.getASTContext(), VD->getType()))
-    return;
-  if (VD->isFileVarDecl() && !VD->getInit()) {
-    // Zero, unless some declaration of it has an initializer.
-    if (!EndOfTU || VD != VD->getCanonicalDecl() || VD->getAnyInitializer() ||
-        VD->hasDefinition() == VarDecl::DeclarationOnly)
-      return;
-  } else if (EndOfTU) {
-    return;
-  }
-  Analyzer(S, VD, nullptr, nullptr).checkGlobal(VD);
 }

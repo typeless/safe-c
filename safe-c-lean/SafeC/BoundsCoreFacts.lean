@@ -83,6 +83,39 @@ theorem Cond.terminated_apart {st : St} {p : Opd} {x lo hi y z : Int} {v : Val} 
   refine Cond.terminated_at (y := y) (by cases p <;> simpa [Opd.eval, St.store] using hp) hlo hx hy ?_
   simp [St.store, updI, Ne.symm hz, h0]
 
+/-- `apart p q` holds exactly where no cell is within both bounds: pointers into two slots, or into a slot and
+into what the caller or a global holds, have it by `Layout`. -/
+theorem Cond.apart_iff {st : St} {p q : Opd} :
+    (Cond.apart p q).eval st = true ↔ ∀ y, (p.eval st).Meets y → ¬ (q.eval st).Meets y := by
+  simp only [Cond.eval]
+  cases hp : p.eval st with
+  | int z => simp [Val.Meets]
+  | ptr x lo hi =>
+    cases hq : q.eval st with
+    | int z => simp [Val.Meets]
+    | ptr x' lo' hi' =>
+      simp only [decide_eq_true_eq, Val.Meets]
+      constructor
+      · intro h y hy hy'
+        omega
+      · intro h
+        apply Classical.byContradiction
+        intro hn
+        have := h (max lo lo') (by omega)
+        omega
+
+/-- A store through `p`, in bounds, leaves the 0 a terminated `q` names where the caller checked the two apart. -/
+theorem Cond.terminated_through_apart {st : St} {p q : Opd} {x lo hi x' lo' hi' y : Int} {v : Val}
+    (hp : p.eval st = .ptr x lo hi) (hq : q.eval st = .ptr x' lo' hi') (ha : (Cond.apart p q).eval st = true)
+    (hx : lo ≤ x) (hx' : x < hi) (hlo : lo' ≤ x') (hy : x' ≤ y) (hy' : y < hi') (h0 : st.mem y = .int 0) :
+    (Cond.terminated q).eval (st.store x v) = true := by
+  refine Cond.terminated_apart hq hlo hy hy' h0 ?_
+  intro e
+  have := Cond.apart_iff.mp ha x
+  rw [hp, hq] at this
+  simp only [Val.Meets] at this
+  omega
+
 /-- An offset of a pointer that is not null and whose bounds hold it differs from the null pointer, and two
 offsets of one address are equal exactly when the addresses are. -/
 theorem one_origin {a x y : Int} : a + x = a + y ↔ x = y := by

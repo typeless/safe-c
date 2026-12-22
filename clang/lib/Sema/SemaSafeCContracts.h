@@ -155,6 +155,18 @@ namespace safec {
 /// The same local, or the same path of fields from one.
 bool sameLValue(const Expr *A, const Expr *B);
 
+/// What an initializer list gives one array element: the value of Init, or
+/// Byte where Init is an #embed, which covers more than one element.
+struct ListedElement {
+  const Expr *Init = nullptr;
+  std::optional<unsigned> Byte;
+};
+/// The elements of the array that List writes out, in order.
+llvm::SmallVector<ListedElement, 8> listedElements(const InitListExpr *List);
+
+/// FD has a 'restrict' parameter, and Safe C sees every call of it.
+bool hasCheckedRestrict(const FunctionDecl *FD);
+
 struct CLeaf {
   enum Kind : uint8_t { None, Param, Field, Result, Each, Local } K = None;
   unsigned Idx = 0;
@@ -187,6 +199,12 @@ struct CCmp {
 };
 
 using CCond = llvm::SmallVector<CCmp, 2>;
+
+/// Every comparison of C is true of the values ValueOf gives its operands; one
+/// with an operand of no known value is not.
+bool satisfies(
+    const CCond &C,
+    llvm::function_ref<std::optional<llvm::APInt>(const CLeaf &)> ValueOf);
 
 /// Where a contract is written: a declaration, or a function type that holds
 /// one.

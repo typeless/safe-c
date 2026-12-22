@@ -198,8 +198,8 @@ suggests a form that cannot, `if (n < 4 || off > n - 4)`.
 - `_Post`: each `return` proves it, with `return` the returned value after
   conversion to the result type and each parameter its value at entry. A
   parameter a `_Post` names may not be assigned, incremented or have its
-  address taken in the body, so that holds; reaching the end of the body
-  without a return is an error. After a call the result is a new value, and
+  address taken in the body, so that holds; `return;` and the end of the body
+  prove it too. After a call the result is a new value, and
   the argument values are recorded as they were at the call (the call may
   change what an argument expression reads); the atoms relate them, and the
   variable the result is stored in carries them. A call through a pointer

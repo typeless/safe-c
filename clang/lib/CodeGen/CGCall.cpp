@@ -3724,7 +3724,7 @@ void CodeGenFunction::EmitFunctionProlog(const CGFunctionInfo &FI,
         }
 
         // Set 'noalias' if an argument type has the `restrict` qualifier.
-        if (Arg->getType().isRestrictQualified())
+        if (Arg->getType().isRestrictQualified() && !getLangOpts().SafeC)
           AI->addAttr(llvm::Attribute::NoAlias);
       }
 
