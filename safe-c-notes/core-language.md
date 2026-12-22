@@ -3030,6 +3030,17 @@ Census of both against the const-table commit: 55 lost keys gone in each
 ownership mode, none new, one gained (`(q ? q : "x")` for a null q, in a
 program both provers reject). CPU over the sample: +3.1%.
 
+Null moved, 2026-12-22. A wrong proof, found by pair review: after
+`int *q = 0; if (n) q = a + 4;`, `(0, q) - 4` was null or in bounds
+because its offset was 0, but where q is null the step gives null moved
+by -4 elements, which passes a null test, and `r[0]` was proven. The
+value that may be null inferred null's own movement from the pointer's
+offset, and a join of null with a pointer at another offset breaks that.
+`MaybeNull` now holds the movement (`FromNull`), 0 at a join, and a step
+adds to it. The same value now proves `q ? q[-4] : 0`. The nullability
+check also misses the arithmetic behind `(0, q)`. Lit
+safe-c-core-null-moved.c.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with

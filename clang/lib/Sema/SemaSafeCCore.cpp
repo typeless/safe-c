@@ -3379,14 +3379,16 @@ struct Product {
 /// c9: a pointer that has Bounds where the state shows one of the Guards
 /// non-null, each a term that is null exactly when the pointer at offset 0
 /// is (a `narrow` keeps its pointer's address); elsewhere it is null moved by
-/// Bounds' offset, so only at offset 0 is it null or in Bounds, and only
-/// there does its null test tell its Guards.
+/// FromNull, so only where that is 0 is it null or in Bounds, and only there
+/// does its null test tell its Guards. A join of null and a pointer at offset
+/// 4 has FromNull 0 and offset 4.
 struct MaybeNull {
   PointerValue Bounds;
   llvm::SmallVector<unsigned, 2> Guards;
+  Interval FromNull;
   bool nullOrInBounds() const {
-    return Bounds.Offset.Lo && Bounds.Offset.Hi && Bounds.Offset.Lo->isZero() &&
-           Bounds.Offset.Hi->isZero();
+    return FromNull.Lo && FromNull.Hi && FromNull.Lo->isZero() &&
+           FromNull.Hi->isZero();
   }
 };
 
@@ -4251,7 +4253,7 @@ private:
       if (std::optional<PointerValue> P = boundsOf(St, It->second)) {
         if (St.NotZero.count(V))
           return *P;
-        return MaybeNull{std::move(*P), {V}};
+        return MaybeNull{std::move(*P), {V}, exactly(llvm::APInt(ProofBits, 0))};
       }
     if (!L && !H &&
         (isName(V) || !std::holds_alternative<Interval>(Values[V - 1])))
@@ -4673,7 +4675,9 @@ private:
         Sum.OffsetTerms.push_back(*T);
       }
       if (M) {
-        V = MaybeNull{std::move(Sum), M->Guards};
+        V = MaybeNull{std::move(Sum), M->Guards,
+                      Forward ? add(M->FromNull, *B)
+                              : subtract(M->FromNull, *B)};
       } else {
         V = std::move(Sum);
       }
@@ -4986,7 +4990,7 @@ private:
       define(I.Result, std::move(Narrowed));
       return;
     }
-    MaybeNull Guarded{std::move(Narrowed), M->Guards};
+    MaybeNull Guarded{std::move(Narrowed), M->Guards, M->FromNull};
     Guarded.Guards.push_back(I.Result.Id + 1);
     define(I.Result, std::move(Guarded));
   }
@@ -5169,7 +5173,7 @@ private:
         if (std::holds_alternative<PointerValue>(Values[R]))
           Values[R] = std::move(*P);
         else
-          Values[R] = MaybeNull{std::move(*P), {R + 1}};
+          Values[R] = MaybeNull{std::move(*P), {R + 1}, exactly(llvm::APInt(ProofBits, 0))};
       } else
         sizeHeld(B->Pointer, B->Size);
       return;
@@ -5792,7 +5796,7 @@ private:
     if (!H)
       return std::nullopt;
     if (MayBeNull)
-      return Value(MaybeNull{std::move(*H), {N}});
+      return Value(MaybeNull{std::move(*H), {N}, exactly(llvm::APInt(ProofBits, 0))});
     return Value(std::move(*H));
   }
 
