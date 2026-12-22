@@ -3806,9 +3806,9 @@ static_assert(65 - __builtin_clzll(LargestObjectBytes) <= FactBits,
 /// proven verdict; also the most block runs, counted in passes, that the loop
 /// visits take before the passes start.
 constexpr unsigned MaxSweeps = 64;
-/// A loop head's changes after which a fact its widening drops stays dropped,
-/// where before the facts left may state it again with a greater bound.
-constexpr unsigned MaxRestated = 16;
+/// How often a loop head's widening may drop a fact that the facts left then
+/// state again with a greater bound; dropped once more, it stays dropped.
+constexpr unsigned MaxRestated = 4;
 
 /// The most nested steps of design 13's linear proof (an expansion, a
 /// question whether a numbered term wraps, a substitution of a bound) before
@@ -4273,6 +4273,9 @@ class Prover {
   /// For each loop head, the pairs its widening kept a bound of that the state
   /// before did not have: once each, so that the visits end.
   std::vector<std::set<uint64_t>> Entered;
+  /// For each loop head, how often a pair's bound its widening dropped was
+  /// stated again.
+  std::vector<llvm::DenseMap<uint64_t, unsigned>> Dropped;
   /// Design 15's E1: in the block being run, the comparison X Kind Y + By each
   /// register holds the value of, 1 where it holds and 0 where not, while its
   /// operands are unchanged.
@@ -4304,7 +4307,8 @@ public:
         In(F.Blocks.size()), Changes(F.Blocks.size()), Preds(F.Blocks.size()),
         LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
-        Apart(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()), Sem(Sem) {
+        Apart(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()),
+        Dropped(F.Blocks.size()), Sem(Sem) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -8167,7 +8171,7 @@ private:
   /// where both hold it, else B's name; a fact keeps Old's bound where New's is
   /// as tight or tighter, and a fact that weakened rises to the next threshold
   /// for its two variables, or is dropped (and, where two facts each state the
-  /// other again from a third, stays dropped after MaxRestated changes).
+  /// other again from a third, stays dropped after MaxRestated times).
   State widenAt(unsigned B, const State &Old, State New) {
     State Before = Old;
     for (const auto &[Name, Was] : NewlyNamed)
@@ -8232,8 +8236,8 @@ private:
       for (uint64_t K : Gone)
         Now.erase(K);
       closeFacts(Now);
-      if (Changes[B] > MaxRestated)
-        for (uint64_t K : Gone)
+      for (uint64_t K : Gone)
+        if (Now.count(K) && ++Dropped[B][K] > MaxRestated)
           Now.erase(K);
     };
     Widen(New.Bounds, Before.Bounds);

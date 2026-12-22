@@ -838,7 +838,8 @@ counter-design taken), on top of increment 1:
   new entry: in a sweep an inner head joined the back arm computed
   under the outer index's previous value, and the hull dropped the
   index's bound (wc.c `argv[i]`). Visits stop after as many block runs
-  as 64 sweeps; the sweeps then run as before, and the states are
+  as 64 sweeps (a loop's facts settle by the rule for repeated changes,
+  2026-12-22, before that); the sweeps then run as before, and the states are
   final only after a sweep that changes nothing. Each outer pass
   visits its inner loops again, so the visits' cost grows with nesting
   depth (fz-14-3.c `main` reaches the cap and is left to the sweeps).
@@ -2304,7 +2305,7 @@ covers it, or with the gap stated beside the verdict it gives.
 | `narrow` to a term's held size | `narrow r p n` with `.boundsOrNull p n` | `step_narrow_boundsOrNull` | the held size is SizedBy's record of an earlier `assume bounds_or_null(p, n)`, kept until p's term or n is redefined |
 | `call` with a row | `call r f args` with `.ext impl`, `impl` writing only W | `step_call_frame` | W for `writes errno`: p's block, the allocator's state, errno; that a kept place is outside W is trusted link 3a, link 3b (errno's region, ownership on) and link 6's call row; W for `writes args(T)`: the objects the arguments `_Writes` and `_WritesZero` name point into, as T; that a kept invariant field is outside W is link 6, design 14, and that the callee writes only W is link 6 for a library's `_Writes`, `checkWrites` for a program's (design 18) |
 | `assume terminated_or_neg(p, r)` after `snprintf` | `.terminatedOrNeg p r` | `assume`; `Cond.terminatedOrNeg_nonneg` gives `.terminated p` where `0 <= r`; `Cond.terminatedOrNeg_frame` keeps it where p, r and p's window are unchanged | the prover records it under p's slot and keeps it across a store or call it shows writes no byte of the slot; that no other pointer reaches the slot is link 6, design 20 (BoundsCoreTerminated.lean: `snprintfQ_ok` with the test of r, `snprintfQ_unguarded_rejected` without) |
-| `store` of a constant 0 into a local array, its bounds proven | `store a (.lit 0)`, then `.terminatedOrNeg p (.lit 0)` for p at the array's start | `Cond.terminatedOrNeg_store_zero`; `terminatedOrNeg_nonneg` with `0 <= 0` gives `.terminated p` | the prover records `Stored` under the slot; a store into the slot, `writes(any)`, and a typed `_Writes` row erase it, design 21 |
+| `store` of a constant 0 into a local array, its bounds proven | `store a (.lit 0)`, then `.terminatedOrNeg p (.lit 0)` for p at the array's start | `Cond.terminatedOrNeg_store_zero`; `terminatedOrNeg_nonneg` with `0 <= 0` gives `.terminated p` | the prover records `Stored` under the slot; a store into the slot, `writes(any)`, and a typed `_Writes` row erase it, design 21; since design 31 the record is the 0's offset, and only a store that may reach that offset erases it |
 | `mul` by a constant `k >= 1` | `x - r <= 0` for `x >= 0` without wrap | `op_mul_scaled_ge` | the lo/hi bounds read from the state |
 | `add` of two registers | `r - x` within y's bounds, `r - y` within x's, without wrap | `op_add_exact` | the lo/hi bounds read from the state |
 | `ne` edge of an integral `cond_br` | `x - y <= -1` where `x - y <= 0` holds | `ne_le_lt` | the edge's `x ≠ y` is `Cond.ne` under `run`'s `cond_br` (BoundsCore.lean:131, :242); no lemma joins the edge to `ne_le_lt` |
@@ -3220,6 +3221,76 @@ and the full 11 in the last run, which decides the verdict. A search also
 stops where no branch of it met the step limit, keeps each sum it proved
 exact, and reads only the facts on numbered terms.
 
+A bound was a 256-bit integer with storage of its own, so a copy of a state
+allocated once for each fact. A bound is now two words held in the fact, the
+closure is one pass over an index of the variables, and the old facts on the
+registers a block defines are dropped once at its start. Against build d85,
+CPU over 624 jobs went from +50% to +8%. The two closures gave the same facts
+in 340,394 calls.
+
+A loop whose facts did not settle, 2026-12-22. In safe-c-std's sort.c, the
+widening dropped `i`'s bound, the closure stated it again through `argc` with
+a bound 2^32 greater, and the reverse on the next visit, up to the visit
+limit; `main` then had no proof. A loop's head now lets the closure state a
+dropped fact again 4 times; dropped once more, the fact stays dropped. The
+facts are then not closed, which can lose a proof and adds none. The sums of
+safe-c-core-sum.c need 3 times. The first rule counted all changes at the
+head, up to 16: review round 160 found a generated function with three
+nested loops that took 3.4 s, and takes 1.3 s with the count for each fact
+(0.2 s in d158, which states fewer relations at a join). Lit
+safe-c-core-settle.c.
+
+The lost keys left with ownership on, 2026-12-22 (d165, 10,856 jobs in each
+mode). 306 keys are lost, 267 of them in functions that another check's error
+rejects. The other 39 each have a cause, and none blocks the removal:
+- The old proof is wrong (decision of 2026-12-17), 14 keys: `n` in
+  safe-c-contracts-reject.c:56, a parameter assigned before its `_Post`;
+  y-04.c, `f(p, (p = o, free(o), 1))`, whose arguments have no order;
+  a10_at16.c, a8_null12.c and a8_null13.c, a null pointer read;
+  a7_vla5.c, the size of a VLA type after its variable changed; and four in
+  the cJSON port, counted once more in its tests, now changed in the port:
+  a buffer of 0 bytes passed as one element, and an offset taken as below
+  a length with no test.
+- Another Safe C check rejects the program (decision of 2026-12-17), 25
+  keys: the 11 other attack4/rest programs and t103.c, a global any thread can change;
+  s05 and s06, a redeclaration that adds a promise; w2/b25.c and w3/c018.c,
+  each in two sets, a struct with a flexible array inside another;
+  safe-c-opaque-local.c, arithmetic on an incomplete type;
+  safe-c-unannotated-libc-pointers.c, an index into a pointer to one
+  element; safe-c-cast-atomic.c, a cast to an atomic type; and
+  parson_core.c, four keys, a field read after a call that may set it null.
+  That file has a syntax error, which hides the null check's errors: lines 1
+  to 65 alone give them at the same places.
+
+Two faults of the `restrict` check, found by review round 160; both let -O2
+change what an accepted program prints. A later declaration could add
+`restrict` to a parameter, after a call that was not checked: refused now, as
+the other promises are (safe-c-restrict-redecl.c). Open: the check compares a
+call's arguments with each other alone, so `h(&g)` is accepted where `h`
+writes the global `g` by name through no parameter. The check moves out of
+SemaSafeCBounds.cpp before that file goes, and should be corrected then.
+
+One gained key is in safe-c-static-bounds-reject.c, `*op++`: `ip - anchor` is
+always 1 there, so the branch `litLength >= 15` never runs. The test's
+expected error goes when the old prover does.
+
+The gained keys, 2026-12-22 (d165, ownership on). 28,115 keys in 703
+programs, each of which the old prover rejects. 27,327 are in the 318
+generated fz programs of attack4/own: a member read or a pointer to one
+element through one of about ten struct pointers in one long `main`. They
+were not checked one by one against Lean; the rules that prove them are the
+table's below, and the keys were tested as follows. The 666 corpus programs
+were built without Safe C and run with ASan and UBSan, going on after an
+error: 658 built. A wrong proof would show as an error at a gained key that
+no earlier unproven check explains. 24 programs have such an error; in
+17 of them an earlier check fails in the new prover too, and the other seven
+are rejected by another rule or by a second unproven check on the same
+access. 36 programs have an error only at places with a gained key. In 32 of
+them the ownership check or another check still gives an error; the other
+four (spatial/p/gen/g0044, g0064, g1167 and w7/g154) are accepted at the
+switch and run with no error. Limits: a program runs with one input, and the
+37 jobs from the ports and the tests were not run this way.
+
 Surface comparison, 2026-12-20 (design 27, trigger (c): how a field place
 names its struct). Candidates: A, a `Parent` pointer beside the
 `Invariant` pointer; B', one `FieldDecl`, the invariant test made at each
@@ -3423,7 +3494,8 @@ gained keys and errors unchanged. Lean: `terminatedOrNeg_nonneg`,
 `terminatedOrNeg_frame`, and BoundsCoreTerminated.lean's `snprintfQ_ok`
 and `snprintfQ_unguarded_rejected`.
 
-Design 21, 2026-12-19 (a stored 0): a store of a constant 0 through an
+Design 21, 2026-12-19 (a stored 0; design 31 replaces `Stored` by the 0's
+offset): a store of a constant 0 through an
 address from one slot, with the store's own `bounds` proven (which is
 the lemma's hypothesis that the stored cell lies in p's window, and
 which an `__unsafe` store does not check), records `Stored` under the slot, beside design
