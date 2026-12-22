@@ -1174,7 +1174,7 @@ A forge's bounds (review round 66): `__unsafe_forge_bidi_indexable(T *,
 a, 4)` lowered as `assume bounds(a, 4) unsafe` on a's own register, and
 `assumeBounds` leaves a register that already has a value alone, so
 the forged pointer kept a's whole object and `q[3]` was proven where
-the run traps. A forge now lowers as an unknown call on a, followed
+the run traps. A forge now lowers as a call on a that writes nothing, followed
 by `assume bounds(r, 4) unsafe` on the call's result, so its pointer
 has exactly the stated bounds, narrower or wider than the object; a
 `__single` forge assumes one pointee, and a forge with neither
@@ -2281,7 +2281,8 @@ covers it, or with the gap stated beside the verdict it gives.
 | C++ core | Lean | Rule | Gap |
 |---|---|---|---|
 | `slot` of a fixed-size slot | `slot r s` | `slot` (needs `s < nslots`) | none |
-| `slot` of a computed-size slot (VLA) | none | none | slots have one size, fixed per function |
+| `slot` of a computed-size slot (VLA) | none | `array_bytes`: the count tested at the declaration gives the slot's bytes with no wrap | slots have one size, fixed per function |
+| `check room(p, n)` | `.check (.room p n)` | `Cond.bounds_room`, `Cond.null_room` | none |
 | `global` | `global r g` | `global` | none |
 | `op` add, sub, mul | `op r .add/.sub/.mul` | `op`, `opExact` (add) | one width: Lean's `wrap` has no type, signedness or size |
 | `op` rem by a divisor of at least 1 | `op r .rem` (C's `%`, `Int.tmod`; a divisor of 0 is UB) | `op`, `op_rem_lt`: `r - y <= -1`, and `0 <= r <= x` where `0 <= x` | one width, as add |
@@ -3157,6 +3158,67 @@ division (`n/2`), a pointer stepped in a counted loop, a shift's range, a
 loop bounded by `size - 1`, an element of a call's result (`f().a[i]`),
 `strlen(p) + 1` as a size, a `__ended_by` call other than `f(a, a + n)`
 on an array, and a step back by a variable.
+
+Where a pointer comes from, 2026-12-22 (design 30). A pointer's facts were
+an offset interval and a size, so `end - p` and `p < end` said nothing of
+`p` unless both were steps from one register. A pointer value now names its
+origin, the address its offsets count from, and two pointers of one origin
+are compared by their offsets (Lean `pointer_order`, `pointer_difference`,
+`one_origin`). A join of pointers with different origins makes one of its
+own. An offset may be stated from another offset (`q = p + n`), so a test on
+one bounds the other (`below_end`, `above_start`), and a difference is at
+most what its operands' limits give (`difference_most`). A pointer given
+bounds narrower than its object's keeps its address: without that,
+`q != a` with `q = a + 4` was taken to be false and the code after it was
+not checked (safe-c-core-narrow-origin.c). Comparisons with
+`__builtin_get_pointer_lower_bound` and the upper one read the bounds
+themselves (safe-c-core-pointer-compare.c).
+
+Where a terminator is, 2026-12-22 (design 31). Designs 20 and 21 recorded
+that a slot holds a 0 somewhere, and a store in the slot dropped it. The 0's
+offset is now recorded with its origin, so a store kept apart by its offset
+leaves it, a loop that has not passed it may take one more step, and
+`strlen` gives an offset that is in bounds with no 0 before it (Lean
+`Cond.terminated_at`, `strLen_reads`). A call keeps it where the call writes
+nothing it reaches: a `restrict` parameter's object is apart from the other
+arguments' by the check at each call (`Cond.terminated_apart`); with
+ownership on, a function of the program with a plain result and pointers to
+plain data alone keeps no copy of an argument, and one with a `const`
+pointee and result does not write it. Lit safe-c-core-terminator.c,
+-terminator-calls.c, -string-step.c.
+
+Variable length arrays, 2026-12-22. A slot's size may be a value of the
+run. The driver already tested the count to be at least 1; a count over
+`2^61 / size of an element` passed, and `int a[(1ull << 62) + 1]` made an
+array of 4 bytes that both provers took to hold every index. Code
+generation now tests that limit too, and the core assumes what the tests
+give (`array_bytes`). Lit safe-c-core-vla-bounds.c, CodeGen
+safe-c-vla-size.c.
+
+A pointer to a struct that ends in a counted array, given bounds by the
+count, spans the fields before the array and its elements, or is null (Lean
+`flexible_span`); it had no bounds before, so `p->n` after
+`p = make(4)` was lost. Lit safe-c-core-flexible-made.c.
+
+An index that starts as a constant, 2026-12-22. `best = 0` before a loop
+that assigns `best = i` lost `best < n`: neither arm of the join states a
+relation, one having `best <= 0` and `n >= 1` and the other `best <= 1` and
+`n >= 2`. The census had no such program; a set of 109 short functions
+written for this did, in the index of the greatest element, the write index
+of a compaction and the last index seen. Where a join's arm holds a
+constant, the join now also takes the bound each arm's two constant limits
+give (Lean `through_zero`, `join_bound`), for the values a branch compares
+and those the join itself renames, and only where both limits differ between
+arms. A widening keeps a relation that the old state's limits imply for a
+value that was a constant there. Lit safe-c-core-best-index.c.
+
+What the search costs, 2026-12-22. In zlib's inffast.c, 44 linear searches
+that failed used all of the 16384 forms while the loops' states were still
+changing. A check not proven then is assumed as a failed one is, so such a
+search decides nothing: before the states are final a check gets 4 steps,
+and the full 11 in the last run, which decides the verdict. A search also
+stops where no branch of it met the step limit, keeps each sum it proved
+exact, and reads only the facts on numbered terms.
 
 Surface comparison, 2026-12-20 (design 27, trigger (c): how a field place
 names its struct). Candidates: A, a `Parent` pointer beside the
