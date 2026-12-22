@@ -85,6 +85,8 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
 /// No object holds more bytes, the old prover's premise for a counted
 /// parameter's count (SemaSafeCBounds.cpp's entry facts).
 constexpr uint64_t LargestObjectBytes = uint64_t(1) << 61;
+/// The most elements an initializer's check of 'field[]' reads one by one.
+constexpr uint64_t MostElementsChecked = 64;
 
 class Lowering {
   Sema &S;
@@ -2007,8 +2009,14 @@ private:
         Store{T.getUnqualifiedType(), A,
               Unsequenced.Stores.count(UO) ? unsequencedValue(UO, T, New) : New,
               writtenWithin(Sub)});
-    emitWriteChecks(UO, Sub);
+    emitWriteChecks(UO, Sub, storedBy(UO, New));
     return UO->isPrefix() ? New : Old;
+  }
+
+  /// The value Write stores: V, but for an unsequenced store.
+  std::optional<Operand> storedBy(const Expr *Write, Operand V) const {
+    return Unsequenced.Stores.count(Write) ? std::nullopt
+                                           : std::optional(std::move(V));
   }
 
   void checkTerminatedStep(Operand P, QualType PtrT, const Expr *E) {
@@ -2027,11 +2035,13 @@ private:
 
   /// The checks a write to L brings, as the old prover's proveFieldWrite
   /// and proveElementWrite: the _Invariant atoms that name the field L
-  /// writes, of the object after the write.
-  void emitWriteChecks(const Expr *Write, const Expr *L) {
+  /// writes, of the object after the write. Stored is the value the write
+  /// stores, where the lowering has it.
+  void emitWriteChecks(const Expr *Write, const Expr *L,
+                       std::optional<Operand> Stored = std::nullopt) {
     if (const MemberExpr *ME = invariantArray(L)) {
       const auto *FD = cast<FieldDecl>(ME->getMemberDecl());
-      Operand New = load(L->getType(), lower(L), src(Write));
+      Operand New = Stored ? *Stored : load(L->getType(), lower(L), src(Write));
       for (Cond &C : conjuncts(atomsNaming(FD, true),
                                Names{{},
                                      std::nullopt,
@@ -2116,22 +2126,39 @@ private:
       checkUnexpressed(K, E);
       return;
     }
-    llvm::SmallVector<const Expr *, 2> Conds;
+    auto Check = [&](llvm::ArrayRef<const Expr *> Conds,
+                     std::optional<ElementValue> Element) {
+      for (Cond &C : conjuncts(
+               Conds, Names{{}, std::nullopt, A, false, std::move(Element)},
+               Polarity::Check))
+        check(std::move(C), K, E);
+    };
+    llvm::SmallVector<const Expr *, 4> Whole;
     for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
-      Conds.push_back(At->getCond());
-    for (Cond &C :
-         conjuncts(Conds, Names{{}, std::nullopt, A, false, std::nullopt},
-                   Polarity::Check))
-      check(std::move(C), K, E);
+      Whole.push_back(At->getCond());
+    Whole = atomsOf(Whole);
+    for (const FieldDecl *FD : RD->fields()) {
+      const auto *CAT = Ctx.getAsConstantArrayType(FD->getType());
+      if (!CAT || !safeCIsInvariantEachField(Ctx, FD) ||
+          CAT->getZExtSize() > MostElementsChecked)
+        continue;
+      llvm::SmallVector<const Expr *, 4> Each = atomsNaming(FD, true);
+      llvm::erase_if(Whole, [&](const Expr *Atom) {
+        return llvm::is_contained(Each, Atom);
+      });
+      QualType ET = CAT->getElementType();
+      Operand Array = fieldAddress(A, FD, src(E));
+      for (uint64_t I = 0; I < CAT->getZExtSize(); ++I)
+        Check(Each,
+              ElementValue{
+                  FD, load(ET, elementAddress(Array, ET, I, src(E)), src(E))});
+    }
+    Check(Whole, std::nullopt);
   }
 
-  /// Conds split at each '&&', one condition for each conjunct: an integer
-  /// comparison as itself, any other conjunct as its truth. A conjunct the
-  /// core does not express is, for a check, a havoc value that is not 0, and
-  /// is left out of an assume. Each holds where the conjunction does, and
-  /// together they imply it.
-  llvm::SmallVector<Cond, 4> conjuncts(llvm::ArrayRef<const Expr *> Conds,
-                                       const Names &N, Polarity P) {
+  /// Conds split at each '&&'.
+  static llvm::SmallVector<const Expr *, 4>
+  atomsOf(llvm::ArrayRef<const Expr *> Conds) {
     llvm::SmallVector<const Expr *, 4> Atoms;
     std::function<void(const Expr *)> Split = [&](const Expr *E) {
       E = E->IgnoreParens();
@@ -2145,8 +2172,18 @@ private:
     };
     for (const Expr *C : Conds)
       Split(C);
+    return Atoms;
+  }
+
+  /// Conds split at each '&&', one condition for each conjunct: an integer
+  /// comparison as itself, any other conjunct as its truth. A conjunct the
+  /// core does not express is, for a check, a havoc value that is not 0, and
+  /// is left out of an assume. Each holds where the conjunction does, and
+  /// together they imply it.
+  llvm::SmallVector<Cond, 4> conjuncts(llvm::ArrayRef<const Expr *> Conds,
+                                       const Names &N, Polarity P) {
     llvm::SmallVector<Cond, 4> All;
-    for (const Expr *A : Atoms) {
+    for (const Expr *A : atomsOf(Conds)) {
       const auto *BO = dyn_cast<BinaryOperator>(A);
       if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
           BO->getLHS()->getType()->isIntegralOrEnumerationType() &&
@@ -2445,7 +2482,7 @@ private:
       copyLeaves(A, V, T, BO, writtenWithin(L));
     else
       emit(Store{T.getUnqualifiedType(), A, V, writtenWithin(L)});
-    emitWriteChecks(BO, L);
+    emitWriteChecks(BO, L, storedBy(BO, V));
     return isRecord(T) ? A : V;
   }
 
@@ -2507,7 +2544,7 @@ private:
                Unsequenced.Stores.count(CAO) ? unsequencedValue(CAO, T, New)
                                              : New,
                writtenWithin(L)});
-    emitWriteChecks(CAO, L);
+    emitWriteChecks(CAO, L, storedBy(CAO, New));
     return New;
   }
 

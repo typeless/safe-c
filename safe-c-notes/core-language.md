@@ -3064,6 +3064,13 @@ node for a call only: the temporary of any other struct value
 (`(0, s).a`) is a copy, and the lowering has the address of s. Lit
 safe-c-core-call-member.c.
 
+Element invariants of an initializer, 2026-12-22. An atom over `order[]`
+had no element at an initializer, so `{0}` was lost: each such atom is
+now checked at every element (at most 64), loaded after the stores. A
+store `s.order[1] = 2` loaded the element back through a narrowed
+address, which names no cell; the check takes the stored value. Lit
+safe-c-core-element-init.c.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with
