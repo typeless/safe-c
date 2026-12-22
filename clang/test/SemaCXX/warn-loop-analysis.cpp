@@ -341,3 +341,23 @@ void test2() {
     foo(a);
 }
 }
+
+// A continue in the head of a nested loop is one of the loop around it.
+void continue_in_nested_head(int c) {
+  for (int i = 0; i < c; i++) {
+    while (({ if (c > 3) continue; 0; })) {}
+    i++;
+  }
+  for (int i = 0; i < c; i++) {
+    do {} while (({ if (c > 3) continue; 0; }));
+    i++;
+  }
+  for (int i = 0; i < c; i++) {
+    for (; ({ if (c > 3) continue; 0; });) {}
+    i++;
+  }
+  for (int i = 0; i < c; i++) { // expected-note {{incremented here}}
+    while (c--) continue;
+    i++; // expected-warning {{variable 'i' is incremented both in the loop header and in the loop body}}
+  }
+}
