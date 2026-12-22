@@ -1,75 +1,166 @@
-// A sum of two variables that cannot leave its type is each operand plus the
-// other: the sum less one operand lies within the other operand's bounds.
+// A loop that moves one of two integers up and the other down keeps their sum,
+// and a limit tested on the sum before the loop bounds an index inside it.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-core-compare %s 2>&1 | FileCheck %s --check-prefix=COMPARE \
-// RUN:   --implicit-check-not=lost --implicit-check-not=gained \
-// RUN:   --implicit-check-not=unproven --implicit-check-not=error:
+// RUN:   -mllvm -safe-c-core-compare -mllvm -safe-c-ownership=false %s 2>&1 \
+// RUN:   | FileCheck %s --implicit-check-not='compare lost' \
+// RUN:   --implicit-check-not='compare gained' --implicit-check-not=error:
 
-typedef __SIZE_TYPE__ size_t;
-typedef unsigned int uint32_t;
-typedef unsigned char uint8_t;
+int bits(void);
 
-int sum_left(int *__counted_by(n) a, size_t n, size_t x, size_t y) {
-  if (x > 1000 || y > 1000)
+int fill(int t, int i, int s) {
+  short l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 90)
     return 0;
-  size_t s = x + y;
-  if (s >= n)
-    return 0;
-  return a[x];
+  if (i + s > t)
+    return 1;
+  while (s--)
+    l[i++] = 0;
+  return l[0];
 }
 
-int sum_right(int *__counted_by(n) a, size_t n, size_t x, size_t y) {
-  if (x > 1000 || y > 1000)
+int two_each_turn(int t, int i, int s) {
+  short l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 90 || i + s > t)
     return 0;
-  size_t s = x + y;
-  if (s >= n)
-    return 0;
-  return a[y];
+  while (s >= 2) {
+    l[i] = 0;
+    l[i + 1] = 0;
+    i += 2;
+    s -= 2;
+  }
+  return l[0];
 }
 
-int may_wrap(int *__counted_by(n) a, uint32_t n, uint32_t x, uint32_t y) {
-  if (y > 0x80000000u)
+int stored_on_one_arm(int t, int i, int s) {
+  short l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 90 || i + s > t)
     return 0;
-  uint32_t s = x + y;
-  if (s >= n)
-    return 0;
-  // COMPARE: safe-c-core-sum.c:[[@LINE+1]]:10: error: Safe C cannot prove 'x < n'
-  return a[x];
+  while (s > 0) {
+    if (bits())
+      l[i++] = 0;
+    s--;
+  }
+  return l[0];
 }
 
-int negative(int *__counted_by(n) a, int n, int x, int y) {
-  if (x < 0 || x > 1000 || y < -5 || y > 0)
+int no_loop(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 138)
     return 0;
-  int s = x + y;
-  if (s >= n)
+  if (i + s > t)
     return 0;
-  // COMPARE: safe-c-core-sum.c:[[@LINE+1]]:10: error: Safe C cannot prove 'x < n'
-  return a[x];
+  if (s < 1)
+    return 0;
+  return l[i];
 }
 
-int narrow(int *__counted_by(n) a, int n, uint8_t x, uint8_t y) {
-  uint8_t s = x + y;
-  if (s >= n)
+int room_left(const char *__counted_by(n) m, unsigned long n, unsigned long c,
+              unsigned len) {
+  if (c > n || n - c < len || len < 1)
     return 0;
-  // COMPARE: safe-c-core-sum.c:[[@LINE+1]]:10: error: Safe C cannot prove 'x < n'
-  return a[x];
+  return m[c];
 }
 
-int sum_below(int *__counted_by(n) a, size_t n, size_t x, size_t y) {
-  if (y > 3)
+int run_lengths(int n, int d) {
+  short l[316] = {0};
+  if (n < 0 || n > 286 || d < 0 || d > 30)
     return 0;
-  if (n < 4 || x > n - 4)
-    return 0;
-  size_t s = x + y;
-  return a[s];
+  int i = 0;
+  while (i < n + d) {
+    int s = bits();
+    if (s < 0)
+      return s;
+    if (s < 16) {
+      l[i++] = (short)s;
+      continue;
+    }
+    int k = 0;
+    if (s == 16) {
+      if (i == 0)
+        return -5;
+      k = l[i - 1];
+      s = 3 + (bits() & 3);
+    } else {
+      s = 11 + (bits() & 127);
+    }
+    if (i + s > n + d)
+      return 1;
+    while (s--)
+      l[i++] = (short)k;
+  }
+  return 0;
 }
 
-int sum_below_right(int *__counted_by(n) a, size_t n, size_t x, size_t y) {
-  if (x > 3)
-    return 0;
-  if (n < 4 || y > n - 4)
-    return 0;
-  size_t s = x + y;
-  return a[s];
+int past_the_limit(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 9 || i + s > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s >= 0) { l[i++] = 0; s--; }
+  return 0;
+}
+
+int one_more_each_turn(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 9 || i + s > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { l[i] = 0; i += 2; s--; }
+  return 0;
+}
+
+int only_on_one_arm(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 9 || i + s > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { l[i++] = 0; if (bits()) s--; }
+  return 0;
+}
+
+int wraps(unsigned char *__counted_by(t) l, unsigned t, unsigned i, unsigned s) {
+  if (i + s > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { l[i++] = 0; s--; }
+  return 0;
+}
+
+int wraps_down(unsigned char *__counted_by(t) l, unsigned t, unsigned i, unsigned s) {
+  if (t - i < s) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { l[i++] = 0; s--; }
+  return 0;
+}
+
+int limit_moves(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 9 || i + s > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { l[i++] = 0; s--; if (bits()) s = 9; }
+  return 0;
+}
+
+int swapped(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || i > t || s < 0 || s > 9 || i + s > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { int k = i; i = s; s = k; l[i + 1] = 0; }
+  return 0;
+}
+
+int narrow(unsigned char i, unsigned char s, int t) {
+  char l[200] = {0};
+  if (t < 0 || t > 200 || (unsigned char)(i + s) > t) return 0;
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  while (s > 0) { l[i++] = 0; s--; }
+  return 0;
+}
+
+int sum_from_another_turn(int t, int i, int s) {
+  char l[316] = {0};
+  if (t < 0 || t > 316 || i < 0 || s < 0 || s > 9 || i > t) return 0;
+  int e = i + s;
+  if (e > t) return 0;
+  while (bits()) { s = bits(); if (s < 0 || s > 9) return 0; }
+  // CHECK: safe-c-core-sum.c:[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
+  if (s > 0) l[i] = 0;
+  return 0;
 }

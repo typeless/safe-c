@@ -3103,6 +3103,30 @@ instruction can still read (`readable`): the block's live registers, what
 the arms' cells and conditional facts hold, and each variable that states
 one of these. Dropping a fact is sound.
 
+Sums a loop keeps, 2026-12-22 (design 29). `if (i + s > t) return;` before
+`while (s--) l[i++] = 0;` bounds `i` inside the loop only through
+`i + s`, which no turn changes. The core lost it twice: a comparison said
+nothing of the operands of a sum, and a join dropped every fact on a
+numbered term (design 13) over a cell it renamed. Now a comparison states
+`x - T <= -lo(y)` and `y - T <= -lo(x)` for each numbered sum `T = x + y`
+that does not wrap and that the comparison touches (Lean `sum_operand`),
+as design 13 did for a difference. And a join that renames an operand of
+a numbered term carries the term over its names, as design 28 carries an
+offset: an arm's operand is the arm's own numbered term plus the net
+constant step of the two operands, where the result is in the type's
+range (Lean `carried_sum`, `carried_difference`). An `add` with an
+operand that reads a constant is numbered too, for a loop entered with
+`i = 0`. `x <= T` stays stated where constants imply it, since widening
+drops the constants.
+
+Design attorney verdict: the first design (a record of each comparison's
+form, asked of every arm by the linear search) was over-built; the
+numbered term is the record, and a constant step needs no search. The
+step is read from the arm's two facts, not from the defining instruction,
+which may be an earlier visit's. Not covered: a step by a variable
+(`i += k; s -= k`), which the old prover rejects too, and an operand
+behind a conversion. CPU +5% over 624 jobs. Lit safe-c-core-sum.c.
+
 After a failed check, 2026-12-22. A check that did not pass taught the
 core nothing, so `rows[row][0]` gave a second lost key after the error on
 `rows[row]`. What follows a check runs only where it passed (Lean
