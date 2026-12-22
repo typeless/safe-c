@@ -59,7 +59,6 @@ void part_scaled(const int *__counted_by(len) p, size_t len, size_t from,
     return;
   if (n > len - from)
     return;
-  // COMPARE: compare lost bounds-check {{.*}}safe-c-core-linear.c:[[@LINE+1]]:3 'take4(p + from, n)'
   take4(p + from, n);
 }
 

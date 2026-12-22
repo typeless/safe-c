@@ -230,10 +230,11 @@ using Callee = std::variant<Direct, Indirect, Unknown>;
 /// own, and with them off Sema accepts `&errno` and `__error()`.
 enum class ErrnoAddress { Refused, Accepted };
 
-/// What a call writes besides the callee's own state: any memory, only errno
+/// What a call writes besides the callee's own state: nothing, not even that
+/// state (a forge, which only gives its pointer bounds), any memory, only errno
 /// (a _Writes that names nothing), or only what the arguments its _Writes
-/// names point to, as the types written there; each but the first believed for
-/// Why.
+/// names point to, as the types written there; the last two believed for Why.
+struct WritesNothing {};
 struct WritesAny {};
 struct WritesErrno {
   ErrnoAddress Address;
@@ -250,7 +251,8 @@ struct WritesObject {
   Operand Address;
 };
 using CallWrites =
-    std::variant<WritesAny, WritesErrno, WritesArgs, WritesObject>;
+    std::variant<WritesAny, WritesNothing, WritesErrno, WritesArgs,
+                 WritesObject>;
 
 /// r := call f(args).
 struct Call {
