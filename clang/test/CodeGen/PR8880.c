@@ -18,9 +18,9 @@ void pr8880_cg_1(int *iptr) {
 // CHECK: br label %[[INNER_INC:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_INC]]
 
-// break in 3rd expression of inner loop causes branch to end of inner loop
+// break in 3rd expression of inner loop causes branch to end of outer loop
 
-// CHECK: br label %[[INNER_END:[0-9A-Za-z$._]+]]
+// CHECK: br label %[[OUTER_END]]
 // CHECK: [[INNER_END]]
     }
 // CHECK: br label %[[OUTER_INC:[0-9A-Za-z$._]+]]
@@ -48,12 +48,12 @@ void pr8880_cg_2(int *iptr) {
 // CHECK: br label %[[INNER_INC:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_INC]]
 
-// continue in 3rd expression of inner loop causes branch to inc of inner loop
+// continue in 3rd expression of inner loop causes branch to inc of outer loop
 
-// CHECK: br label %[[INNER_INC]]
+// CHECK: br label %[[OUTER_INC:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_END]]
     }
-// CHECK: br label %[[OUTER_INC:[0-9A-Za-z$._]+]]
+// CHECK: br label %[[OUTER_INC]]
 // CHECK: [[OUTER_INC]]
 // CHECK: br label %[[OUTER_COND]]
 // CHECK: [[OUTER_END]]
@@ -71,10 +71,10 @@ void pr8880_cg_3(int *iptr) {
 // CHECK: br label %[[INNER_COND:[0-9A-Za-z$._]+]]
     for (j = 3 ; ({break; j;}); j++) {
 
-// break in 2nd expression of inner loop causes branch to end of inner loop
+// break in 2nd expression of inner loop causes branch to end of outer loop
 
 // CHECK: [[INNER_COND]]
-// CHECK: br label %[[INNER_END:[0-9A-Za-z$._]+]]
+// CHECK: br label %[[OUTER_END]]
 // CHECK: label %[[INNER_BODY:[0-9A-Za-z$._]+]], label %[[INNER_END:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_BODY]]
       *iptr = 7;
@@ -102,20 +102,20 @@ void pr8880_cg_4(int *iptr) {
 // CHECK: br label %[[INNER_COND:[0-9A-Za-z$._]+]]
     for (j = 3 ; ({continue; j;}); j++) {
 
-// continue in 2nd expression of inner loop causes branch to inc of inner loop
+// continue in 2nd expression of inner loop causes branch to inc of outer loop
 
 // CHECK: [[INNER_COND]]
-// CHECK: br label %[[INNER_INC:[0-9A-Za-z$._]+]]
+// CHECK: br label %[[OUTER_INC:[0-9A-Za-z$._]+]]
 // CHECK: label %[[INNER_BODY:[0-9A-Za-z$._]+]], label %[[INNER_END:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_BODY]]
       *iptr = 7;
 // CHECK: store i32 7,
-// CHECK: br label %[[INNER_INC]]
+// CHECK: br label %[[INNER_INC:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_INC]]
 // CHECK: br label %[[INNER_COND]]
     }
 // CHECK: [[INNER_END]]
-// CHECK: br label %[[OUTER_INC:[0-9A-Za-z$._]+]]
+// CHECK: br label %[[OUTER_INC]]
 // CHECK: [[OUTER_INC]]
 // CHECK: br label %[[OUTER_COND]]
 // CHECK: [[OUTER_END]]
@@ -133,7 +133,7 @@ void pr8880_cg_5(int x, int *iptr) {
 // CHECK: br label %[[INNER_COND:[0-9A-Za-z$._]+]]
     while(({ break; --y; })) {
 // CHECK: [[INNER_COND]]
-// CHECK: br label %[[INNER_END:[0-9A-Za-z$._]+]]
+// CHECK: br label %[[OUTER_END]]
 // CHECK: label %[[INNER_BODY:[0-9A-Za-z$._]+]], label %[[INNER_END:[0-9A-Za-z$._]+]]
 // CHECK: [[INNER_BODY]]
       *iptr = 7;
@@ -163,8 +163,8 @@ void pr8880_cg_6(int x, int *iptr) {
 // CHECK: br label %[[INNER_COND:[0-9A-Za-z$._]+]]
     } while(({ break; --y; }));
 // CHECK: [[INNER_COND]]
-// CHECK: br label %[[INNER_END:[0-9A-Za-z$._]+]]
-// CHECK: label %[[INNER_BODY:[0-9A-Za-z$._]+]], label %[[INNER_END]]
+// CHECK: br label %[[OUTER_END]]
+// CHECK: label %[[INNER_BODY]], label %[[INNER_END:[0-9A-Za-z$._]+]]
   }
 // CHECK: [[INNER_END]]
 // CHECK: br label %[[OUTER_COND]]
