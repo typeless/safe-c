@@ -3057,6 +3057,13 @@ pair with `y` too, for `i < n - 1` and `i + 1 < n`. The bound kept is
 the join's own, so soundness is the join's. Lit
 safe-c-core-difference.c.
 
+A call's array member, 2026-12-22. `f().a[i]` was lost: the lowering
+keeps the struct a call returns in a slot, and did not know the
+`MaterializeTemporaryExpr` around the call. It now reads through that
+node for a call only: the temporary of any other struct value
+(`(0, s).a`) is a copy, and the lowering has the address of s. Lit
+safe-c-core-call-member.c.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with

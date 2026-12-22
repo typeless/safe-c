@@ -1488,6 +1488,10 @@ private:
       return lowerMember(ME);
     if (const auto *CE = dyn_cast<CallExpr>(E))
       return lowerCall(CE);
+    if (const auto *MTE = dyn_cast<MaterializeTemporaryExpr>(E);
+        MTE && isRecord(E->getType()) &&
+        isa<CallExpr>(MTE->getSubExpr()->IgnoreParens()))
+      return lower(MTE->getSubExpr());
     if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
       if (!ExprSlots.count(CO))
         return unknownChildren(E);
