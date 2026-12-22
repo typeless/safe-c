@@ -3096,6 +3096,13 @@ both provers or this one alone rejecting: a step by 8 with a count by 1
 (`offset = 8 * i`, both), and a bound from `p < end` or a step by a
 variable (this one). Lit safe-c-core-pointer-loop.c.
 
+What a join keeps, 2026-12-22. Closing the facts costs more than their
+number, and a state kept every fact on every register ever defined, and
+copied them to each name. A join now keeps the facts on what a later
+instruction can still read (`readable`): the block's live registers, what
+the arms' cells and conditional facts hold, and each variable that states
+one of these. Dropping a fact is sound.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with

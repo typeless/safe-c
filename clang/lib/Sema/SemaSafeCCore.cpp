@@ -30,6 +30,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
 #include "clang/Sema/Sema.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
@@ -3835,6 +3836,8 @@ class Prover {
   std::map<std::pair<unsigned, unsigned>, std::optional<State>> Out;
   std::vector<llvm::SmallVector<unsigned, 2>> Preds;
   std::vector<bool> LoopHead;
+  /// The registers defined before each block that it or a later block uses.
+  std::vector<llvm::SmallVector<unsigned, 8>> LiveIn;
   std::optional<State> S;
   unsigned Cur = 0;
   bool Recording = false;
@@ -3867,7 +3870,7 @@ public:
         Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
         SlotsOf(NumRegs), Escaped(F.Slots.size()), HasNames(F.Blocks.size()),
         In(F.Blocks.size()), Changes(F.Blocks.size()), Preds(F.Blocks.size()),
-        LoopHead(F.Blocks.size()), Shifted(NumRegs), Entered(F.Blocks.size()) {
+        LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()), Shifted(NumRegs), Entered(F.Blocks.size()) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -3906,7 +3909,11 @@ public:
             LoopHead[Sc] = true;
         }
     findEscapes();
-    bool Ok = dominanceHolds(Order, Rank) && fixpoint(Order, Rank);
+    bool Ok = dominanceHolds(Order, Rank);
+    if (Ok) {
+      findLive(PostOrder);
+      Ok = fixpoint(Order, Rank);
+    }
     std::vector<Verdict> Verdicts;
     for (const Block &B : F.Blocks)
       for (const Instruction &I : B.Insts)
@@ -5639,6 +5646,125 @@ private:
     }
   }
 
+  void findLive(const std::vector<unsigned> &PostOrder) {
+    std::vector<llvm::BitVector> Live(F.Blocks.size(),
+                                      llvm::BitVector(NumRegs));
+    for (bool Changed = true; Changed;) {
+      Changed = false;
+      for (unsigned B : PostOrder) {
+        const Block &Bl = F.Blocks[B];
+        llvm::BitVector L(NumRegs);
+        for (unsigned Sc : successors(B))
+          L |= Live[Sc];
+        auto Use = [&](const Operand &O) {
+          if (const auto *R = std::get_if<Reg>(&O))
+            L.set(R->Id);
+        };
+        if (const auto *T = std::get_if<CondBr>(&Bl.Term)) {
+          Use(T->Condition.LHS);
+          Use(T->Condition.RHS);
+        } else if (const auto *T = std::get_if<Ret>(&Bl.Term); T && T->Value) {
+          Use(*T->Value);
+        }
+        for (const Instruction &I : llvm::reverse(Bl.Insts)) {
+          if (std::optional<Reg> R = result(I))
+            L.reset(R->Id);
+          for (const Operand *O : uses(I))
+            Use(*O);
+        }
+        if (L != Live[B]) {
+          Live[B] = std::move(L);
+          Changed = true;
+        }
+      }
+    }
+    for (unsigned B = 0; B < F.Blocks.size(); ++B)
+      for (unsigned R : Live[B].set_bits())
+        LiveIn[B].push_back(R);
+  }
+
+  /// The variables a block entered from Arms can still read: its live
+  /// registers, what Arms' cells and conditional facts hold, and each variable
+  /// that states one of these.
+  llvm::DenseSet<unsigned> readable(unsigned B,
+                                    llvm::ArrayRef<const State *> Arms) const {
+    llvm::DenseSet<unsigned> Out;
+    llvm::SmallVector<unsigned, 64> Work;
+    auto Add = [&](unsigned V) {
+      if (V != Zero && Out.insert(V).second)
+        Work.push_back(V);
+    };
+    auto AddTerm = [&](const Term &T) {
+      if (const auto *V = std::get_if<unsigned>(&T))
+        Add(*V);
+    };
+    auto AddBounds = [&](const PointerValue &P) {
+      for (const ScaledTerm &T : P.OffsetTerms)
+        AddTerm(T.T);
+      if (P.SizeTerm)
+        AddTerm(P.SizeTerm->T);
+    };
+    for (unsigned R : LiveIn[B])
+      Add(R + 1);
+    for (const State *A : Arms) {
+      for (const auto &Held : A->Cells)
+        AddTerm(Held.second);
+      for (const auto &Sized : A->SizedBy)
+        AddTerm(Sized.second);
+      for (const auto &Set : A->WhereNotZero)
+        Add(Set.first);
+      for (const GuardedLE &G : A->Guarded) {
+        Add(G.Guard);
+        AddTerm(G.LHS);
+        AddTerm(G.RHS);
+      }
+      for (const auto &Z : A->SlotZeros)
+        if (const auto *U = std::get_if<UnlessNegative>(&Z.second))
+          Add(U->Result);
+    }
+    while (!Work.empty()) {
+      unsigned V = Work.pop_back_val();
+      const Value *Known = nullptr;
+      if (isName(V)) {
+        if (auto It = NameValues.find(V); It != NameValues.end())
+          Known = &It->second;
+      } else if (V <= NumRegs) {
+        Known = &Values[V - 1];
+        if (Reads[V - 1])
+          AddTerm(*Reads[V - 1]);
+        if (Converted[V - 1])
+          AddTerm(*Converted[V - 1]);
+        if (Products[V - 1])
+          AddTerm(Products[V - 1]->Factor);
+        if (NumberedOf[V - 1])
+          Add(*NumberedOf[V - 1]);
+        if (Shifted[V - 1])
+          Add(Shifted[V - 1]->Source);
+      }
+      if (Known) {
+        if (const auto *P = std::get_if<PointerValue>(Known)) {
+          AddBounds(*P);
+        } else if (const auto *M = std::get_if<MaybeNull>(Known)) {
+          AddBounds(M->Bounds);
+          for (unsigned G : M->Guards)
+            Add(G);
+        }
+      }
+      if (auto It = NumberedOperands.find(V); It != NumberedOperands.end()) {
+        AddTerm(It->second.X);
+        Add(It->second.Y);
+      }
+      if (auto It = NumberedOver.find(V); It != NumberedOver.end())
+        for (unsigned N : It->second) {
+          const Numbered &Of = NumberedOperands.find(N)->second;
+          const auto *X = std::get_if<unsigned>(&Of.X);
+          if ((!X || Out.count(*X)) && Out.count(Of.Y))
+            Add(N);
+        }
+    }
+    return Out;
+  }
+
   /// Block B's state from its predecessors' edges: a cell whose arms hold the
   /// same operand keeps it; any other cell held on every arm holds B's name
   /// for it, which takes each arm's operand there. Facts on B's names from an
@@ -5653,6 +5779,8 @@ private:
       return std::nullopt;
     if (Arms.size() == 1 && !HasNames[B])
       return *Arms[0];
+    llvm::DenseSet<unsigned> Read = readable(B, Arms);
+    auto IsRead = [&](unsigned V) { return V == Zero || Read.count(V); };
     State J;
     struct Phi {
       unsigned Name;
@@ -5729,7 +5857,8 @@ private:
             const State &A = *St;
             Facts R;
             for (const auto &[K, C] : A.Bounds)
-              if (!boundToNameOf(B, factLeft(K)) &&
+              if (IsRead(factLeft(K)) && IsRead(factRight(K)) &&
+                  !boundToNameOf(B, factLeft(K)) &&
                   !boundToNameOf(B, factRight(K)))
                 R[K] = C;
             auto Put = [&](unsigned X, unsigned Y, const llvm::APInt &C) {
@@ -5741,6 +5870,8 @@ private:
             };
             auto Targets = [&](unsigned W) {
               llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2> T;
+              if (!IsRead(W))
+                return T;
               if (!boundToNameOf(B, W))
                 T.push_back({W, NoShift});
               for (const Phi &P : Joined)
