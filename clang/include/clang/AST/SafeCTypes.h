@@ -167,8 +167,9 @@ writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
 QualType writtenPointee(QualType AsWritten);
 
 /// Whether any bytes are a valid \p T: no pointers (bytes would forge one) and
-/// no _Bool (only 0 and 1 are valid, and code relies on it). \p VoidIsPlain:
-/// treat void (unknown memory) as plain.
+/// no _Bool (only 0 and 1 are valid, and code relies on it). An incomplete
+/// struct or enum may be either. \p VoidIsPlain: treat void (unknown memory) as
+/// plain.
 bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain = false);
 
 /// A store of type T may write a struct RD: T is or holds RD, or says

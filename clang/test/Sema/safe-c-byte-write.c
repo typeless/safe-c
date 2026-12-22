@@ -23,3 +23,13 @@ void f(struct S *s, struct S *t, struct Bytes *b, long *l, FILE *fp) {
   memset(s, 0x41, sizeof *s); // expected-error {{filling 'struct S', which holds pointers, can forge a pointer; fill with 0}}
   fread(s, sizeof *s, 1, fp); // expected-error {{reading bytes into 'struct S', which holds pointers}}
 }
+
+struct Later;
+void take(void *p);
+void g(struct Later *__sized_by(n) p, struct Later *__sized_by(n) q, size_t n) {
+  memset(p, 0, n);    // expected-error 1+ {{'struct Later' is not complete here}}
+  memcpy(p, q, n);    // expected-error 1+ {{'struct Later' is not complete here}}
+}
+void h(struct Later *p) {
+  take(p); // expected-error {{'struct Later' is not complete here}}
+}

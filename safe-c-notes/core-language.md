@@ -2530,8 +2530,9 @@ itself is the `term-assign` check's.
    function, at a parameter its `_Writes` names where the result holds
    no pointer, or, converted to a terminated pointer, at a parameter
    whose pointee is const where the result is no pointer to plain data
-   or void, and where no parameter of the function is a pointer to a
-   writable type that may hold a pointer (`strtol`'s `end`, a stream).
+   or an incomplete type, and where no parameter of the function is a
+   pointer to a writable type that may hold a pointer (`strtol`'s `end`,
+   a stream, an incomplete struct).
    The function holds no variably modified type: a size expression in
    one is evaluated and no AST child holds it (`va_arg`, a cast). The
    premise trusts that such a function keeps no pointer to that
@@ -2912,9 +2913,9 @@ never partly overlap, so a write changes a place only where the written
 object is the place or holds it. Pair round 138 found both clauses
 missing, each a fault in strlen: the analysis tested only the path's last
 field, so a write of `h`'s struct kept `h->np->name`; and `isPlainData`
-calls an incomplete struct plain, so a write through an opaque handle kept
-a pointer field in the analysis and in the core (`isPlainData` is
-unchanged at its other callers). Unions are
+called an incomplete struct plain, so a write through an opaque handle kept
+a pointer field in the analysis and in the core (its other callers:
+"Incomplete structs", below). Unions are
 outside the premise: Safe C refuses a member access on a union whose
 members have different types, so no pointer member of one is read. Lean,
 with no types on cells, cannot state it; it is a premise of link 6, beside
@@ -2960,6 +2961,31 @@ safe-c-nullability-typed-writes.c, safe-c-core-field-store.c
 `drops_pointer_incomplete`),
 safe-c-static-bounds-objects.c (`_Writes(out)`), safe-c-core-stdio-rows.c
 (`after_printf`).
+
+Incomplete structs, 2026-12-22. Three checks read a struct with no
+definition as one that holds nothing:
+- The allocators, in both provers: `struct P *p = malloc(8)` before
+  `struct P { long a[64]; };` passed, because there was no size to check,
+  and `p->a[63] = 5` then wrote outside the block (ran). malloc, calloc,
+  realloc, aligned_alloc and `alloc_size` functions now refuse an
+  incomplete struct as the result (`fresh_opaque`).
+- The conversion check let `long *` and `struct opaque *` convert to each
+  other without a cast under `-Wno-incompatible-pointer-types`; only casts
+  had `cast-incomplete` (`implicit_opaque`).
+- Design 20's walk admitted a library function that takes an opaque
+  handle: after `lib_attach(s, tmp, sizeof tmp)` the core proved tmp's
+  terminator across `lib_push(s, junk, 20)`, a gained key the old prover
+  does not have (`remove_attached`).
+The first two hold for an incomplete enum (a GNU extension) too: `enum E`
+defined later with a 64-bit value was stored through a `char *`'s cast, past
+a one-byte object (pair round 141's en2.c, ran; `widen_enum`).
+`isPlainData` now refuses an incomplete struct or enum. With ownership off, a
+conversion of a pointer to one to a non-const `void *` is refused, a library
+function's callback data included, as it is for a complete struct that holds
+pointers. Census against d48 (d51): the same lost and gained keys; one
+program newly refused, with ownership off, spatial/p/w6/f019.c, which
+returns such a pointer as `void *`. CPU over the 10883 compare jobs:
++1.25% in one run and +0.20% with the binaries' order swapped.
 
 Surface comparison, 2026-12-20 (design 27, trigger (c): how a field place
 names its struct). Candidates: A, a `Parent` pointer beside the

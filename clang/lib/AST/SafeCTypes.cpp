@@ -694,9 +694,8 @@ bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
   T = Ctx.getCanonicalType(T).getUnqualifiedType();
   // Types whose values are fewer than their bytes, as 'bool'.
   if (const auto *ED = T->getAsEnumDecl())
-    if (const EnumDecl *Def = ED->getDefinition();
-        Def && !Def->getIntegerType().isNull())
-      return isPlainData(Ctx, Def->getIntegerType(), VoidIsPlain);
+    return !T->isIncompleteType() &&
+           isPlainData(Ctx, ED->getIntegerType(), VoidIsPlain);
   if (const auto *BT = T->getAs<BitIntType>())
     if (BT->getNumBits() % 8)
       return false;
@@ -711,10 +710,10 @@ bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
     return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
   if (const auto *RD = T->getAsRecordDecl()) {
     // Not every byte pattern satisfies an invariant.
-    if (const RecordDecl *Def = RD->getDefinition();
-        Def && Def->hasAttr<SafeCInvariantAttr>())
+    const RecordDecl *Def = RD->getDefinition();
+    if (!Def || Def->hasAttr<SafeCInvariantAttr>())
       return false;
-    for (const FieldDecl *F : RD->fields())
+    for (const FieldDecl *F : Def->fields())
       if (!isPlainData(Ctx, F->getType(), VoidIsPlain))
         return false;
     return true;
@@ -742,10 +741,6 @@ bool mayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD) {
 
 bool mayWrite(const ASTContext &Ctx, QualType Written,
               const RecordDecl *Parent) {
-  QualType Canonical = Written.getCanonicalType();
-  if (Canonical->isVoidType() ||
-      (Canonical->isIncompleteType() && !Canonical->isIncompleteArrayType()))
-    return true;
   if (isPlainData(Ctx, Written))
     return false;
   if (Parent)

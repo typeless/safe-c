@@ -2837,9 +2837,9 @@ private:
   /// function none of whose parameters points to a writable type that may
   /// hold a pointer: at a parameter its _Writes names, where the result holds
   /// no pointer, or converted to a terminated pointer at a parameter whose
-  /// pointee is const, where the result is no pointer to plain data or void.
-  /// The function holds no variably modified type, whose size expressions
-  /// no child reaches. No pointer to VD outlives such a call.
+  /// pointee is const, where the result is no pointer to plain data or an
+  /// incomplete type. The function holds no variably modified type, whose size
+  /// expressions no child reaches. No pointer to VD outlives such a call.
   bool onlyLibraryArgument(const VarDecl *VD) const {
     auto Names = [&](const Expr *E) {
       const auto *DRE = dyn_cast<DeclRefExpr>(safeCAsWritten(E));
@@ -2850,8 +2850,9 @@ private:
       if (!FD || K >= FD->getNumParams() || !safec::isWrittenByLibrary(Ctx, FD))
         return false;
       QualType RT = CE->getType();
-      if (RT->isPointerType() && safec::isPlainData(Ctx, RT->getPointeeType(),
-                                                    /*VoidIsPlain=*/true))
+      if (RT->isPointerType() &&
+          (RT->getPointeeType()->isIncompleteType() ||
+           safec::isPlainData(Ctx, RT->getPointeeType())))
         return false;
       for (const ParmVarDecl *Other : FD->parameters()) {
         QualType T = Other->getType();

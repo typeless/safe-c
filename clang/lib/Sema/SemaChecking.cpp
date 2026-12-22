@@ -5473,6 +5473,10 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
                               });
                      }))
       continue;
+    if (Dest->isIncompleteType()) {
+      S.SafeCDiag(TheCall->getArg(I)->getExprLoc(), "cast-incomplete") << Dest;
+      continue;
+    }
     int Kind = Read;
     int SrcArg = -1;
     if (Name == "memcpy" || Name == "memmove" || Name == "mempcpy") {
@@ -5505,7 +5509,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           return Whole(BO->getLHS()) || Whole(BO->getRHS());
         return false;
       };
-      if (!Dest->isIncompleteType() && !Whole(Size)) {
+      if (!Whole(Size)) {
         S.SafeCDiag(Size->getExprLoc(), "partial-pointer") << Dest;
         noteSafeCInvariantBytes(S, Size->getExprLoc(), Dest);
         continue;

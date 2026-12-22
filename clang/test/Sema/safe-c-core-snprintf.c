@@ -1,6 +1,8 @@
 // snprintf with a constant size from 1 to its local char array's size
 // ends what it writes with a 0, unless its result is negative; the array
-// holds the 0 until a store into it, or a call that writes through it.
+// holds the 0 until a store into it, or a call that writes through it. A
+// library function given a handle that may hold a pointer, as an incomplete
+// struct may, can keep the array, so the fact is not made.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
 // RUN:   -I %S/Inputs/safe-c-core-snprintf-types \
@@ -206,3 +208,26 @@ int open_narrowed_result(int k) {
   return remove(tmp);
 }
 // COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
+
+int remove_attached(struct sink *s, const char *__counted_by(20) junk) {
+  char tmp[16];
+  lib_attach(s, tmp, sizeof tmp);
+  int n = snprintf(tmp, sizeof tmp, "%d", 1);
+  if (n < 0)
+    return -1;
+  lib_push(s, junk, 20);
+  return remove(tmp);
+}
+// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
+
+int remove_tokenized(int k) {
+  char tmp[16];
+  if (snprintf(tmp, sizeof tmp, "%d", k) < 0)
+    return -1;
+  struct token *_Nullable t = lib_first(tmp);
+  if (t)
+    lib_chop(t);
+  return remove(tmp);
+}
+// COMPARE: [[@LINE-2]]:17: error: Safe C cannot prove a terminator
+// COMPARE: compare lost term-from-indexable {{.*}}safe-c-core-snprintf.c:[[@LINE-6]]:41 'tmp'

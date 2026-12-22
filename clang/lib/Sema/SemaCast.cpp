@@ -4092,6 +4092,12 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     return;
   if (SourceMgr.isInSystemHeader(Loc))
     return;
+  auto RefusedIncomplete = [&](QualType T) {
+    if (!T->getAsTagDecl() || !T->isIncompleteType())
+      return false;
+    SafeCDiag(Loc, "cast-incomplete") << T;
+    return true;
+  };
   if (S->isFunctionType() || D->isFunctionType()) {
     if (const auto *SP = S->getAs<FunctionProtoType>())
       if (const auto *DP = D->getAs<FunctionProtoType>();
@@ -4133,12 +4139,15 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
         case Builtin::BI__builtin_malloc:
         case Builtin::BI__builtin_calloc:
           // Zeroed (Safe C zeroes malloc's memory too).
-          checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
+          if (!RefusedIncomplete(D))
+            checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
           return;
         case Builtin::BIrealloc:
         case Builtin::BI__builtin_realloc: {
           // realloc keeps the old contents: fresh only if the old block
           // already had the new type, or there was no old block.
+          if (RefusedIncomplete(D))
+            return;
           const Expr *Old = unwrapBoundsSafety(CE->getArg(0));
           if (Old->isNullPointerConstant(Context,
                                          Expr::NPC_ValueDependentIsNotNull)) {
@@ -4165,6 +4174,8 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           // zeroed memory (checkSafeCAllocatorBody). A library's allocators
           // other than malloc and calloc return it unzeroed.
           if (Name == "aligned_alloc" || FD->hasAttr<AllocSizeAttr>()) {
+            if (RefusedIncomplete(D))
+              return;
             if ((Name == "aligned_alloc" ||
                  safec::isLibraryFunction(Context, FD)) &&
                 !safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
@@ -4191,6 +4202,8 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     }
     return;
   }
+  if (!S->isVoidType() && (RefusedIncomplete(D) || RefusedIncomplete(S)))
+    return;
   Diag(Loc, diag::warn_safe_c_void_pointer_cast)
       << Src->getType() << DestTy << Src->getSourceRange();
   Diag(Loc, S->isVoidType() ? diag::note_safe_c_void_pointer_cast_fix

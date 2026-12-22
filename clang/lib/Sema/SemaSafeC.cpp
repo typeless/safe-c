@@ -406,7 +406,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "what it accesses"},
     {"cast-incomplete", SafeCError,
      "%0 is not complete here, so nothing says what the memory holds; move "
-     "the cast after the struct's definition"},
+     "this after its definition"},
     {"init-override", SafeCError,
      "this replaces part of a value given whole earlier in the same braces, "
      "and the rest may depend on it; assign it after the declaration"},
@@ -2269,15 +2269,12 @@ public:
       if (!Same && flexRecord(FromT->getPointeeType()) &&
           !FlexMayConvert.count(C) && !ToT->getPointeeType().isConstQualified())
         S.SafeCDiag(C->getExprLoc(), "flex-bytes") << FromT->getPointeeType();
-      if (const RecordDecl *To = ToT->getPointeeType()->getAsRecordDecl();
-          !Same && To && !To->getDefinition() && !FromT->isVoidPointerType() &&
-          C->getCastKind() != CK_NullToPointer && isa<ExplicitCastExpr>(C))
-        S.SafeCDiag(C->getExprLoc(), "cast-incomplete") << ToT->getPointeeType();
-      if (const RecordDecl *From = FromT->getPointeeType()->getAsRecordDecl();
-          !Same && From && !From->getDefinition() && !ToT->isVoidPointerType() &&
-          isa<ExplicitCastExpr>(C))
-        S.SafeCDiag(C->getExprLoc(), "cast-incomplete")
-            << FromT->getPointeeType();
+      if (const auto *CS = dyn_cast<CStyleCastExpr>(C);
+          CS && CS->getLParenLoc() == CS->getRParenLoc() && !Same &&
+          !FromT->isVoidPointerType() && !ToT->isVoidPointerType())
+        for (QualType T : {ToT->getPointeeType(), FromT->getPointeeType()})
+          if (T->getAsTagDecl() && T->isIncompleteType())
+            S.SafeCDiag(C->getExprLoc(), "cast-incomplete") << T;
       if (!Same && flexRecord(ToT->getPointeeType()) &&
           !FromT->isVoidPointerType() &&
           C->getCastKind() != CK_NullToPointer)
@@ -2338,7 +2335,10 @@ public:
     // A pointer to nothing (null) or to pointer-free data is harmless.
     QualType T = From->getPointeeType();
     if (!safec::isPlainData(S.Context, T, /*VoidIsPlain=*/true)) {
-      S.SafeCDiag(C->getExprLoc(), "void-over-pointers") << T;
+      S.SafeCDiag(C->getExprLoc(), T->getAsTagDecl() && T->isIncompleteType()
+                                       ? "cast-incomplete"
+                                       : "void-over-pointers")
+          << T;
       noteSafeCInvariantBytes(S, C->getExprLoc(), T);
     }
     return true;
