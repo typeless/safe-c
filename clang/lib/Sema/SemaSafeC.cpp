@@ -446,9 +446,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "'_Unchecked' or library-private pointer), so a copy would share it and "
      "both could free it; pass a pointer to the one you have"},
     {"promise-redecl", SafeCError,
-     "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
-     "its earlier declaration does not make; calls checked before here did "
-     "not rely on it; put it on the first declaration"},
+     "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment, "
+     "restrict) its earlier declaration does not make; calls checked before "
+     "here did not rely on it; put it on the first declaration"},
     {"malloc-attr", SafeCError,
      "'malloc' promises fresh memory and nothing checks it; use "
      "'alloc_size', whose body Safe C checks returns only fresh memory"},
@@ -3367,6 +3367,12 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
             S.SafeCDiag(A->getLocation(), "promise-redecl") << FD;
           break;
         }
+      if (const FunctionDecl *First = FD->getFirstDecl();
+          First->getNumParams() == FD->getNumParams())
+        for (auto [Now, Was] : llvm::zip(FD->parameters(), First->parameters()))
+          if (Now->getType().isRestrictQualified() &&
+              !Was->getType().isRestrictQualified())
+            S.SafeCDiag(Now->getLocation(), "promise-redecl") << FD;
     }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !FD->isThisDeclarationADefinition() && S.getLangOpts().SafeC)
