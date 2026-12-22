@@ -2299,20 +2299,25 @@ namespace {
     }
 
     void VisitForStmt(const ForStmt *S) {
-      // Only visit the init statement of a for loop; the body
+      // Only visit the head of a for loop; the body
       // has a different break/continue scope.
-      if (const Stmt *Init = S->getInit())
-        Visit(Init);
+      for (const Stmt *Head :
+           {S->getInit(), static_cast<const Stmt *>(S->getCond()),
+            static_cast<const Stmt *>(S->getInc())})
+        if (Head)
+          Visit(Head);
     }
 
-    void VisitWhileStmt(const WhileStmt *) {
-      // Do nothing; the children of a while loop have a different
-      // break/continue scope.
+    void VisitWhileStmt(const WhileStmt *S) {
+      // Only visit the condition of a while loop; the body
+      // has a different break/continue scope.
+      Visit(S->getCond());
     }
 
-    void VisitDoStmt(const DoStmt *) {
-      // Do nothing; the children of a while loop have a different
-      // break/continue scope.
+    void VisitDoStmt(const DoStmt *S) {
+      // Only visit the condition of a do loop; the body
+      // has a different break/continue scope.
+      Visit(S->getCond());
     }
 
     void VisitCXXForRangeStmt(const CXXForRangeStmt *S) {
