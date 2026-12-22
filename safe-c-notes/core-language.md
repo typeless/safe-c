@@ -2987,6 +2987,35 @@ program newly refused, with ownership off, spatial/p/w6/f019.c, which
 returns such a pointer as `void *`. CPU over the 10883 compare jobs:
 +1.25% in one run and +0.20% with the binaries' order swapped.
 
+Steps back, 2026-12-22. The prover gave a pointer minus an integer no
+value, so `p = p - 1`, `p--` and `*(p - 1)` lost their bounds, while
+`p[-1]`, which lowers to an `add`, kept them. A `sub` at a pointer type
+now moves the offset's range down and keeps the bounds; a step of one
+known size also joins the offset's terms, negated, so `a + n` stepped
+back by 1 is proven for n >= 1. A step back by a variable keeps only
+the range (`p - (n - i)` stays lost). Lean: `op_sub_ptr`. Lit
+safe-c-core-step-back.c. Census against d51: 13 lost keys gone in each
+ownership mode, none new, gained keys and errors unchanged. CPU over a
+sample of 624 compare jobs, both orders: +0.9%.
+
+The lost keys that block the removal, 2026-12-22. The census's "lost in
+accepted" counts only programs both provers accept, so a lost key in a
+program that the bounds prover alone rejects was hidden. In d51, with
+ownership on, those are 313 distinct keys in 180 files. 45 of them follow
+an unproven check in the same block (assuming that check after its error
+proves them). Compiled with `-fsafe-c-bounds=runtime`, which leaves the
+other checks' verdicts, 137 of the 163 jobs that hold the rest are still
+rejected, most by the ownership rule for a variable length array. The
+other 26 jobs are ten programs: ini.c, jsmn's tests, puff.c, comm.c,
+sort.c, stb_image, safe-c-element-invariant.c,
+safe-c-static-bounds-weak-table.c, spatial/p/gen/g0897.c and
+spatial/p/w12/l115.c. Reduced to small programs the old prover accepts,
+the causes found so far are: a const table's range, a count with a
+division (`n/2`), a pointer stepped in a counted loop, a shift's range, a
+loop bounded by `size - 1`, an element of a call's result (`f().a[i]`),
+`strlen(p) + 1` as a size, a `__ended_by` call other than `f(a, a + n)`
+on an array, and a step back by a variable.
+
 Surface comparison, 2026-12-20 (design 27, trigger (c): how a field place
 names its struct). Candidates: A, a `Parent` pointer beside the
 `Invariant` pointer; B', one `FieldDecl`, the invariant test made at each

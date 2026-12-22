@@ -3419,6 +3419,10 @@ static Interval add(const Interval &A, const Interval &B) {
   return {plus(A.Lo, B.Lo), plus(A.Hi, B.Hi)};
 }
 
+static Interval subtract(const Interval &A, const Interval &B) {
+  return {minus(A.Lo, B.Hi), minus(A.Hi, B.Lo)};
+}
+
 /// The range of the integer type T; none for another type.
 static std::optional<Interval> typeRange(const ASTContext &Ctx, QualType T) {
   if (!T->isIntegralOrEnumerationType() || T->isAtomicType())
@@ -4619,12 +4623,21 @@ private:
     if (K && *K == Arith::Add && Source && Step.isZero())
       Through = *Source;
     Value V;
-    if (K && *K == Arith::Add && P && B) {
-      PointerValue Sum{add(P->Offset, *B), P->Size, {}, P->SizeTerm};
+    if (K && P && B &&
+        (*K == Arith::Add || (*K == Arith::Sub && I.Type->isPointerType()))) {
+      bool Forward = *K == Arith::Add;
+      PointerValue Sum{Forward ? add(P->Offset, *B) : subtract(P->Offset, *B),
+                       P->Size,
+                       {},
+                       P->SizeTerm};
       bool StepZero = B->Lo && B->Hi && B->Lo->isZero() && B->Hi->isZero();
       bool AtZero = P->Offset.Lo && P->Offset.Hi && P->Offset.Lo->isZero() &&
                     P->Offset.Hi->isZero();
-      std::optional<Term> T = term(I.RHS);
+      std::optional<Term> T;
+      if (Forward)
+        T = term(I.RHS);
+      else if (B->Lo && B->Hi && *B->Lo == *B->Hi)
+        T = Term(-*B->Lo);
       bool Variable = T && std::holds_alternative<unsigned>(*T);
       if (AtZero && Variable) {
         Sum.OffsetTerms = {*T};
@@ -4646,7 +4659,7 @@ private:
       if (*K == Arith::Add) {
         Exact = add(*A, *B);
       } else if (*K == Arith::Sub) {
-        Exact = {minus(A->Lo, B->Hi), minus(A->Hi, B->Lo)};
+        Exact = subtract(*A, *B);
       } else if (A->Lo && A->Hi && B->Lo && B->Hi) {
         std::optional<llvm::APInt> Least, Greatest;
         bool Overflow = false;

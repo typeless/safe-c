@@ -737,6 +737,11 @@ theorem op_apply_same {o : Op} {a b v w : Val} (hv : Op.apply o a b = some v) (h
 theorem sum_le_of_le_sub {x y z d : Int} (h : y - (z - x) ≤ d) : x + y - z ≤ d := by
   omega
 
+/-- A step back by `y` is a step by `-y`: the bounds stay, and `-y` joins the terms the offset is the sum of. -/
+theorem op_sub_ptr {a lo hi y : Int} :
+    Op.apply .sub (.ptr a lo hi) (.int y) = Op.apply .add (.ptr a lo hi) (.int (-y)) := by
+  simp [Op.apply, Int.sub_eq_add_neg]
+
 /-- Two steps of a pointer by integers are one step by their mathematical sum: a pointer's offset term is the sum
 of its addends, with no wrap, unlike an integer `add`. -/
 theorem op_add_ptr_twice {a lo hi x y : Int} {q v : Val} (hq : Op.apply .add (.ptr a lo hi) (.int x) = some q)
