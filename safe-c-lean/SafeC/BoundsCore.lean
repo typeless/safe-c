@@ -65,6 +65,10 @@ inductive Cond where
   | bounds (p n : Opd)
   /-- `p` is null (`.int 0`), whatever `n` is, or `bounds p n` holds. -/
   | boundsOrNull (p n : Opd)
+  /-- `p` is null (`.int 0`), or not below its lower bound: what a conversion to `__indexable` checks. -/
+  | notBelow (p : Opd)
+  /-- `n` bytes fit between `p` and its upper bound; a null `p` (`.int 0`) has room for none. -/
+  | room (p n : Opd)
   /-- `p` is a pointer, and some cell from `p` up to `p`'s upper bound holds 0: a terminated string from `p`. -/
   | terminated (p : Opd)
   /-- `p` is null (`.int 0`), or `le a b` holds: a count's range where its pointer is not null. -/
@@ -154,6 +158,15 @@ def Cond.eval (st : St) : Cond → Bool
     match p.eval st, n.eval st with
     | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
     | .int z, .int _ => decide (z = 0)
+    | _, _ => false
+  | .notBelow p =>
+    match p.eval st with
+    | .ptr x lo _ => decide (lo ≤ x)
+    | .int z => decide (z = 0)
+  | .room p n =>
+    match p.eval st, n.eval st with
+    | .ptr x _ hi, .int k => decide (x + k ≤ hi)
+    | .int z, .int k => decide (z = 0 ∧ k ≤ 0)
     | _, _ => false
   | .terminated p =>
     match p.eval st with
@@ -803,6 +816,68 @@ theorem sub_le_of_diff_le {x y r d : Int} (h : r = x - y) (hd : r ≤ d) :
 theorem sum_le_of_le_sub {x y z d : Int} (h : y - (z - x) ≤ d) : x + y - z ≤ d := by
   omega
 
+/-- What follows a check runs only where the check passed, proven or not. -/
+theorem check_passed {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → St → Out} {st st' : St} {c : Cond}
+    (h : step P ω fn run st (.check c) = .ok st') : c.eval st = true ∧ st' = st := by
+  simp only [step] at h
+  split at h
+  · next hc => exact ⟨hc, by cases h; rfl⟩
+  · cases h
+
+/-- A join's arm names a pointer's offset, or its size: where the bytes are `u * (v + c)`, some `o` counts them in
+units of `u`, and each bound of the arm on `v` bounds `o`, moved by `c`. -/
+theorem measure_arm {u v c n : Int} (h : n = u * (v + c)) :
+    ∃ o, n = u * o ∧ (∀ y d, v - y ≤ d → o - y ≤ d + c) ∧ ∀ y d, y - v ≤ d → y - o ≤ d - c :=
+  ⟨v + c, h, fun _ _ _ => by omega, fun _ _ _ => by omega⟩
+
+/-- An access of `k` units at an offset of `o` units ends within a size of `z` units, `o + k ≤ z`. -/
+theorem measure_within {u o z k a lo hi : Int} (hu : 0 ≤ u) (ha : a - lo = u * o) (hs : u * z ≤ hi - lo)
+    (h : o - z ≤ -k) : a + u * k ≤ hi := by
+  have h1 : u * (o + k) ≤ u * z := Int.mul_le_mul_of_nonneg_left (by omega) hu
+  rw [Int.mul_add] at h1
+  omega
+
+/-- Two values of a type of `2 * M` values from `lo` that differ by a multiple of its size are one value. -/
+theorem window {v w lo : Int} (hv : lo ≤ v ∧ v < lo + 2 * M) (hw : lo ≤ w ∧ w < lo + 2 * M)
+    (h : (v - w) % (2 * M) = 0) : v = w := by
+  simp only [M] at *
+  omega
+
+/-- A join's arm names a sum: where the arm's operands are a constant step from operands whose sum `n` it knows,
+and `n` moved by both steps is in the type's range, the arm's sum is that. -/
+theorem carried_sum {x y a b n v lo : Int} (hn : (n - (x + y)) % (2 * M) = 0)
+    (hv : (v - (x + a + (y + b))) % (2 * M) = 0) (hr : lo ≤ v ∧ v < lo + 2 * M)
+    (hs : lo ≤ n + (a + b) ∧ n + (a + b) < lo + 2 * M) : v = n + (a + b) :=
+  window hr hs (by simp only [M] at *; omega)
+
+/-- The same for a difference. -/
+theorem carried_difference {x y a b n v lo : Int} (hn : (n - (x - y)) % (2 * M) = 0)
+    (hv : (v - (x + a - (y + b))) % (2 * M) = 0) (hr : lo ≤ v ∧ v < lo + 2 * M)
+    (hs : lo ≤ n + (a - b) ∧ n + (a - b) < lo + 2 * M) : v = n + (a - b) :=
+  window hr hs (by simp only [M] at *; omega)
+
+/-- What a sum that does not wrap says of an operand once the other's lower bound is known: the prover states it
+at each comparison that touches the sum or an operand. -/
+theorem sum_operand {t x y l : Int} (ht : t = x + y) (hl : l ≤ y) : x - t ≤ -l := by
+  omega
+
+/-- Two pointers whose bounds have one lower end are ordered as their offsets in units of `u`, and so are their
+addresses: each offset is within its bounds, so neither address wrapped. -/
+theorem pointer_order {u a b lo x y : Int} (hu : 0 < u) (ha : a - lo = u * x) (hb : b - lo = u * y) :
+    (a < b ↔ x < y) ∧ (a ≤ b ↔ x ≤ y) := by
+  have h : a - b = u * (x - y) := by rw [Int.mul_sub]; omega
+  constructor <;> constructor <;> intro hab
+  · exact Int.lt_of_mul_lt_mul_left (a := u) (by omega) (Int.le_of_lt hu)
+  · have := Int.mul_lt_mul_of_pos_left hab hu; omega
+  · exact Int.le_of_mul_le_mul_left (a := u) (by omega) hu
+  · have := Int.mul_le_mul_of_nonneg_left hab (Int.le_of_lt hu); omega
+
+/-- Their difference in bytes, divided by `u`, is the difference of the offsets. -/
+theorem pointer_difference {u a b lo x y : Int} (hu : 0 < u) (ha : a - lo = u * x) (hb : b - lo = u * y) :
+    (a - b).tdiv u = x - y := by
+  have h : a - b = u * (x - y) := by rw [Int.mul_sub]; omega
+  rw [h, Int.mul_tdiv_cancel_left _ (by omega)]
+
 /-- A step back by `y` is a step by `-y`: the bounds stay, and `-y` joins the terms the offset is the sum of. -/
 theorem op_sub_ptr {a lo hi y : Int} :
     Op.apply .sub (.ptr a lo hi) (.int y) = Op.apply .add (.ptr a lo hi) (.int (-y)) := by
@@ -833,5 +908,29 @@ theorem Cond.terminated_mono {st : St} {p q : Opd} {x lo hi lo' hi' : Int} (hp :
     at ht ⊢
   obtain ⟨_, i, hi_lt, h0⟩ := ht
   exact ⟨hlo, i, by omega, h0⟩
+
+/-- `terminated p` where a cell between `p` and its upper bound holds 0: a byte loaded from or stored to `y`,
+not written since, as far from the common start as `q`'s offset says. -/
+theorem Cond.terminated_at {st : St} {p : Opd} {x lo hi y : Int} (hp : p.eval st = .ptr x lo hi) (hlo : lo ≤ x)
+    (hx : x ≤ y) (hy : y < hi) (h0 : st.mem y = .int 0) : (Cond.terminated p).eval st = true := by
+  simp only [Cond.eval, hp, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.mem_range]
+  exact ⟨hlo, (y - x).toNat, by omega, by rw [show x + ((y - x).toNat : Int) = y by omega]; exact h0⟩
+
+/-- A difference that does not wrap is at most the most its left operand is less the least its right one is. -/
+theorem difference_most {n x y h l : Int} (hn : n = x - y) (hx : x ≤ h) (hy : l ≤ y) : n ≤ h - l := by
+  omega
+
+/-- A sum over a base `x` where the step is at most `e - x + d`, with `e - x` a difference that does not wrap, is
+at most `e + d`: a forward step behind a test of the room left. -/
+theorem below_end {t x y e r d : Int} (ht : t = x + y) (hr : r = e - x) (hy : y ≤ r + d) : t ≤ e + d := by
+  omega
+
+/-- The mirror for a step back that is at most `x - b + d`. -/
+theorem above_start {t x y b r d : Int} (ht : t = x - y) (hr : r = x - b) (hy : y ≤ r + d) : b ≤ t + d := by
+  omega
+
+/-- A term that one arm of a join pins to a constant `k` is related there to every term with a lower bound. -/
+theorem pinned {x y k l : Int} (hx : x = k) (hy : l ≤ y) : x - y ≤ k - l := by
+  omega
 
 end SafeC.BoundsCore
