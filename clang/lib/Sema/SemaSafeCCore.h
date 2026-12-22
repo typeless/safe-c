@@ -301,11 +301,15 @@ struct Assume {
   AssumeSource Why;
 };
 
-/// An obligation: the condition must hold here.
+/// An obligation: the condition must hold here. Atom is the conjunct of a
+/// contract it comes from, and Element the initializer whose value an atom
+/// over 'field[]' is checked of (null where the list leaves it 0).
 struct Check {
   Cond Fact;
   CheckKind Kind;
   const Expr *E;
+  const Expr *Atom = nullptr;
+  const Expr *Element = nullptr;
 };
 
 using Instruction = std::variant<GlobalAddr, Op, Narrow, Bound, Load, Store,
@@ -370,12 +374,20 @@ struct Function {
   std::vector<Block> Blocks;
 };
 
+/// What became of a check. An access is Unproven where its pointer has no
+/// known bounds; else the end it may pass is named: below the lower end, past
+/// the upper, or both. An equality names the inequality not proven the same
+/// way: its left side may be below its right (LowerFails), or above it.
+enum class Outcome { Proven, Unproven, LowerFails, UpperFails, BothFail };
+
 /// A verdict on one obligation: its kind, the expression CodeGen keys it on,
-/// and whether it is proven.
+/// what became of it, and Check's Atom and Element.
 struct Verdict {
   CheckKind Kind;
   const Expr *E;
-  bool Proven;
+  Outcome How;
+  const Expr *Atom = nullptr;
+  const Expr *Element = nullptr;
 };
 
 /// K is a contract's kind: _Pre, _Post, a struct's _Invariant, a loop's.

@@ -555,6 +555,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "Safe C cannot prove '%0' points to a whole element, as a pointer "
      "without bounds must: %select{it does not know the bounds of '%1' "
      "here|'%1' may point outside its bounds here}2"},
+    {"bounds-no-flow", SafeCError,
+     "Safe C cannot check this body, as the compiler has no control flow "
+     "graph of it"},
     {"bounds-indexable", SafeCError,
      "Safe C cannot prove '%0' does not move an '__indexable' pointer below "
      "its start"},

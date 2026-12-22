@@ -2,6 +2,9 @@
 // loop, so what follows that loop is checked with the state of the jump.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h \
+// RUN:   -mllvm -safe-c-core-report -verify %s
 
 int while_condition(int k) {
   int x[2] = {1, 2};

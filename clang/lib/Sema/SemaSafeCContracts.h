@@ -72,6 +72,25 @@ safeCConstTableRange(const ASTContext &Ctx, const Expr *L,
 /// 'void').
 const Expr *safeCAsWritten(const Expr *E);
 
+/// The local E names, through '.' fields and subscripts of arrays (not
+/// pointers): the object a store to E writes into.
+const VarDecl *safeCLocalRoot(const Expr *E);
+
+/// The first place a body assigns, increments or takes the address of Param.
+struct SafeCParamWrite {
+  const ParmVarDecl *Param;
+  SourceLocation At;
+  bool TakesAddress;
+};
+
+/// The writes FD's body has of the parameters its _Post names.
+llvm::SmallVector<SafeCParamWrite, 1>
+safeCPostParamWrites(const ASTContext &Ctx, const FunctionDecl *FD);
+
+/// Reports a store FD's _Writes does not list, and each of
+/// safeCPostParamWrites.
+void checkSafeCContractBody(Sema &S, const FunctionDecl *FD);
+
 /// FD is a field an _Invariant of its struct names as a value.
 bool safeCIsInvariantValueField(const ASTContext &Ctx, const FieldDecl *FD);
 

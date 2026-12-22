@@ -4362,20 +4362,26 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
       BoundsAC->getCFGBuildOptions().setAllAlwaysAdd();
     }
     AnalysisDeclContext &SafeCAC = BoundsAC ? *BoundsAC : AC;
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      checkSafeCContractBody(S, FD);
     std::vector<safec::core::Verdict> OldVerdicts =
         checkSafeCStaticBounds(S, D, SafeCAC);
     std::optional<safec::core::Function> Core;
-    if (SafeCPrintCore || SafeCCoreCompare)
+    if (SafeCPrintCore || SafeCCoreCompare || safeCCoreReports())
       Core = lowerSafeCCore(S, D, SafeCAC,
                             safeCOwnershipChecked()
                                 ? safec::core::ErrnoAddress::Refused
                                 : safec::core::ErrnoAddress::Accepted);
     if (SafeCPrintCore && Core)
       printSafeCCore(*Core, S.getASTContext(), llvm::errs());
+    std::vector<safec::core::Verdict> NewVerdicts;
+    if (Core && (SafeCCoreCompare || safeCCoreReports()))
+      NewVerdicts = proveSafeCCore(*Core, S);
+    if (safeCCoreReports() && Core)
+      reportSafeCVerdicts(S, D, SafeCAC.getParentMap(), NewVerdicts);
+    else if (safeCCoreReports())
+      S.SafeCDiag(D->getBody()->getBeginLoc(), "bounds-no-flow");
     if (SafeCCoreCompare) {
-      std::vector<safec::core::Verdict> NewVerdicts;
-      if (Core)
-        NewVerdicts = proveSafeCCore(*Core, S);
       struct Side {
         bool Present = false;
         bool Proven = true;
@@ -4398,7 +4404,8 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
             Rows.push_back({V.Kind, V.E, {}, {}});
           Side &Joined = Rows[It->second].*Which;
           Joined.Present = true;
-          Joined.Proven = Joined.Proven && V.Proven;
+          Joined.Proven =
+              Joined.Proven && V.How == safec::core::Outcome::Proven;
           if (!llvm::is_contained(Joined.Kinds, V.Kind))
             Joined.Kinds.push_back(V.Kind);
         }

@@ -1147,3 +1147,249 @@ SafeCUnsequenced clang::safeCUnsequenced(
   findUnsequenced(S, Place, Overlap, Bound, Found);
   return Found;
 }
+
+const VarDecl *clang::safeCLocalRoot(const Expr *E) {
+  while (true) {
+    E = E->IgnoreParens();
+    if (const auto *ME = dyn_cast<MemberExpr>(E)) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      if (ME->isArrow() || !FD || FD->getParent()->isUnion())
+        return nullptr;
+      E = ME->getBase();
+    } else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E)) {
+      const Expr *B = ASE->getBase()->IgnoreParenImpCasts();
+      if (!B->getType()->isArrayType())
+        return nullptr;
+      E = B;
+    } else {
+      const auto *DRE = dyn_cast<DeclRefExpr>(E);
+      return DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    }
+  }
+}
+
+static void checkWrites(Sema &S, const FunctionDecl *FD) {
+  const ASTContext &Ctx = S.getASTContext();
+  const FnContracts C = readFnContracts(Ctx, contractType(FD));
+  if (!C.HasWrites)
+    return;
+  const Stmt *Bad = nullptr;
+  const ParmVarDecl *NonZero = nullptr;
+  auto ParamOf = [&](const Expr *B) -> const ParmVarDecl * {
+    while (true) {
+      B = B->IgnoreParenImpCasts();
+      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
+        B = OVE->getSourceExpr();
+      else if (const auto *PPE = dyn_cast<BoundsSafetyPointerPromotionExpr>(B))
+        B = PPE->getPointer();
+      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(B))
+        B = MSE->getWrappedExpr();
+      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(B))
+        B = BCE->getGuardedExpr();
+      else if (const auto *UO = dyn_cast<UnaryOperator>(B);
+               UO && UO->isIncrementDecrementOp())
+        B = UO->getSubExpr();
+      else if (const auto *BO = dyn_cast<BinaryOperator>(B);
+               BO && (BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub) &&
+               BO->getType()->isPointerType())
+        B = BO->getLHS()->getType()->isPointerType() ? BO->getLHS()
+                                                     : BO->getRHS();
+      else
+        break;
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(B);
+    const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+    return P && P->getDeclContext() == FD ? P : nullptr;
+  };
+  auto Listed = [&](const ParmVarDecl *P, bool Zero) {
+    unsigned I = P->getFunctionScopeIndex();
+    return llvm::is_contained(C.Writes, I) ||
+           (Zero && llvm::is_contained(C.WritesZero, I));
+  };
+  auto ListedGlobal = [&](const Expr *E) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(safeCAsWritten(E));
+    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+    return VD && VD->hasGlobalStorage() &&
+           llvm::is_contained(C.WritesGlobals, VD->getCanonicalDecl());
+  };
+  auto Store = [&](const Expr *L, const Expr *R, bool Plain) {
+    L = L->IgnoreParens();
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(L)) {
+      const auto *VD = dyn_cast<VarDecl>(DRE->getDecl());
+      if (!VD || !VD->hasLocalStorage() || VD->getDeclContext() != FD)
+        Bad = L;
+      else if (const auto *P = dyn_cast<ParmVarDecl>(VD);
+               P && Plain && (Listed(P, true)))
+        Bad = L;
+      return;
+    }
+    if (const VarDecl *Root = safeCLocalRoot(L);
+        Root && Root->hasLocalStorage() && Root->getDeclContext() == FD)
+      return;
+    const Expr *Base = nullptr;
+    if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(L))
+      Base = ASE->getBase();
+    else if (const auto *UO = dyn_cast<UnaryOperator>(L);
+             UO && UO->getOpcode() == UO_Deref)
+      Base = UO->getSubExpr();
+    else if (const auto *ME = dyn_cast<MemberExpr>(L); ME && ME->isArrow())
+      Base = ME->getBase();
+    const ParmVarDecl *P = Base ? ParamOf(Base) : nullptr;
+    Expr::EvalResult Value;
+    const bool Zero = Plain && R && !R->isValueDependent() &&
+                      !R->HasSideEffects(Ctx) && R->EvaluateAsInt(Value, Ctx) &&
+                      Value.Val.getInt() == 0;
+    if (P && !Listed(P, Zero) && Listed(P, true))
+      NonZero = P;
+    else if (!P || !Listed(P, Zero))
+      Bad = L;
+  };
+  std::function<void(const Stmt *)> Walk = [&](const Stmt *S0) {
+    if (!S0 || Bad || NonZero)
+      return;
+    if (isa<GCCAsmStmt, MSAsmStmt, AtomicExpr, PseudoObjectExpr>(S0)) {
+      Bad = S0;
+      return;
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(S0);
+        BO && BO->isAssignmentOp())
+      Store(BO->getLHS(), BO->getRHS(), BO->getOpcode() == BO_Assign);
+    if (const auto *UO = dyn_cast<UnaryOperator>(S0);
+        UO && UO->isIncrementDecrementOp())
+      Store(UO->getSubExpr(), nullptr, false);
+    if (const auto *CE = dyn_cast<CallExpr>(S0)) {
+      const FunctionDecl *Callee = CE->getDirectCallee();
+      if (!Callee ||
+          CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take) {
+        Bad = CE;
+        return;
+      }
+      unsigned BuiltinID = CE->getBuiltinCallee();
+      bool CompilerBuiltin =
+          BuiltinID && !Ctx.BuiltinInfo.isPredefinedLibFunction(BuiltinID);
+      if (CompilerBuiltin)
+        for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
+          QualType T = I < Callee->getNumParams()
+                           ? Callee->getParamDecl(I)->getType()
+                           : CE->getArg(I)->getType();
+          if (!T->isPointerType() || T->getPointeeType().isConstQualified())
+            continue;
+          const Expr *Arg = CE->getArg(I)->IgnoreParenImpCasts();
+          while (const auto *OVE = dyn_cast<OpaqueValueExpr>(Arg))
+            Arg = OVE->getSourceExpr()->IgnoreParenImpCasts();
+          const auto *Addr = dyn_cast<UnaryOperator>(Arg);
+          const VarDecl *Root = Addr && Addr->getOpcode() == UO_AddrOf
+                                    ? safeCLocalRoot(Addr->getSubExpr())
+                                    : nullptr;
+          if (!Root || !Root->hasLocalStorage() ||
+              Root->getDeclContext() != FD || isa<ParmVarDecl>(Root)) {
+            Bad = CE;
+            return;
+          }
+        }
+      if (!CompilerBuiltin) {
+        const FnContracts CC = readFnContracts(Ctx, contractType(Callee));
+        if (!CC.HasWrites) {
+          Bad = CE;
+          return;
+        }
+        for (bool Zero : {false, true})
+          for (unsigned I : Zero ? CC.WritesZero : CC.Writes) {
+            const ParmVarDecl *P =
+                I < CE->getNumArgs() ? ParamOf(CE->getArg(I)) : nullptr;
+            if (P ? !Listed(P, Zero)
+                  : I >= CE->getNumArgs() || Zero ||
+                        !ListedGlobal(CE->getArg(I))) {
+              Bad = CE;
+              return;
+            }
+          }
+        if (!llvm::all_of(CC.WritesGlobals, [&](const VarDecl *G) {
+              return llvm::is_contained(C.WritesGlobals, G);
+            })) {
+          Bad = CE;
+          return;
+        }
+      }
+    }
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S0))
+      Walk(OVE->getSourceExpr());
+    for (const Stmt *Ch : S0->children())
+      Walk(Ch);
+  };
+  Walk(FD->getBody());
+  if (NonZero)
+    S.SafeCDiag(FD->getLocation(), "contract-writes-zero")
+        << FD << NonZero->getName();
+  else if (Bad)
+    S.SafeCDiag(Bad->getBeginLoc(), "contract-writes-body") << FD;
+}
+
+llvm::SmallVector<SafeCParamWrite, 1>
+clang::safeCPostParamWrites(const ASTContext &Ctx, const FunctionDecl *FD) {
+  const FnContracts C = readFnContracts(Ctx, contractType(FD));
+  llvm::SmallVector<const ParmVarDecl *, 4> Named;
+  auto Name = [&](const CLeaf &L) {
+    if (L.K == CLeaf::Param && L.Idx < FD->getNumParams() &&
+        !llvm::is_contained(Named, FD->getParamDecl(L.Idx)))
+      Named.push_back(FD->getParamDecl(L.Idx));
+  };
+  for (const CLeaf &L : C.PostTerminated)
+    Name(L);
+  for (const CLeaf &L : C.PostTerminatedIfNonZero)
+    Name(L);
+  for (const CCmp &Cmp : C.Post)
+    for (const CAtom &A : Cmp.Atoms) {
+      Name(A.X);
+      Name(A.Y);
+    }
+  if (Named.empty())
+    return {};
+  llvm::DenseMap<const ParmVarDecl *, SafeCParamWrite> First;
+  auto Write = [&](const Expr *L, bool Address) {
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(L->IgnoreParens()))
+      if (const auto *P = dyn_cast<ParmVarDecl>(DRE->getDecl()))
+        First.try_emplace(P, SafeCParamWrite{P, DRE->getExprLoc(), Address});
+  };
+  llvm::DenseSet<const Stmt *> Seen;
+  std::function<void(const Stmt *)> Walk = [&](const Stmt *X) {
+    if (!X || !Seen.insert(X).second || isa<OffsetOfExpr, BlockExpr>(X))
+      return;
+    if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(X)) {
+      if (UE->getKind() == UETT_SizeOf && UE->isArgumentType())
+        for (const auto *AT =
+                 dyn_cast<ArrayType>(UE->getArgumentType().getTypePtr());
+             AT; AT = dyn_cast<ArrayType>(AT->getElementType().getTypePtr()))
+          if (const auto *VAT = dyn_cast<VariableArrayType>(AT))
+            Walk(VAT->getSizeExpr());
+      return;
+    }
+    if (const auto *GSE = dyn_cast<GenericSelectionExpr>(X))
+      return Walk(GSE->isResultDependent() ? nullptr : GSE->getResultExpr());
+    if (const auto *CE = dyn_cast<ChooseExpr>(X))
+      return Walk(CE->getChosenSubExpr());
+    if (const auto *UO = dyn_cast<UnaryOperator>(X);
+        UO && (UO->getOpcode() == UO_AddrOf || UO->isIncrementDecrementOp()))
+      Write(UO->getSubExpr(), UO->getOpcode() == UO_AddrOf);
+    if (const auto *BO = dyn_cast<BinaryOperator>(X);
+        BO && BO->isAssignmentOp())
+      Write(BO->getLHS(), false);
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(X))
+      Walk(OVE->getSourceExpr());
+    for (const Stmt *Y : X->children())
+      Walk(Y);
+  };
+  Walk(FD->getBody());
+  llvm::SmallVector<SafeCParamWrite, 1> Out;
+  for (const ParmVarDecl *P : Named)
+    if (auto It = First.find(P); It != First.end())
+      Out.push_back(It->second);
+  return Out;
+}
+
+void clang::checkSafeCContractBody(Sema &S, const FunctionDecl *FD) {
+  checkWrites(S, FD);
+  for (const SafeCParamWrite &W : safeCPostParamWrites(S.getASTContext(), FD))
+    S.SafeCDiag(W.At, "contract-post-param")
+        << W.Param << FD << (W.TakesAddress ? 1 : 0);
+}

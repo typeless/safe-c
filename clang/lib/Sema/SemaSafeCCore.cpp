@@ -86,8 +86,6 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
 /// No object holds more bytes, the old prover's premise for a counted
 /// parameter's count (SemaSafeCBounds.cpp's entry facts).
 constexpr uint64_t LargestObjectBytes = uint64_t(1) << 61;
-/// The most elements an initializer's check of 'field[]' reads one by one.
-constexpr uint64_t MostElementsChecked = 64;
 
 class Lowering {
   Sema &S;
@@ -395,8 +393,9 @@ private:
   Operand truth(Operand V, QualType T, Source Src) {
     return op(Cmp::Ne, T, std::move(V), constant(T, 0), Src);
   }
-  void check(Cond C, CheckKind K, const Expr *E) {
-    emit(Check{std::move(C), K, E});
+  void check(Cond C, CheckKind K, const Expr *E, const Expr *Atom = nullptr,
+             const Expr *Element = nullptr) {
+    emit(Check{std::move(C), K, E, Atom, Element});
   }
   void checkTrue(Operand V, CheckKind K, const Expr *E) {
     check(Compare{Cmp::Ne, Ctx.IntTy, std::move(V), constant(Ctx.IntTy, 0)}, K,
@@ -569,11 +568,11 @@ private:
     for (unsigned I = 0; I < Params.size(); ++I)
       assumeCount(Params[I]->getType(), Reg{I}, Args);
     if (const FunctionProtoType *FPT = FD ? safec::contractType(FD) : nullptr)
-      for (Cond &C : conjuncts(
+      for (Conjunct &C : conjuncts(
                FPT->getExtraAttributeInfo().SafeCPre,
                Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
                Polarity::Assume))
-        emit(Assume{std::move(C), AssumeSource::PreAtEntry});
+        emit(Assume{std::move(C.Fact), AssumeSource::PreAtEntry});
     if (FD && Nullability)
       for (unsigned I = 0; I < Params.size(); ++I)
         assumeSingle(Reg{I}, Params[I]->getType(),
@@ -710,6 +709,14 @@ private:
     return Range;
   }
 
+  /// The value of the condition of 'x ?: y' where the operator's own value is
+  /// that one unconverted: no block of the CFG computes it.
+  static const OpaqueValueExpr *conditionKept(const Stmt *St) {
+    const auto *BCO = dyn_cast_or_null<BinaryConditionalOperator>(St);
+    return BCO && BCO->getTrueExpr() == BCO->getOpaqueValue()
+               ? BCO->getOpaqueValue()
+               : nullptr;
+  }
   void addJoin(const Stmt *St) {
     const auto *E = dyn_cast<Expr>(St);
     if (!E || E->getType()->isVoidType())
@@ -732,9 +739,11 @@ private:
            Inner = dyn_cast<BinaryOperator>(Last))
         Last = Inner->getRHS()->IgnoreParens();
       JoinOfArm[Last] = E;
-    } else if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
+    } else if (const auto *CO = dyn_cast<AbstractConditionalOperator>(E)) {
       slotFor(E, E->getType());
       for (const Expr *Arm : {CO->getTrueExpr(), CO->getFalseExpr()}) {
+        if (Arm == conditionKept(CO))
+          continue;
         Arm = Arm->IgnoreParens();
         while (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(Arm))
           Arm = MSE->getWrappedExpr()->IgnoreParens();
@@ -746,14 +755,17 @@ private:
     const Expr *J = JoinOfArm.lookup(Arm);
     if (!J)
       return;
-    unsigned Slot = ExprSlots.lookup(J);
-    Operand A = slotAddr(Slot, src(J));
     if (isa<BinaryOperator>(J))
       emit(Store{
-          Ctx.IntTy, A,
+          Ctx.IntTy, slotAddr(ExprSlots.lookup(J), src(J)),
           op(Cmp::Ne, Arm->getType(), V, constant(Arm->getType(), 0), src(J)),
           Ctx.VoidTy});
-    else if (isRecord(J->getType()))
+    else
+      storeJoined(J, V);
+  }
+  void storeJoined(const Expr *J, Operand V) {
+    Operand A = slotAddr(ExprSlots.lookup(J), src(J));
+    if (isRecord(J->getType()))
       copyLeaves(A, V, J->getType(), J, Ctx.VoidTy);
     else
       emit(Store{J->getType(), A, V, Ctx.VoidTy});
@@ -902,10 +914,10 @@ private:
 
   void lowerLoopInvariant(const Expr *Cond) {
     Names N{{}, std::nullopt, std::nullopt, true, std::nullopt};
-    for (auto &V : conjuncts({Cond}, N, Polarity::Check))
-      check(std::move(V), CheckKind::LoopInv, Cond);
-    for (auto &V : conjuncts({Cond}, N, Polarity::Assume))
-      emit(Assume{std::move(V), AssumeSource::LoopInvariant});
+    for (Conjunct &V : conjuncts({Cond}, N, Polarity::Check))
+      check(std::move(V.Fact), CheckKind::LoopInv, Cond, V.Atom);
+    for (Conjunct &V : conjuncts({Cond}, N, Polarity::Assume))
+      emit(Assume{std::move(V.Fact), AssumeSource::LoopInvariant});
   }
 
   void lowerDecl(const Decl *Dc, const DeclStmt *DS) {
@@ -1280,11 +1292,11 @@ private:
         llvm::SmallVector<Operand, 4> Params;
         for (unsigned I = 0; I < F.NumParams; ++I)
           Params.push_back(Reg{I});
-        for (Cond &C :
+        for (Conjunct &C :
              conjuncts(FPT->getExtraAttributeInfo().SafeCPost,
                        Names{Params, V, std::nullopt, false, std::nullopt},
                        Polarity::Check))
-          check(std::move(C), CheckKind::Post, RV);
+          check(std::move(C.Fact), CheckKind::Post, RV, C.Atom);
       }
     Returned = std::optional<Operand>(V);
   }
@@ -1312,6 +1324,9 @@ private:
                    Ctx.VoidTy});
       }
     }
+    if (const OpaqueValueExpr *Kept = conditionKept(T);
+        Kept && ExprSlots.count(T))
+      storeJoined(cast<Expr>(T), lower(Kept));
     if (const auto *SS = dyn_cast_or_null<SwitchStmt>(T)) {
       lowerSwitch(SS, Succs);
       return;
@@ -1525,7 +1540,7 @@ private:
         MTE && isRecord(E->getType()) &&
         isa<CallExpr>(MTE->getSubExpr()->IgnoreParens()))
       return lower(MTE->getSubExpr());
-    if (const auto *CO = dyn_cast<ConditionalOperator>(E)) {
+    if (const auto *CO = dyn_cast<AbstractConditionalOperator>(E)) {
       if (!ExprSlots.count(CO))
         return unknownChildren(E);
       if (E->getType()->isVoidType())
@@ -2101,25 +2116,25 @@ private:
     if (const MemberExpr *ME = invariantArray(L)) {
       const auto *FD = cast<FieldDecl>(ME->getMemberDecl());
       Operand New = Stored ? *Stored : load(L->getType(), lower(L), src(Write));
-      for (Cond &C : conjuncts(atomsNaming(FD, true),
-                               Names{{},
-                                     std::nullopt,
-                                     std::nullopt,
-                                     false,
-                                     ElementValue{FD, New}},
-                               Polarity::Check))
-        check(std::move(C), CheckKind::InvWrite, Write);
+      for (Conjunct &C : conjuncts(atomsNaming(FD, true),
+                                   Names{{},
+                                         std::nullopt,
+                                         std::nullopt,
+                                         false,
+                                         ElementValue{FD, New}},
+                                   Polarity::Check))
+        check(std::move(C.Fact), CheckKind::InvWrite, Write, C.Atom);
       return;
     }
     const auto *ME = dyn_cast<MemberExpr>(L->IgnoreParens());
     const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
     if (!FD || !safeCIsInvariantValueField(Ctx, FD))
       return;
-    for (Cond &C : conjuncts(
+    for (Conjunct &C : conjuncts(
              atomsNaming(FD, false),
              Names{{}, std::nullopt, lower(ME->getBase()), false, std::nullopt},
              Polarity::Check))
-      check(std::move(C), CheckKind::InvWrite, Write);
+      check(std::move(C.Fact), CheckKind::InvWrite, Write, C.Atom);
   }
 
   /// L as an element of an array field whose struct's _Invariant bounds
@@ -2177,8 +2192,21 @@ private:
     return Atoms;
   }
 
+  /// What List gives FD, or null where it leaves FD zero.
+  static const Expr *fieldInit(const InitListExpr *List, const FieldDecl *FD) {
+    unsigned At = 0;
+    for (const FieldDecl *Before : FD->getParent()->fields()) {
+      if (Before == FD)
+        break;
+      At += !Before->isUnnamedBitField();
+    }
+    const Expr *Init = At < List->getNumInits() ? List->getInit(At) : nullptr;
+    return Init && !isa<ImplicitValueInitExpr>(Init) ? Init : nullptr;
+  }
+
   /// Checks the _Invariant of the struct at A, of type T (or the one in T).
-  void checkInvariantOf(Operand A, QualType T, CheckKind K, const Expr *E) {
+  void checkInvariantOf(Operand A, QualType T, CheckKind K,
+                        const InitListExpr *E) {
     const RecordDecl *RD = T->getAsRecordDecl();
     RD = RD ? RD->getDefinition() : nullptr;
     if (!RD || !RD->hasAttr<SafeCInvariantAttr>()) {
@@ -2186,11 +2214,11 @@ private:
       return;
     }
     auto Check = [&](llvm::ArrayRef<const Expr *> Conds,
-                     std::optional<ElementValue> Element) {
-      for (Cond &C : conjuncts(
+                     std::optional<ElementValue> Element, const Expr *Init) {
+      for (Conjunct &C : conjuncts(
                Conds, Names{{}, std::nullopt, A, false, std::move(Element)},
                Polarity::Check))
-        check(std::move(C), K, E);
+        check(std::move(C.Fact), K, E, C.Atom, Init);
     };
     llvm::SmallVector<const Expr *, 4> Whole;
     for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
@@ -2198,8 +2226,7 @@ private:
     Whole = atomsOf(Whole);
     for (const FieldDecl *FD : RD->fields()) {
       const auto *CAT = Ctx.getAsConstantArrayType(FD->getType());
-      if (!CAT || !safeCIsInvariantEachField(Ctx, FD) ||
-          CAT->getZExtSize() > MostElementsChecked)
+      if (!CAT || !safeCIsInvariantEachField(Ctx, FD))
         continue;
       llvm::SmallVector<const Expr *, 4> Each = atomsNaming(FD, true);
       llvm::erase_if(Whole, [&](const Expr *Atom) {
@@ -2207,12 +2234,31 @@ private:
       });
       QualType ET = CAT->getElementType();
       Operand Array = fieldAddress(A, FD, src(E));
-      for (uint64_t I = 0; I < CAT->getZExtSize(); ++I)
+      const Expr *Given = fieldInit(E, FD);
+      const auto *List = dyn_cast_or_null<InitListExpr>(Given);
+      const Expr *Filler = List ? List->getArrayFiller() : nullptr;
+      const bool RestZero =
+          !Given || (List && (!Filler || isa<ImplicitValueInitExpr>(Filler)));
+      bool LeavesZero = false;
+      for (uint64_t I = 0; I < CAT->getZExtSize(); ++I) {
+        const Expr *Init = !List                     ? Given
+                           : I < List->getNumInits() ? List->getInit(I)
+                                                     : Filler;
+        if (RestZero && (!Init || isa<ImplicitValueInitExpr>(Init))) {
+          LeavesZero = true;
+          if (!List || I >= List->getNumInits())
+            break;
+          continue;
+        }
         Check(Each,
               ElementValue{
-                  FD, load(ET, elementAddress(Array, ET, I, src(E)), src(E))});
+                  FD, load(ET, elementAddress(Array, ET, I, src(E)), src(E))},
+              Init);
+      }
+      if (LeavesZero)
+        Check(Each, ElementValue{FD, constant(ET, 0)}, nullptr);
     }
-    Check(Whole, std::nullopt);
+    Check(Whole, std::nullopt, nullptr);
   }
 
   /// Conds split at each '&&'.
@@ -2259,15 +2305,21 @@ private:
                : nullptr;
   }
 
+  /// One conjunct of a contract as written, and what it says.
+  struct Conjunct {
+    Cond Fact;
+    const Expr *Atom;
+  };
+
   /// Conds split at each '&&', one condition for each conjunct: an integer
   /// comparison as itself, any other conjunct as its truth. A conjunct the
   /// core does not express is, for a check, a havoc value that is not 0, and
   /// is left out of an assume. Each holds where the conjunction does, and
   /// together they imply it. A '_Writes' states no condition: a call's row
   /// reads it, and Sema checks the function's stores against it.
-  llvm::SmallVector<Cond, 4> conjuncts(llvm::ArrayRef<const Expr *> Conds,
-                                       const Names &N, Polarity P) {
-    llvm::SmallVector<Cond, 4> All;
+  llvm::SmallVector<Conjunct, 4> conjuncts(llvm::ArrayRef<const Expr *> Conds,
+                                           const Names &N, Polarity P) {
+    llvm::SmallVector<Conjunct, 4> All;
     for (const Expr *A : atomsOf(Conds)) {
       const auto *Row = dyn_cast<CallExpr>(A->IgnoreParenImpCasts());
       if (Row &&
@@ -2276,9 +2328,9 @@ private:
         continue;
       if (const Expr *Named = terminatedName(A)) {
         if (std::optional<Operand> V = lowerTerminated(Named, N))
-          All.push_back(Terminated{*V});
+          All.push_back({Terminated{*V}, A});
         else if (P == Polarity::Check)
-          All.push_back(Terminated{havoc(Named->getType(), src(A))});
+          All.push_back({Terminated{havoc(Named->getType(), src(A))}, A});
         continue;
       }
       const auto *BO = dyn_cast<BinaryOperator>(A);
@@ -2286,7 +2338,7 @@ private:
         if (const Expr *Named = terminatedName(BO->getRHS()))
           if (std::optional<Operand> V = lowerTerminated(Named, N);
               V && N.Result) {
-            All.push_back(TerminatedUnless{*V, Cmp::Eq, *N.Result});
+            All.push_back({TerminatedUnless{*V, Cmp::Eq, *N.Result}, A});
             continue;
           }
       if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
@@ -2296,18 +2348,21 @@ private:
         std::optional<Operand> R =
             L ? lowerExact(BO->getRHS(), N) : std::nullopt;
         if (L && R) {
-          All.push_back(Compare{std::get<Cmp>(*opKind(BO->getOpcode())),
-                                Ctx.Int128Ty, *L, *R});
+          All.push_back({Compare{std::get<Cmp>(*opKind(BO->getOpcode())),
+                                 Ctx.Int128Ty, *L, *R},
+                         A});
           continue;
         }
       }
       if (std::optional<Operand> V = lowerPure(A, N))
-        All.push_back(Compare{Cmp::Ne, Ctx.IntTy,
-                              truth(*V, A->getType(), src(A)),
-                              constant(Ctx.IntTy, 0)});
+        All.push_back(
+            {Compare{Cmp::Ne, Ctx.IntTy, truth(*V, A->getType(), src(A)),
+                     constant(Ctx.IntTy, 0)},
+             A});
       else if (P == Polarity::Check)
-        All.push_back(Compare{Cmp::Ne, Ctx.IntTy, havoc(Ctx.IntTy, src(A)),
-                              constant(Ctx.IntTy, 0)});
+        All.push_back({Compare{Cmp::Ne, Ctx.IntTy, havoc(Ctx.IntTy, src(A)),
+                               constant(Ctx.IntTy, 0)},
+                       A});
     }
     return All;
   }
@@ -2833,14 +2888,14 @@ private:
   /// The element Value of FD satisfies the _Invariant atoms over 'FD[]'
   /// (the old prover's elementRead).
   void assumeElementInvariant(const FieldDecl *FD, Operand Value) {
-    for (Cond &C : conjuncts(atomsNaming(FD, true),
-                             Names{{},
-                                   std::nullopt,
-                                   std::nullopt,
-                                   false,
-                                   ElementValue{FD, Value}},
-                             Polarity::Assume))
-      emit(Assume{std::move(C), AssumeSource::StructInvariant});
+    for (Conjunct &C : conjuncts(atomsNaming(FD, true),
+                                 Names{{},
+                                       std::nullopt,
+                                       std::nullopt,
+                                       false,
+                                       ElementValue{FD, Value}},
+                                 Polarity::Assume))
+      emit(Assume{std::move(C.Fact), AssumeSource::StructInvariant});
   }
 
   /// _Take as CodeGen emits it: the pointer is loaded, with its bounds when
@@ -2879,11 +2934,11 @@ private:
                  writtenWithin(Taken)});
     }
     if (Named != Counts.end())
-      for (Cond &C :
+      for (Conjunct &C :
            conjuncts(atomsNaming(*Named, false),
                      Names{{}, std::nullopt, *Object, false, std::nullopt},
                      Polarity::Check))
-        check(std::move(C), CheckKind::InvWrite, CE);
+        check(std::move(C.Fact), CheckKind::InvWrite, CE, C.Atom);
     return V;
   }
 
@@ -2895,10 +2950,10 @@ private:
     llvm::SmallVector<const Expr *, 2> Conds;
     for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
       Conds.push_back(At->getCond());
-    for (Cond &C :
+    for (Conjunct &C :
          conjuncts(Conds, Names{{}, std::nullopt, Object, false, std::nullopt},
                    Polarity::Assume))
-      emit(Assume{std::move(C), AssumeSource::StructInvariant});
+      emit(Assume{std::move(C.Fact), AssumeSource::StructInvariant});
   }
 
   Operand lowerCall(const CallExpr *CE) {
@@ -2945,11 +3000,11 @@ private:
     }
     const FunctionProtoType *FPT = safec::contractType(CE);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPre.empty())
-      for (Cond &C : conjuncts(
+      for (Conjunct &C : conjuncts(
                FPT->getExtraAttributeInfo().SafeCPre,
                Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
                Polarity::Check))
-        check(std::move(C), CheckKind::Pre, CE);
+        check(std::move(C.Fact), CheckKind::Pre, CE, C.Atom);
     if (FD && FD->getIdentifier() && FD->getName() == "strlen" &&
         FD->isExternC() && Args.size() == 1 && FD->getNumParams() == 1 &&
         Nullability && isNonnullType(FD->getParamDecl(0)->getType()) &&
@@ -3013,11 +3068,11 @@ private:
                        ? Nullness::Nonnull
                        : Nullness::MayBeNull);
     if (FPT && !FPT->getExtraAttributeInfo().SafeCPost.empty())
-      for (Cond &C :
+      for (Conjunct &C :
            conjuncts(FPT->getExtraAttributeInfo().SafeCPost,
                      Names{Args, Operand(R), std::nullopt, false, std::nullopt},
                      Polarity::Assume))
-        emit(Assume{std::move(C), AssumeSource::PostAfterCall});
+        emit(Assume{std::move(C.Fact), AssumeSource::PostAfterCall});
     if (FD)
       assumeLibraryPost(CE, FD->getCanonicalDecl(), R, Args);
     if (isRecord(CE->getType()))
@@ -4293,7 +4348,7 @@ class Prover {
     Term X, Y;
   };
   llvm::DenseMap<unsigned, Combined> CombinedOf;
-  llvm::DenseMap<const Check *, bool> Proven;
+  llvm::DenseMap<const Check *, Outcome> Outcomes;
   const Sema &Sem;
 
 public:
@@ -4413,11 +4468,16 @@ public:
       findLive(PostOrder);
       Ok = fixpoint(Order, Rank);
     }
+    auto OutcomeOf = [&](const Check &C) {
+      auto It = Outcomes.find(&C);
+      return Ok && It != Outcomes.end() ? It->second : Outcome::Unproven;
+    };
     std::vector<Verdict> Verdicts;
     for (const Block &B : F.Blocks)
       for (const Instruction &I : B.Insts)
         if (const auto *C = std::get_if<Check>(&I))
-          Verdicts.push_back({C->Kind, C->E, Ok && Proven.lookup(C)});
+          Verdicts.push_back(
+              {C->Kind, C->E, OutcomeOf(*C), C->Atom, C->Element});
     return Verdicts;
   }
 
@@ -6915,9 +6975,36 @@ private:
     const bool Holds = proves(I.Fact);
     Steps = LinearBudget;
     if (Recording)
-      Proven[&I] = Holds;
+      Outcomes[&I] = Holds ? Outcome::Proven : failure(I.Fact);
     if (!Holds && !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()))
       passed(I.Fact);
+  }
+  /// Why the state does not prove Fact.
+  Outcome failure(const Cond &Fact) const {
+    if (const auto *C = std::get_if<Compare>(&Fact)) {
+      if (C->Kind != Cmp::Eq)
+        return Outcome::Unproven;
+      return proves(Compare{Cmp::Le, C->Type, C->LHS, C->RHS})
+                 ? Outcome::LowerFails
+                 : Outcome::UpperFails;
+    }
+    const auto *In = std::get_if<InBounds>(&Fact);
+    if (!In)
+      return Outcome::Unproven;
+    const Value P = value(In->Pointer);
+    const auto *M = std::get_if<MaybeNull>(&P);
+    const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
+    if (!Ptr)
+      return Outcome::Unproven;
+    const std::optional<Term> N = term(In->Size);
+    const Value NV = N ? valueOf(*S, *N) : Value();
+    const auto *Count = std::get_if<Interval>(&NV);
+    const bool Lower = notBelow(*S, *Ptr);
+    const bool Upper = Count && notPast(*S, *Ptr, *N, *Count);
+    if (Lower && Upper)
+      return Outcome::Unproven;
+    return Lower ? Outcome::UpperFails
+                 : (Upper ? Outcome::LowerFails : Outcome::BothFail);
   }
   /// What a failed check gives where it passed, but a comparison the state
   /// contradicts: what follows a check that always fails is still checked.
@@ -6951,7 +7038,7 @@ private:
     for (const Instruction &I : F.Blocks[B].Insts) {
       if (!S) {
         if (const auto *C = std::get_if<Check>(&I); C && Recording)
-          Proven[C] = true;
+          Outcomes[C] = Outcome::Proven;
         continue;
       }
       std::visit([&](const auto &X) { inst(X); }, I);
@@ -8329,18 +8416,25 @@ private:
   bool within(const State &St, const PointerValue &P, const Term &N) const {
     Value NV = valueOf(St, N);
     const auto *Count = std::get_if<Interval>(&NV);
-    if (!Count || !Count->Lo || Count->Lo->isNegative())
+    return Count && Count->Lo && !Count->Lo->isNegative() && notBelow(St, P) &&
+           notPast(St, P, N, *Count);
+  }
+  /// P is at or after the lower end of its bounds in St.
+  bool notBelow(const State &St, const PointerValue &P) const {
+    if (P.Offset.Lo && !P.Offset.Lo->isNegative())
+      return true;
+    if (P.OffsetTerms.empty())
       return false;
-    if (!P.Offset.Lo || P.Offset.Lo->isNegative()) {
-      if (P.OffsetTerms.empty())
-        return false;
-      Linear Before;
-      for (const ScaledTerm &T : P.OffsetTerms)
-        Before.add(T.T, -T.K);
-      if (!provesLinear(St, Before))
-        return false;
-    }
-    if (std::optional<llvm::APInt> End = plus(P.Offset.Hi, Count->Hi);
+    Linear Before;
+    for (const ScaledTerm &T : P.OffsetTerms)
+      Before.add(T.T, -T.K);
+    return provesLinear(St, Before);
+  }
+  /// P + N is at or before the upper end of P's bounds in St, for an N in
+  /// Count.
+  bool notPast(const State &St, const PointerValue &P, const Term &N,
+               const Interval &Count) const {
+    if (std::optional<llvm::APInt> End = plus(P.Offset.Hi, Count.Hi);
         End && End->sle(P.Size))
       return true;
     if (!P.SizeTerm && P.OffsetTerms.empty())

@@ -29,6 +29,7 @@ class ASTContext;
 class CallExpr;
 class Decl;
 class Expr;
+class ParentMap;
 class FieldDecl;
 class FunctionDecl;
 class QualType;
@@ -44,6 +45,15 @@ class VarDecl;
 /// expression, a contract's its own over every visit.
 std::vector<safec::core::Verdict>
 checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC);
+
+/// Records Verdicts, the core prover's on D's body, in
+/// ASTContext::SafeCBoundsVerdicts, and reports each check not proven.
+void reportSafeCVerdicts(Sema &S, const Decl *D, const ParentMap &Parents,
+                         llvm::ArrayRef<safec::core::Verdict> Verdicts);
+
+/// The core prover's verdicts are the ones reported and recorded (-mllvm
+/// -safe-c-core-report), not the static bounds analysis's.
+bool safeCCoreReports();
 
 /// A global or static variable holding a struct with an _Invariant: its
 /// initializer (or zero) must satisfy it. A file-scope variable without an
