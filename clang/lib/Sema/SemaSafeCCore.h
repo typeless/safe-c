@@ -110,8 +110,8 @@ struct TerminatedUnless {
   Operand Result;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull, HasRoom,
-                          NotBelow, Terminated, LeOrNull, TerminatedUnless>;
+using Cond = std::variant<Compare, InBounds, InBoundsOrNull, HasRoom, NotBelow,
+                          Terminated, LeOrNull, TerminatedUnless>;
 
 /// The obligation a check stands for: the old prover's kinds.
 enum class CheckKind {
@@ -308,8 +308,8 @@ struct Check {
   const Expr *E;
 };
 
-using Instruction = std::variant<GlobalAddr, Op, Narrow, Bound, Load, Store, SlotAddr,
-                                 Havoc, Length, Call, Assume, Check>;
+using Instruction = std::variant<GlobalAddr, Op, Narrow, Bound, Load, Store,
+                                 SlotAddr, Havoc, Length, Call, Assume, Check>;
 
 struct Br {
   unsigned Target;
