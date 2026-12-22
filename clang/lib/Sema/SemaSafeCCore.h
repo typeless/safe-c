@@ -132,6 +132,7 @@ enum class AssumeSource {
   Single,
   StringLiteral,
   StringLength,
+  ConstTable,
 };
 
 /// What a register, a slot or a global lowers.

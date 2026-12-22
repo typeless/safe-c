@@ -104,6 +104,7 @@ class Lowering {
   llvm::DenseMap<const Expr *, const Expr *> JoinOfArm;
   llvm::DenseMap<const BinaryOperator *, const Expr *> JoinOfLogical;
   llvm::DenseMap<const CFGBlock *, unsigned> BlockOf;
+  SafeCTableRanges TableRanges;
   std::optional<NullabilitySafetyOptions> Nullability;
   ErrnoAddress Errno;
 
@@ -1684,6 +1685,12 @@ private:
                                        : Nullness::MayBeNull);
       if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
+      if (auto Range = safeCConstTableRange(Ctx, Sub, TableRanges)) {
+        emit(Assume{Compare{Cmp::Ge, T, V, constant(T, Range->first)},
+                    AssumeSource::ConstTable});
+        emit(Assume{Compare{Cmp::Le, T, V, constant(T, Range->second)},
+                    AssumeSource::ConstTable});
+      }
       return V;
     }
     case CK_ArrayToPointerDecay: {
@@ -3191,10 +3198,12 @@ private:
     return Names[static_cast<unsigned>(std::get<Cmp>(K))];
   }
   static const char *kind(AssumeSource K) {
-    static const char *Names[] = {
-        "type-range",       "count",          "pre-at-entry", "post-after-call",
-        "struct-invariant", "loop-invariant", "library-fact", "unsafe",
-        "single",           "string-literal", "string-length"};
+    static const char *Names[] = {"type-range",       "count",
+                                  "pre-at-entry",     "post-after-call",
+                                  "struct-invariant", "loop-invariant",
+                                  "library-fact",     "unsafe",
+                                  "single",           "string-literal",
+                                  "string-length",    "const-table"};
     return Names[static_cast<unsigned>(K)];
   }
   void cond(const Cond &C) {

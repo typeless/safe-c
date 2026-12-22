@@ -2998,6 +2998,19 @@ safe-c-core-step-back.c. Census against d51: 13 lost keys gone in each
 ownership mode, none new, gained keys and errors unchanged. CPU over a
 sample of 624 compare jobs, both orders: +0.9%.
 
+Const tables, 2026-12-22. An integer read by a subscript of a const,
+non-volatile, non-weak array of static storage, whose initializer is
+visible, gets two assumes after its load, `ge` and `le`, source
+`const-table`: the least and greatest value of the initializer, with 0
+where elements are not listed. Both provers take the range from one
+function (`safeCConstTableRange`, static-bounds.md:619). The premise,
+that no checked code writes a const array, is the one the old prover
+has: a cast or an argument that drops `const` is refused. Lean: the
+`assume` rule, with the range as the premise. Lit
+safe-c-core-const-table.c. Census against the steps-back commit: 39 lost
+keys gone in each ownership mode, none new, gained keys and errors
+unchanged. CPU over the sample: +0.65%.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with

@@ -69,6 +69,18 @@ bool checkSafeCInvariantZero(Sema &S, SourceLocation Loc, QualType T);
 /// FD is a field an _Invariant of its struct names.
 bool safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD);
 
+/// The least and greatest value of each const table asked for, or none when a
+/// value is unknown or too wide.
+using SafeCTableRanges =
+    llvm::DenseMap<const VarDecl *, std::optional<std::pair<int64_t, int64_t>>>;
+
+/// The range an element read at L has from its table's initializer: L is a
+/// subscript of a const, non-volatile, non-weak array of static storage, whose
+/// integers no checked code can write.
+std::optional<std::pair<int64_t, int64_t>>
+safeCConstTableRange(const ASTContext &Ctx, const Expr *L,
+                     SafeCTableRanges &Ranges);
+
 /// The pointer as written under the implicit conversions and bounds
 /// wrappers -fbounds-safety adds for a call argument: its pointee is the
 /// type of the memory the callee writes ('char', not the parameter's
