@@ -3398,6 +3398,13 @@ struct Interval {
 /// How the facts name a value: a variable, or a constant of ProofBits bits.
 using Term = std::variant<unsigned, llvm::APInt>;
 
+/// T * K, as an integer.
+struct ScaledTerm {
+  Term T;
+  llvm::APInt K = llvm::APInt(ProofBits, 1);
+  bool operator==(const ScaledTerm &O) const { return T == O.T && K == O.K; }
+};
+
 /// A pointer: its offset in bytes from the lower end of its bounds, and the
 /// size of its bounds in bytes; increment 3's P1 also names the offset by
 /// terms whose sum, as an integer, is equal to it (design 13's E7: none, or
@@ -3406,9 +3413,13 @@ using Term = std::variant<unsigned, llvm::APInt>;
 struct PointerValue {
   Interval Offset;
   llvm::APInt Size;
-  llvm::SmallVector<Term, 2> OffsetTerms;
-  std::optional<Term> SizeTerm;
+  llvm::SmallVector<ScaledTerm, 2> OffsetTerms;
+  std::optional<ScaledTerm> SizeTerm;
 };
+
+/// What design 28 names of a pointer that differs between a join's arms: its
+/// offset and its size, in units of the size of the type it points to.
+enum class Measure { Offset, Size };
 
 /// A register defined as Factor * K in Type, for a constant K > 0.
 struct Product {
@@ -3833,6 +3844,7 @@ class Prover {
     QualType Type;
   };
   llvm::SmallVector<Shift, 4> Pending;
+  std::map<std::pair<unsigned, Measure>, unsigned> MeasureIds;
   /// The shift each register names, for the thresholds of a comparison with it.
   std::vector<std::optional<Shift>> Shifted;
   /// For each loop head, the pairs its widening kept a bound of that the state
@@ -4225,6 +4237,86 @@ private:
     return llvm::any_of(reached(V),
                         [&](unsigned U) { return isNameOf(B, Term(U)); });
   }
+  unsigned measureName(unsigned N, Measure M) {
+    auto [It, New] = MeasureIds.try_emplace(
+        {N, M}, unsigned(NumRegs + 1 + NameBlock.size()));
+    if (New)
+      NameBlock.push_back(NameBlock[N - NumRegs - 1]);
+    return It->second;
+  }
+  /// Base + Shift, as an integer.
+  struct Measured {
+    Term Base;
+    llvm::APInt Shift;
+  };
+  /// P's offset or size as Measured units of Unit bytes, where its terms state
+  /// it: at most one variable, whose bytes are Unit times a term.
+  std::optional<Measured> measured(const State &St, const PointerValue &P,
+                                  Measure M, const llvm::APInt &Unit) const {
+    llvm::SmallVector<ScaledTerm, 2> Terms;
+    if (M == Measure::Size) {
+      Terms = {P.SizeTerm ? *P.SizeTerm : ScaledTerm{P.Size}};
+    } else if (!P.OffsetTerms.empty()) {
+      Terms = P.OffsetTerms;
+    } else {
+      if (!P.Offset.Lo || !P.Offset.Hi || *P.Offset.Lo != *P.Offset.Hi)
+        return std::nullopt;
+      Terms = {ScaledTerm{*P.Offset.Lo}};
+    }
+    llvm::APInt Constant(ProofBits, 0);
+    std::optional<Term> Base;
+    for (const ScaledTerm &T : Terms) {
+      if (const auto *K = std::get_if<llvm::APInt>(&T.T)) {
+        Constant += *K * T.K;
+        continue;
+      }
+      if (Base)
+        return std::nullopt;
+      Term Of = T.T;
+      llvm::APInt K = T.K;
+      while (K != Unit) {
+        const Product *By = exactProduct(St, Of);
+        if (!By)
+          return std::nullopt;
+        Of = By->Factor;
+        K *= By->K;
+      }
+      Base = Of;
+    }
+    if (!Constant.srem(Unit).isZero())
+      return std::nullopt;
+    llvm::APInt Shift = Constant.sdiv(Unit);
+    if (!Base)
+      return Measured{Shift, llvm::APInt(ProofBits, 0)};
+    if (const auto *K = std::get_if<llvm::APInt>(&*Base))
+      return Measured{*K + Shift, llvm::APInt(ProofBits, 0)};
+    return Measured{*Base, Shift};
+  }
+  /// The size of what a pointer of type Ty points to, 1 where it has none.
+  llvm::APInt unitOf(const Type *Ty) const {
+    uint64_t Bytes = Ty && Ty->isPointerType()
+                         ? sizeOfFixed(Ctx, Ty->getPointeeType())
+                         : 0;
+    return llvm::APInt(ProofBits, Bytes ? Bytes : 1);
+  }
+  /// A name's value P with its offset and size read from St's facts on the
+  /// terms that state them.
+  PointerValue measuredIn(const State &St, PointerValue P) const {
+    auto Least = [&](const ScaledTerm &T) -> std::optional<llvm::APInt> {
+      std::optional<llvm::APInt> L = lo(St, std::get<unsigned>(T.T));
+      return L ? std::optional(*L * T.K) : std::nullopt;
+    };
+    if (!P.OffsetTerms.empty()) {
+      const ScaledTerm &T = P.OffsetTerms.front();
+      std::optional<llvm::APInt> H = hi(St, std::get<unsigned>(T.T));
+      P.Offset = {Least(T), H ? std::optional(*H * T.K) : std::nullopt};
+    }
+    if (P.SizeTerm) {
+      std::optional<llvm::APInt> L = Least(*P.SizeTerm);
+      P.Size = L && !L->isNegative() ? *L : llvm::APInt(ProofBits, 0);
+    }
+    return P;
+  }
   unsigned nameFor(unsigned B, const Place &C) {
     auto [It, New] = NameIds.try_emplace(
         {B, C}, unsigned(NumRegs + 1 + NameBlock.size()));
@@ -4285,13 +4377,14 @@ private:
       Known = &It->second;
     if (Known)
       if (const auto *P = std::get_if<PointerValue>(Known))
-        return *P;
+        return isName(V) ? measuredIn(St, *P) : *P;
     if (Known)
       if (const auto *M = std::get_if<MaybeNull>(Known)) {
+        PointerValue P = isName(V) ? measuredIn(St, M->Bounds) : M->Bounds;
         for (unsigned G : M->Guards)
           if (St.NotZero.count(G))
-            return M->Bounds;
-        return *M;
+            return P;
+        return MaybeNull{std::move(P), M->Guards, M->FromNull};
       }
     std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
     bool Null = L && H && L->isZero() && H->isZero();
@@ -4734,18 +4827,18 @@ private:
       bool AtZero = P->Offset.Lo && P->Offset.Hi && P->Offset.Lo->isZero() &&
                     P->Offset.Hi->isZero();
       std::optional<Term> T;
-      if (Forward)
+      if (B->Lo && B->Hi && *B->Lo == *B->Hi)
+        T = Term(Forward ? *B->Lo : -*B->Lo);
+      else if (Forward)
         T = term(I.RHS);
-      else if (B->Lo && B->Hi && *B->Lo == *B->Hi)
-        T = Term(-*B->Lo);
       bool Variable = T && std::holds_alternative<unsigned>(*T);
       if (AtZero && Variable) {
-        Sum.OffsetTerms = {*T};
+        Sum.OffsetTerms = {ScaledTerm{*T}};
       } else if (StepZero) {
         Sum.OffsetTerms = P->OffsetTerms;
       } else if (T && !P->OffsetTerms.empty()) {
         Sum.OffsetTerms = P->OffsetTerms;
-        Sum.OffsetTerms.push_back(*T);
+        Sum.OffsetTerms.push_back(ScaledTerm{*T});
       }
       if (M) {
         V = MaybeNull{std::move(Sum), M->Guards,
@@ -5050,7 +5143,8 @@ private:
                      Ptr->Offset.Lo->isZero() && Ptr->Offset.Hi->isZero() &&
                      Ptr->OffsetTerms.empty() &&
                      (K ? Ptr->Size == *K && !Ptr->SizeTerm
-                        : Ptr->Size == *Count->Lo && Ptr->SizeTerm == Size);
+                        : Ptr->Size == *Count->Lo &&
+                              Ptr->SizeTerm == ScaledTerm{*Size});
     if (Unchanged) {
       define(I.Result, {});
       Reads[I.Result.Id] = std::move(Source);
@@ -5058,8 +5152,10 @@ private:
     }
     PointerValue Narrowed =
         K ? PointerValue{exactly(llvm::APInt(ProofBits, 0)), *K}
-          : PointerValue{
-                exactly(llvm::APInt(ProofBits, 0)), *Count->Lo, {}, *Size};
+          : PointerValue{exactly(llvm::APInt(ProofBits, 0)),
+                         *Count->Lo,
+                         {},
+                         ScaledTerm{*Size}};
     if (!M) {
       define(I.Result, std::move(Narrowed));
       return;
@@ -5301,8 +5397,10 @@ private:
     if (Count->Hi && *Count->Lo == *Count->Hi)
       return PointerValue{exactly(llvm::APInt(ProofBits, 0)), *Count->Lo};
     if (std::holds_alternative<unsigned>(Size))
-      return PointerValue{
-          exactly(llvm::APInt(ProofBits, 0)), *Count->Lo, {}, Size};
+      return PointerValue{exactly(llvm::APInt(ProofBits, 0)),
+                          *Count->Lo,
+                          {},
+                          ScaledTerm{Size}};
     return std::nullopt;
   }
   /// The same rule for a pointer whose term is not its own register (a load
@@ -5556,7 +5654,13 @@ private:
     if (Arms.size() == 1 && !HasNames[B])
       return *Arms[0];
     State J;
-    llvm::SmallVector<std::pair<unsigned, llvm::SmallVector<Term, 4>>, 8> Phis;
+    struct Phi {
+      unsigned Name;
+      llvm::SmallVector<Term, 4> Held;
+      llvm::SmallVector<llvm::APInt, 4> Shift;
+    };
+    llvm::SmallVector<Phi, 8> Phis, Measures;
+    const llvm::APInt NoShift(ProofBits, 0);
     llvm::SmallDenseSet<unsigned, 8> IntegerNames;
     for (const auto &[C, First] : Arms[0]->Cells) {
       llvm::SmallVector<Term, 4> Held;
@@ -5582,20 +5686,41 @@ private:
       llvm::SmallVector<std::pair<const State *, Term>, 4> Held2;
       for (unsigned I = 0; I < Arms.size(); ++I)
         Held2.push_back({Arms[I], Held[I]});
-      setNameValue(N, nameHull(N, Held2));
-      const Type *Ty = std::visit(
-          [](const auto &P) -> const Type * {
-            if constexpr (std::is_same_v<std::decay_t<decltype(P)>,
-                                         LengthPlace>)
-              return nullptr;
-            else
-              return P.Ty;
-          },
-          C);
+      const Type *Ty = typeAt(C);
+      setNameValue(N, nameHull(N, unitOf(Ty), Held2));
       if (!Ty || Ty->isIntegerType())
         IntegerNames.insert(N);
-      Phis.push_back({N, std::move(Held)});
+      if (Ty && Ty->isPointerType()) {
+        llvm::SmallVector<Phi, 2> Of;
+        for (unsigned I = 0; I < Arms.size(); ++I)
+          for (const auto &[Name, Is] : measuresOf(*Arms[I], N, Held[I])) {
+            Phi *At = llvm::find_if(
+                Of, [&](const Phi &P) { return P.Name == Name; });
+            if (At == Of.end()) {
+              Of.push_back({Name, {}, {}});
+              At = &Of.back();
+            }
+            At->Held.push_back(Is.Base);
+            At->Shift.push_back(Is.Shift);
+          }
+        for (Phi &P : Of)
+          if (P.Held.size() == Arms.size())
+            Measures.push_back(std::move(P));
+      }
+      Phis.push_back({N, std::move(Held), {Arms.size(), NoShift}});
     }
+    llvm::SmallDenseSet<unsigned, 4> MeasureNames;
+    llvm::SmallVector<uint64_t, 8> Paired;
+    for (const Phi &P : Measures) {
+      MeasureNames.insert(P.Name);
+      for (unsigned N : IntegerNames) {
+        Paired.push_back(factKey(P.Name, N));
+        Paired.push_back(factKey(N, P.Name));
+      }
+    }
+    IntegerNames.insert(MeasureNames.begin(), MeasureNames.end());
+    llvm::SmallVector<Phi, 8> Joined = Phis;
+    llvm::append_range(Joined, Measures);
     auto HullOf =
         [&](llvm::ArrayRef<std::pair<unsigned, const State *>> Which) {
           llvm::SmallVector<Facts, 4> PerArm;
@@ -5608,23 +5733,24 @@ private:
                   !boundToNameOf(B, factRight(K)))
                 R[K] = C;
             auto Put = [&](unsigned X, unsigned Y, const llvm::APInt &C) {
-              if (X == Y)
+              if (X == Y || !fitsFact(C))
                 return;
               auto [It, New] = R.try_emplace(factKey(X, Y), C);
               if (!New && C.slt(It->second))
                 It->second = C;
             };
             auto Targets = [&](unsigned W) {
-              llvm::SmallVector<unsigned, 2> T;
+              llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2> T;
               if (!boundToNameOf(B, W))
-                T.push_back(W);
-              for (const auto &[N, Held] : Phis)
-                if (const auto *V = std::get_if<unsigned>(&Held[I]);
+                T.push_back({W, NoShift});
+              for (const Phi &P : Joined)
+                if (const auto *V = std::get_if<unsigned>(&P.Held[I]);
                     V && *V == W)
-                  T.push_back(N);
+                  T.push_back({P.Name, P.Shift[I]});
               return T;
             };
-            for (const auto &[N, Held] : Phis) {
+            for (const auto &[N, Held, Shift] : Joined) {
+              const llvm::APInt &By = Shift[I];
               if (const auto *K = std::get_if<llvm::APInt>(&Held[I])) {
                 if (fitsFact(*K)) {
                   Put(N, Zero, *K);
@@ -5633,21 +5759,23 @@ private:
                 continue;
               }
               unsigned V = std::get<unsigned>(Held[I]);
-              if (std::optional<llvm::APInt> H = hi(A, V); H && fitsFact(*H))
-                Put(N, Zero, *H);
-              if (std::optional<llvm::APInt> L = lo(A, V); L && fitsFact(*L))
-                Put(Zero, N, -*L);
-              for (unsigned M : Targets(V)) {
-                Put(N, M, llvm::APInt(ProofBits, 0));
-                Put(M, N, llvm::APInt(ProofBits, 0));
+              if (std::optional<llvm::APInt> H = hi(A, V);
+                  H && fitsFact(*H + By))
+                Put(N, Zero, *H + By);
+              if (std::optional<llvm::APInt> L = lo(A, V);
+                  L && fitsFact(*L + By))
+                Put(Zero, N, -(*L + By));
+              for (const auto &[M, Of] : Targets(V)) {
+                Put(N, M, By - Of);
+                Put(M, N, Of - By);
               }
               for (const auto &[K, C] : A.Bounds) {
                 if (factLeft(K) == V && factRight(K) != Zero)
-                  for (unsigned M : Targets(factRight(K)))
-                    Put(N, M, C);
+                  for (const auto &[M, Of] : Targets(factRight(K)))
+                    Put(N, M, C + By - Of);
                 if (factRight(K) == V && factLeft(K) != Zero)
-                  for (unsigned M : Targets(factLeft(K)))
-                    Put(M, N, C);
+                  for (const auto &[M, Of] : Targets(factLeft(K)))
+                    Put(M, N, C + Of - By);
               }
             }
             PerArm.push_back(std::move(R));
@@ -5657,9 +5785,9 @@ private:
             return std::optional<Facts>();
           auto ConstantIn = [&](unsigned W, unsigned Arm) {
             return IntegerNames.count(W) &&
-                   llvm::any_of(Phis, [&](const auto &P) {
-                     return P.first == W &&
-                            std::holds_alternative<llvm::APInt>(P.second[Arm]);
+                   llvm::any_of(Joined, [&](const Phi &P) {
+                     return P.Name == W &&
+                            std::holds_alternative<llvm::APInt>(P.Held[Arm]);
                    });
           };
           auto ThroughZero = [&](const Facts &M, unsigned X,
@@ -5673,47 +5801,51 @@ private:
             return *ToZero + *FromZero;
           };
           llvm::SmallDenseSet<unsigned, 4> Derivable;
-          for (const auto &[N, Held] : Phis)
+          for (const Phi &P : Joined)
             for (unsigned A : ArmOf)
-              if (ConstantIn(N, A))
-                Derivable.insert(N);
+              if (ConstantIn(P.Name, A))
+                Derivable.insert(P.Name);
           auto Derives = [&](unsigned X, unsigned Y) {
             return (Derivable.count(X) || Derivable.count(Y)) &&
-                   (!LoopHead[B] || Thresholds.count(factKey(X, Y)));
+                   (!LoopHead[B] || Thresholds.count(factKey(X, Y)) ||
+                    llvm::is_contained(Paired, factKey(X, Y)));
           };
           auto BoundIn = [&](unsigned A, unsigned X, unsigned Y,
                              bool &Explicit) -> std::optional<llvm::APInt> {
             if (std::optional<llvm::APInt> Bound = boundOf(PerArm[A], X, Y))
               return Bound;
             if (!Derives(X, Y) ||
-                (!ConstantIn(X, ArmOf[A]) && !ConstantIn(Y, ArmOf[A])))
+                (!ConstantIn(X, ArmOf[A]) && !ConstantIn(Y, ArmOf[A]) &&
+                 !llvm::is_contained(Paired, factKey(X, Y))))
               return std::nullopt;
             Explicit = false;
             return ThroughZero(PerArm[A], X, Y);
           };
           llvm::SmallVector<std::pair<uint64_t, llvm::APInt>, 4> Extra;
-          for (unsigned From = 1; From < PerArm.size() && !Derivable.empty();
-               ++From)
-            for (const auto &[K, First] : PerArm[From]) {
-              unsigned X = factLeft(K), Y = factRight(K);
-              if (!Derives(X, Y) || PerArm[0].count(K) ||
-                  llvm::any_of(Extra,
-                               [&](const auto &E) { return E.first == K; }))
-                continue;
-              std::optional<llvm::APInt> Most;
-              for (unsigned A = 0; A < PerArm.size(); ++A) {
-                bool Explicit = true;
-                std::optional<llvm::APInt> Bound = BoundIn(A, X, Y, Explicit);
-                if (!Bound) {
-                  Most.reset();
-                  break;
-                }
-                if (!Most || Most->slt(*Bound))
-                  Most = *Bound;
-              }
-              if (Most)
-                Extra.push_back({K, *Most});
+          auto Candidate = [&](uint64_t K) {
+            unsigned X = factLeft(K), Y = factRight(K);
+            if (!Derives(X, Y) || PerArm[0].count(K) ||
+                llvm::any_of(Extra,
+                             [&](const auto &E) { return E.first == K; }))
+              return;
+            std::optional<llvm::APInt> Most;
+            for (unsigned A = 0; A < PerArm.size(); ++A) {
+              bool Explicit = true;
+              std::optional<llvm::APInt> Bound = BoundIn(A, X, Y, Explicit);
+              if (!Bound)
+                return;
+              if (!Most || Most->slt(*Bound))
+                Most = *Bound;
             }
+            Extra.push_back({K, *Most});
+          };
+          if (!Derivable.empty()) {
+            for (uint64_t K : Paired)
+              Candidate(K);
+            for (unsigned From = 1; From < PerArm.size(); ++From)
+              for (const auto &Stated : PerArm[From])
+                Candidate(Stated.first);
+          }
           Facts Hull = std::move(PerArm[0]);
           llvm::SmallVector<uint64_t, 4> Derived;
           for (unsigned A = 1; A < PerArm.size(); ++A) {
@@ -5777,7 +5909,7 @@ private:
       }
       Keep(Key, Which);
     }
-    for (const auto &[N, Held] : Phis) {
+    for (const auto &[N, Held, Shift] : Phis) {
       llvm::SmallVector<std::pair<unsigned, const State *>, 4> Which;
       for (unsigned I = 0; I < Arms.size(); ++I) {
         if (const auto *K = std::get_if<llvm::APInt>(&Held[I])) {
@@ -5839,9 +5971,10 @@ private:
   /// term itself; any other arm gives no value. The hull may be null,
   /// guarded by N, when any arm may be.
   std::optional<Value>
-  nameHull(unsigned N,
-           llvm::ArrayRef<std::pair<const State *, Term>> Arms) const {
+  nameHull(unsigned N, const llvm::APInt &Unit,
+           llvm::ArrayRef<std::pair<const State *, Term>> Arms) {
     std::optional<PointerValue> H;
+    llvm::SmallVector<std::pair<const State *, PointerValue>, 4> Pointers;
     bool MayBeNull = false;
     for (const auto &[St, T] : Arms) {
       if (const auto *K = std::get_if<llvm::APInt>(&T)) {
@@ -5867,6 +6000,7 @@ private:
       } else {
         return std::nullopt;
       }
+      Pointers.push_back({St, P});
       if (!H) {
         H = PointerValue{P.Offset, P.Size, {}, std::nullopt};
         continue;
@@ -5886,14 +6020,38 @@ private:
     }
     if (!H)
       return std::nullopt;
+    auto Names = [&](Measure M) {
+      return !MayBeNull && llvm::all_of(Pointers, [&](const auto &P) {
+        return measured(*P.first, P.second, M, Unit).has_value();
+      });
+    };
+    const PointerValue &First = Pointers.front().second;
+    bool SameSize =
+        Pointers.size() == Arms.size() &&
+        llvm::all_of(Pointers, [&](const auto &P) {
+          return P.second.SizeTerm == First.SizeTerm &&
+                 (First.SizeTerm || P.second.Size == First.Size);
+        });
+    if (SameSize && !MeasureIds.count({N, Measure::Size}) &&
+        !(First.SizeTerm &&
+          isNameOf(NameBlock[N - NumRegs - 1], First.SizeTerm->T)))
+      H->SizeTerm = First.SizeTerm;
+    else if (Names(Measure::Size))
+      H->SizeTerm = ScaledTerm{measureName(N, Measure::Size), Unit};
+    bool Exact = H->Offset.Lo && H->Offset.Hi && *H->Offset.Lo == *H->Offset.Hi;
+    if ((!Exact || MeasureIds.count({N, Measure::Offset})) &&
+        Names(Measure::Offset))
+      H->OffsetTerms = {ScaledTerm{measureName(N, Measure::Offset), Unit}};
     if (MayBeNull)
       return Value(
           MaybeNull{std::move(*H), {N}, exactly(llvm::APInt(ProofBits, 0))});
     return Value(std::move(*H));
   }
 
-  /// J8: an unset entry takes its first hull; a held entry whose hull
-  /// differs, or gives no value, is dropped for the run.
+  /// J8: an unset entry takes its first hull; a held entry whose hull differs,
+  /// or gives no value, is dropped for the run, but that an offset or a size
+  /// may come to be stated by a name, and a size term may go, once each. The
+  /// constants a term states are read from the facts (measuredIn).
   void setNameValue(unsigned N, std::optional<Value> Hull) {
     auto It = NameValues.find(N);
     if (It != NameValues.end() &&
@@ -5906,21 +6064,50 @@ private:
       }
       return;
     }
-    auto SamePointer = [](const PointerValue &A, const PointerValue &B) {
-      return A.Offset.Lo == B.Offset.Lo && A.Offset.Hi == B.Offset.Hi &&
-             A.Size == B.Size;
+    auto Named = [&](const ScaledTerm &T, Measure M) -> bool {
+      auto Id = MeasureIds.find({N, M});
+      return Id != MeasureIds.end() && T.T == Term(Id->second);
     };
-    bool Same = false;
+    auto Follows = [&](const PointerValue &Held, const PointerValue &New) {
+      bool Offset = Held.OffsetTerms.empty()
+                        ? !New.OffsetTerms.empty() ||
+                              (Held.Offset.Lo == New.Offset.Lo &&
+                               Held.Offset.Hi == New.Offset.Hi)
+                        : !New.OffsetTerms.empty();
+      if (!Offset)
+        return false;
+      if (New.SizeTerm && Named(*New.SizeTerm, Measure::Size))
+        return true;
+      if (!Held.SizeTerm)
+        return Held.Size == New.Size;
+      return !Named(*Held.SizeTerm, Measure::Size) &&
+             (!New.SizeTerm || Held.SizeTerm == New.SizeTerm);
+    };
+    auto Same = [](const PointerValue &Held, const PointerValue &New) {
+      return Held.OffsetTerms.empty() == New.OffsetTerms.empty() &&
+             (Held.SizeTerm == New.SizeTerm || !Held.SizeTerm);
+    };
     if (Hull) {
-      const auto *AP = std::get_if<PointerValue>(&It->second);
-      const auto *BP = std::get_if<PointerValue>(&*Hull);
-      const auto *AM = std::get_if<MaybeNull>(&It->second);
-      const auto *BM = std::get_if<MaybeNull>(&*Hull);
-      Same = (AP && BP && SamePointer(*AP, *BP)) ||
-             (AM && BM && SamePointer(AM->Bounds, BM->Bounds));
+      auto *HeldP = std::get_if<PointerValue>(&It->second);
+      auto *NewP = std::get_if<PointerValue>(&*Hull);
+      if (auto *HeldM = std::get_if<MaybeNull>(&It->second))
+        HeldP = &HeldM->Bounds;
+      if (auto *NewM = std::get_if<MaybeNull>(&*Hull))
+        NewP = &NewM->Bounds;
+      if (HeldP && NewP && It->second.index() == Hull->index() &&
+          Follows(*HeldP, *NewP)) {
+        if (Same(*HeldP, *NewP) &&
+            !(NewP->SizeTerm && !HeldP->SizeTerm &&
+              Named(*NewP->SizeTerm, Measure::Size)))
+          return;
+        if (!HeldP->SizeTerm && NewP->SizeTerm &&
+            !Named(*NewP->SizeTerm, Measure::Size))
+          NewP->SizeTerm.reset();
+        It->second = std::move(*Hull);
+        NameValuesChanged = true;
+        return;
+      }
     }
-    if (Same)
-      return;
     It->second = std::monostate{};
     NameValuesChanged = true;
   }
@@ -5939,7 +6126,10 @@ private:
       }
       if (!(O->second == It->second)) {
         unsigned N = nameFor(B, It->first);
-        setNameValue(N, nameHull(N, {{&Old, O->second}, {&New, It->second}}));
+        setNameValue(N, nameHull(N, unitOf(typeAt(It->first)),
+                                 {{&Old, O->second}, {&New, It->second}}));
+        aliasMeasures(New, N, It->second);
+        aliasMeasures(Before, N, O->second);
         alias(New, N, It->second);
         alias(Before, N, O->second);
         It->second = N;
@@ -6006,6 +6196,48 @@ private:
     });
     return New;
   }
+  /// The measures N's value names, each with T's as its operand in St.
+  llvm::SmallVector<std::pair<unsigned, Measured>, 2>
+  measuresOf(const State &St, unsigned N, const Term &T) const {
+    llvm::SmallVector<std::pair<unsigned, Measured>, 2> Out;
+    auto Held = NameValues.find(N);
+    const auto *Named = Held == NameValues.end()
+                            ? nullptr
+                            : std::get_if<PointerValue>(&Held->second);
+    if (!Named)
+      return Out;
+    Value V = valueOf(St, T);
+    const auto *P = std::get_if<PointerValue>(&V);
+    auto Add = [&](Measure M, const ScaledTerm &Name) {
+      auto Id = MeasureIds.find({N, M});
+      if (Id == MeasureIds.end() || !(Name.T == Term(Id->second)))
+        return;
+      if (P)
+        if (std::optional<Measured> Is = measured(St, *P, M, Name.K))
+          Out.push_back({Id->second, *Is});
+    };
+    if (!Named->OffsetTerms.empty())
+      Add(Measure::Offset, Named->OffsetTerms.front());
+    if (Named->SizeTerm)
+      Add(Measure::Size, *Named->SizeTerm);
+    return Out;
+  }
+  void aliasMeasures(State &St, unsigned N, const Term &T) {
+    for (const auto &[Name, Is] : measuresOf(St, N, T)) {
+      le(St, Name, Is.Base, Is.Shift);
+      le(St, Is.Base, Name, -Is.Shift);
+    }
+  }
+  static const Type *typeAt(const Place &P) {
+    return std::visit(
+        [](const auto &At) -> const Type * {
+          if constexpr (std::is_same_v<std::decay_t<decltype(At)>, LengthPlace>)
+            return nullptr;
+          else
+            return At.Ty;
+        },
+        P);
+  }
   /// N equals T in St, when N is not yet in St's facts.
   void alias(State &St, unsigned N, const Term &T) {
     if (const auto *V = std::get_if<unsigned>(&T); V && *V == N)
@@ -6029,29 +6261,30 @@ private:
     if (!P.SizeTerm) {
       Linear L;
       L.add(N, llvm::APInt(ProofBits, 1));
-      for (const Term &T : P.OffsetTerms)
-        L.add(T, llvm::APInt(ProofBits, 1));
+      for (const ScaledTerm &T : P.OffsetTerms)
+        L.add(T.T, T.K);
       L.C -= P.Size;
       return provesLinear(St, L);
     }
-    if (const auto *K = std::get_if<llvm::APInt>(&N)) {
-      if (P.OffsetTerms.size() == 1 &&
-          provesScaledLE(St, P.OffsetTerms[0], *P.SizeTerm, -*K))
+    if (const auto *K = std::get_if<llvm::APInt>(&N);
+        K && P.SizeTerm->K.isOne()) {
+      if (P.OffsetTerms.size() == 1 && P.OffsetTerms[0].K.isOne() &&
+          provesScaledLE(St, P.OffsetTerms[0].T, P.SizeTerm->T, -*K))
         return true;
-      if (P.Offset.Hi && provesScaledLE(St, *P.Offset.Hi + *K, *P.SizeTerm,
+      if (P.Offset.Hi && provesScaledLE(St, *P.Offset.Hi + *K, P.SizeTerm->T,
                                         llvm::APInt(ProofBits, 0)))
         return true;
-    } else if (P.Offset.Hi &&
-               provesScaledLE(St, N, *P.SizeTerm, -*P.Offset.Hi)) {
+    } else if (!K && P.SizeTerm->K.isOne() && P.Offset.Hi &&
+               provesScaledLE(St, N, P.SizeTerm->T, -*P.Offset.Hi)) {
       return true;
     }
     llvm::APInt One(ProofBits, 1);
     Linear L;
     L.add(N, One);
-    L.add(*P.SizeTerm, -One);
+    L.add(P.SizeTerm->T, -P.SizeTerm->K);
     if (!P.OffsetTerms.empty())
-      for (const Term &T : P.OffsetTerms)
-        L.add(T, One);
+      for (const ScaledTerm &T : P.OffsetTerms)
+        L.add(T.T, T.K);
     else if (P.Offset.Hi)
       L.C += *P.Offset.Hi;
     else

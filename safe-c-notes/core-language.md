@@ -3071,6 +3071,31 @@ store `s.order[1] = 2` loaded the element back through a narrowed
 address, which names no cell; the check takes the stored value. Lit
 safe-c-core-element-init.c.
 
+Named offsets and sizes, 2026-12-22 (design 28). A pointer cell whose
+arms differ got the hull of constant offsets and the least constant size,
+so `*p++` in a counted loop and `line = realloc(line, max)` beside `max`
+were lost. The join's pointer name now has two integer names: its offset
+and its size, counted in units of the size of the type it points to
+(`measureName`). Each is a cell of the join like an integer name's: its
+operand on an arm is a constant, or a variable plus a constant
+(`measured`; Lean `measure_arm`), and the pointer's value cites it scaled
+(`ScaledTerm`), so the value stays the same while its facts move
+(`measuredIn`). The join reads each pair of such a name and an integer
+name through zero, as no comparison states it. A size term that every arm
+holds is kept instead. Null arms count: `p = 0` before a loop that sets
+`p = resize(m)` holds no size term, and a hull that skipped that arm kept
+`m`'s name of an inner loop, which a later turn gives a larger value.
+
+Why a variable and not a relational domain of offsets: a domain would
+need its own join, widening and closure beside the facts', and its
+relation to the integers is what the loops need; a variable adds none of
+the three. Why units: `4 * i` against an offset in bytes is no difference
+bound. Why a size name and not "the cell equal to the size": equality does
+not hold where `m--` or a larger buffer keeps only `m <= size`. Left out,
+both provers or this one alone rejecting: a step by 8 with a count by 1
+(`offset = 8 * i`, both), and a bound from `p < end` or a step by a
+variable (this one). Lit safe-c-core-pointer-loop.c.
+
 The lost keys that block the removal, 2026-12-22. The census's "lost in
 accepted" counts only programs both provers accept, so a lost key in a
 program that the bounds prover alone rejects was hidden. In d51, with
