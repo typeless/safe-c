@@ -5875,26 +5875,34 @@ private:
     return G->Invariant && !E.Within.isNull() &&
            !safec::mayHold(Ctx, E.Within, G->Parent);
   }
+  /// E may write to Slot: it says that slot, or its address left it.
+  bool reaches(const Reach &E, unsigned Slot) const {
+    if (const auto *Bytes = std::get_if<CellBytes>(&E.Where))
+      return Slot == Bytes->At.Slot;
+    if (const auto *Whole = std::get_if<WholeSlot>(&E.Where))
+      return Slot == Whole->Slot;
+    const auto *Any = std::get_if<Anywhere>(&E.Where);
+    return Escaped[Slot] || (Any && llvm::is_contained(Any->Slots, Slot));
+  }
   /// The frame rule for the value a place holds (Lean's Row.keeps_cell and
   /// Row.keeps_length).
   bool preserves(const Reach &E, const Place &P) const {
     auto Overlaps = [&](int64_t From, int64_t End, int64_t At, const Type *Ty) {
+      if (At >= End || From - At >= WidestHeld)
+        return false;
+      if (At >= From)
+        return true;
       const int64_t Bytes = sizeOfFixed(Ctx, QualType(Ty, 0));
-      return At < End && (Bytes == 0 || From < At + Bytes);
+      return Bytes == 0 || From < At + Bytes;
     };
     const auto *Bytes = std::get_if<CellBytes>(&E.Where);
     const auto *Whole = std::get_if<WholeSlot>(&E.Where);
     const auto *Fields = std::get_if<FieldBytes>(&E.Where);
-    const auto *Any = std::get_if<Anywhere>(&E.Where);
     if (const auto *C = std::get_if<Cell>(&P)) {
-      if (Bytes)
-        return C->Slot != Bytes->At.Slot ||
-               !Overlaps(Bytes->At.Offset, Bytes->End, C->Offset, C->Ty);
-      if (Whole)
-        return C->Slot != Whole->Slot || typeKeeps(E, P);
-      if (!Escaped[C->Slot] &&
-          !(Any && llvm::is_contained(Any->Slots, C->Slot)))
+      if (!reaches(E, C->Slot))
         return true;
+      if (Bytes)
+        return !Overlaps(Bytes->At.Offset, Bytes->End, C->Offset, C->Ty);
     } else if (Bytes || Whole) {
       if (!Escaped[Bytes ? Bytes->At.Slot : Whole->Slot])
         return true;
@@ -5930,6 +5938,27 @@ private:
            !(Any && llvm::is_contained(Any->Slots, *Of)) &&
            !(T && llvm::is_contained(T->Slots, *Of));
   }
+  /// Where the places from P on that E's place alone shows it preserves end, if
+  /// P is one: the rest of a slot E does not reach, and the fields of the
+  /// struct E writes that lie apart from what it writes.
+  std::optional<Place> pastKept(const Reach &E, const Place &P) const {
+    if (const auto *C = std::get_if<Cell>(&P))
+      return reaches(E, C->Slot)
+                 ? std::nullopt
+                 : std::optional<Place>(
+                       Cell{C->Slot + 1, std::numeric_limits<int64_t>::min(),
+                            nullptr});
+    const auto *Fields = std::get_if<FieldBytes>(&E.Where);
+    const auto *G = Fields ? std::get_if<FieldPlace>(&P) : nullptr;
+    if (!G || G->Base != Fields->At.Base)
+      return std::nullopt;
+    if (G->Offset >= Fields->End)
+      return fieldsOf(G->Base + 1);
+    FieldPlace First = fieldsOf(G->Base);
+    First.Offset = Fields->At.Offset - WidestHeld + 1;
+    return G->Offset < First.Offset ? std::optional<Place>(First)
+                                    : std::nullopt;
+  }
   /// Ends every fact on memory that E does not preserve.
   void apply(const Reach &E) {
     S->Bytes.clear();
@@ -5941,6 +5970,10 @@ private:
     auto Drop = [&](std::map<Place, Term>::iterator It,
                     std::map<Place, Term>::iterator End) {
       while (It != End) {
+        if (std::optional<Place> Next = pastKept(E, It->first)) {
+          It = S->Cells.lower_bound(*Next);
+          continue;
+        }
         const auto *Z = std::get_if<ZeroPlace>(&It->first);
         It = (Z ? preservesZero(E, Z->Origin, /*OnlyPassed=*/false)
                 : preserves(E, It->first))
