@@ -5151,7 +5151,7 @@ static const llvm::StringSet<> &safeCNeverCalled() {
       "select", "pselect", "strfmon", "strfmon_l", "poll", "vm_deallocate",
       "mach_vm_deallocate", "vm_protect", "mach_vm_protect", "vm_map",
       "mach_vm_map", "vm_remap", "vm_write", "mach_vm_write", "getline",
-      "getdelim", "vsprintf"};
+      "getdelim", "vsprintf", "setkey", "strnstr"};
   return Never;
 }
 
@@ -5297,7 +5297,8 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
        !FD->getName().starts_with("__")))
     if (const bool Libc = FD->isExternC() && (isSafeCLibcDecl(S, FD) ||
                                               isSafeCListedLibcName(S, FD));
-        Libc) {
+        Libc || (safec::boundsProven(S.getCurFunctionDecl()) &&
+                 safec::isLibraryFunction(S.Context, FD))) {
       if (isSafeCUndescribedLibrary(S, FD)) {
         S.SafeCDiag(TheCall->getExprLoc(), "library-undescribed-function")
             << FD;

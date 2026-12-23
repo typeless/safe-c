@@ -4,6 +4,7 @@
    later, which no annotation here can say; XML_GetBuffer/XML_ParseBuffer,
    which hand out a buffer inside the parser. A program that needs handlers
    declares them in an '__unsafe' function. */
+#pragma once
 #include_next <expat.h>
 #pragma clang safe_c types
 

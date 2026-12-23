@@ -7,6 +7,7 @@
    converts), so a program frees them through a small wrapper:
        __unsafe void drop(uint8_t *_Owned _Nullable p) { if (p) WebPFree(p); }
    Calling drop(p) is then what ends the owner; free() on it is rejected. */
+#pragma once
 #include_next <webp/types.h>
 #pragma clang safe_c types
 

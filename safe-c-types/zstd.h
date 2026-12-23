@@ -3,6 +3,8 @@
    the matching free, which takes the owner itself (zstd passes the pointer,
    not its address, so there is no _Empties form: the variable is moved-from). */
 #include_next <zstd.h>
+#ifndef SAFEC_TYPES_ZSTD_H
+#define SAFEC_TYPES_ZSTD_H
 #pragma clang safe_c types
 
 /* :119-128 a version number and a string literal-backed version string. */
@@ -68,3 +70,4 @@ size_t ZSTD_CStreamInSize(void);
 size_t ZSTD_CStreamOutSize(void);
 size_t ZSTD_DStreamInSize(void);
 size_t ZSTD_DStreamOutSize(void);
+#endif
