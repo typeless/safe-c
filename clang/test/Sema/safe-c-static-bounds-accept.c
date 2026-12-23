@@ -4,7 +4,7 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -isystem %S/Inputs -verify %s
 // expected-no-diagnostics
 
-#include <safe-c-static-bounds-libc.h>
+#include "Inputs/safe-c-static-bounds-libc-types.h"
 
 typedef __SIZE_TYPE__ size_t;
 int isalpha(int);

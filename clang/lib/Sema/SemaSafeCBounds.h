@@ -17,6 +17,7 @@
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
 #include "clang/Basic/SourceLocation.h"
+#include "llvm/Support/CommandLine.h"
 
 namespace clang {
 class AnalysisDeclContext;
@@ -24,6 +25,9 @@ class Decl;
 class Expr;
 class FunctionDecl;
 class Sema;
+
+/// Forces the CodeGen backstop in tests: proofs are made but not recorded.
+extern llvm::cl::opt<bool> SafeCBoundsDropProofs;
 
 /// Proves or reports every bounds obligation in one function body, and
 /// records the verdicts in ASTContext::SafeCBoundsVerdicts.
@@ -34,10 +38,6 @@ void checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 /// initializer: library code can run it (std::make_unique<S>()), so it is
 /// checked where it is written.
 void checkSafeCXXDefaultBounds(Sema &S, const Expr *E);
-
-/// D's body calls a function with a _Pre, which every caller proves, whether
-/// or not its own bounds are proven.
-bool safeCCallsPre(const Decl *D);
 
 /// Report a _Pre on a C++ function.
 void refuseSafeCXXPre(Sema &S, const FunctionDecl *FD, SourceLocation Loc);

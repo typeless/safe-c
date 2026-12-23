@@ -1124,8 +1124,6 @@ Parser::ParseCastExpression(CastParseKind ParseKind, bool isAddressOfOperand,
     break;
 
   case tok::kw_return: {
-    // Safe C: 'return' in a '_Post' condition is the function's result. It
-    // stands for an integer placeholder; Sema checks the result is one.
     if (!SafeCContractResult)
       goto ExpectedExpression;
     SourceLocation Loc = ConsumeToken();
