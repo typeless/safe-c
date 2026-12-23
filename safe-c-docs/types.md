@@ -50,8 +50,8 @@ struct _View z_stream_s {
 ```
 
 The compiler checks that every field has the library's name, type and size, and differs only in its annotations; then
-the library's own struct takes them. This is accepted in any C version, C89 to C23, and only for a struct from a system
-header, so the program itself stays plain C. Then `inflate` can be called from checked code: setting `avail_in`
+the library's own struct takes them, with what the types file says of the struct itself (`struct _View`, `_Invariant`). This
+is accepted in any C version, C89 to C23, and only in a types file, so the program itself stays plain C. Then `inflate` can be called from checked code: setting `avail_in`
 without `next_in` does not compile, and reading past `avail_out` stops at run time.
 
 A struct with no tag, such as nginx's `typedef struct { size_t len; u_char *data; } ngx_str_t;`, is restated by its
@@ -60,6 +60,32 @@ typedef, with the same rules:
 ```c
 typedef struct { size_t len; u_char *__counted_by(len) data; } ngx_str_t;
 ```
+
+## Your own headers
+
+A types file can describe a header of the program, too, so that the header stays as other compilers and other projects
+read it:
+
+```c
+// safe-c/buf.h
+#pragma once
+#include "../src/buf.h"
+#pragma clang safe_c types
+
+struct buf {
+    int len;
+    int cap;
+    int *__counted_by(cap) _Owned _Nullable p;
+} _Invariant(0 <= len && len <= cap);
+```
+
+Unlike a library, the program is checked against this: a write to `cap` without `p`, or one that breaks the invariant, does
+not compile.
+
+- Give it to every file of the program, for example with `-include safe-c/buf.h`: a file that includes only `src/buf.h` is
+  checked without the annotations.
+- It comes before the first use of the struct. An `inline` function in the same header that uses the struct is such a use.
+- A field annotated in the header is restated with the same annotations.
 
 ## Libraries with a types file
 

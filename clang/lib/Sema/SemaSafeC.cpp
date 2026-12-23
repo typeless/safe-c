@@ -32,6 +32,7 @@
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/HeaderSearch.h"
 #include "clang/Lex/HeaderSearchOptions.h"
+#include "clang/Lex/Lexer.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/SafeCRules.h"
 #include "clang/Sema/Sema.h"
@@ -410,6 +411,19 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"alloc-size-redecl", SafeCRule::TrustedPromise,
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
+    {"types-file-differs", SafeCRule::TrustedPromise,
+     "a types file restates %0 with a field written as another type than its "
+     "definition's, so none of its annotations is used; write each field as "
+     "the definition does"},
+    {"types-file-late", SafeCRule::TrustedPromise,
+     "a types file restates '%0' after the program uses it; what was checked "
+     "before here did not know what the types file says, so include it before "
+     "the first use"},
+    {"types-file-note-late", std::nullopt, "'%0' is used here"},
+    {"types-file-marked", SafeCRule::TrustedPromise,
+     "%0 is annotated where the program defines its struct; restate it with the "
+     "same annotations, or keep them only in the types file"},
+    {"types-file-note-marked", std::nullopt, "%0 is defined here"},
     {"types-file-alone", SafeCRule::TrustedPromise,
      "a types file adds contracts to a system or legacy header's "
      "declarations; no such header declares %0 before here"},
@@ -1134,7 +1148,135 @@ struct FieldRebinder : TreeTransform<FieldRebinder> {
                                E->getLocation(), F->getType(), E->getValueKind());
   }
 };
+
+/// Finds where the program's code uses a struct: an expression that is its
+/// value, a pointer to it, or a struct that holds it, or a variable of it.
+struct RecordUse : DynamicRecursiveASTVisitor {
+  const RecordDecl *RD;
+  SourceLocation Found;
+  RecordUse(const RecordDecl *RD) : RD(cast<RecordDecl>(RD->getCanonicalDecl())) {
+    ShouldVisitImplicitCode = true;
+  }
+  bool holds(QualType T) const {
+    T = T->getBaseElementTypeUnsafe()->getCanonicalTypeInternal();
+    if (const auto *AT = T->getAs<AtomicType>())
+      return holds(AT->getValueType());
+    const RecordDecl *In = T->getAsRecordDecl();
+    if (!In)
+      return false;
+    if (declaresSameEntity(In, RD))
+      return true;
+    In = In->getDefinition();
+    return In && llvm::any_of(In->fields(), [&](const FieldDecl *F) {
+             return holds(F->getType());
+           });
+  }
+  bool VisitExpr(Expr *E) override {
+    QualType T = E->getType();
+    while (T->isAnyPointerType() || T->isArrayType())
+      T = T->isArrayType() ? T->getAsArrayTypeUnsafe()->getElementType()
+                           : T->getPointeeType();
+    if (holds(T))
+      Found = E->getBeginLoc();
+    return Found.isInvalid();
+  }
+  bool VisitVarDecl(VarDecl *D) override {
+    if (!isa<ParmVarDecl>(D) && D->isThisDeclarationADefinition() &&
+        holds(D->getType()))
+      Found = D->getLocation();
+    return Found.isInvalid();
+  }
+};
 } // namespace
+
+/// T, or a type it is made of, is written with an annotation.
+static bool isMarked(QualType T) {
+  while (true) {
+    if (T->getAs<BoundsAttributedType>() ||
+        T->getAs<DynamicRangePointerType>() || T->getAs<ValueTerminatedType>())
+      return true;
+    for (const auto *A = T->getAs<AttributedType>(); A;
+         A = A->getModifiedType()->getAs<AttributedType>())
+      if (A->getAttrKind() != attr::PtrAutoAttr)
+        return true;
+    if (T->isArrayType())
+      T = T->getAsArrayTypeUnsafe()->getElementType();
+    else if (T->isAnyPointerType())
+      T = T->getPointeeType();
+    else if (const auto *FT = T->getAs<FunctionProtoType>();
+             FT && llvm::any_of(FT->param_types(), isMarked))
+      return true;
+    else if (T->isFunctionType())
+      T = T->castAs<FunctionType>()->getReturnType();
+    else
+      return false;
+  }
+}
+
+/// B, a pointer or an array of the shape of A, points to a type with A's
+/// qualifiers or more at each step.
+static bool keepsQualifiers(QualType A, QualType B) {
+  while ((A.getCVRQualifiers() & ~B.getCVRQualifiers()) == 0) {
+    if (A->isArrayType() && B->isArrayType()) {
+      A = A->getAsArrayTypeUnsafe()->getElementType();
+      B = B->getAsArrayTypeUnsafe()->getElementType();
+    } else if (A->isAnyPointerType() && B->isAnyPointerType()) {
+      A = A->getPointeeType();
+      B = B->getPointeeType();
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Two fields are written alike, but for spaces and for comments after the
+/// name.
+static bool sameText(Sema &S, const FieldDecl *A, const FieldDecl *B) {
+  auto Text = [&](const FieldDecl *F) {
+    const SourceManager &SM = S.getSourceManager();
+    std::string T =
+        Lexer::getSourceText(SM.getExpansionRange(F->getSourceRange()), SM,
+                             S.getLangOpts())
+            .str();
+    if (T.empty())
+      return T;
+    // A pointer's range ends at its name; its attributes may follow.
+    unsigned Depth = 0;
+    SourceLocation At = SM.getExpansionRange(F->getSourceRange()).getEnd();
+    while (std::optional<Token> Next =
+               Lexer::findNextToken(At, SM, S.getLangOpts())) {
+      if (Next->is(tok::l_paren))
+        ++Depth;
+      else if (Next->is(tok::r_paren) && Depth)
+        --Depth;
+      else if (Next->isOneOf(tok::semi, tok::r_brace, tok::eof) ||
+               (Next->is(tok::comma) && !Depth))
+        break;
+      T += Lexer::getSpelling(*Next, SM, S.getLangOpts());
+      At = Next->getLocation();
+    }
+    llvm::erase_if(T, isWhitespace);
+    return T;
+  };
+  const std::string Is = Text(A);
+  return !Is.empty() && Is == Text(B);
+}
+
+/// The program's first use of RD before here, which was checked without what
+/// a types file says of RD now.
+static SourceLocation firstUseInProgram(Sema &S, const RecordDecl *RD) {
+  // The function being parsed has no body to look in yet.
+  if (S.getCurFunctionDecl(/*AllowLambda=*/true))
+    return RD->getLocation();
+  RecordUse Use(RD);
+  for (Decl *D : S.Context.getTranslationUnitDecl()->decls())
+    if ((isa<FunctionDecl>(D) || isa<VarDecl>(D)) && !D->isInvalidDecl() &&
+        !S.getSourceManager().isInSystemHeader(D->getLocation()) &&
+        !Use.TraverseDecl(D))
+      break;
+  return Use.Found;
+}
 
 bool clang::isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
   llvm::SmallString<128> H(S.getPreprocessor()
@@ -1148,20 +1290,24 @@ bool clang::isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
 
 bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   SourceManager &SM = S.getSourceManager();
-  if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion() ||
-      !SM.isInSystemHeader(Prev->getLocation()) ||
-      SM.isInSystemHeader(New->getLocation()))
+  const bool InTypesFile =
+      New && S.getPreprocessor().isSafeCTypesFile(New->getLocation());
+  if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion())
+    return false;
+  const bool OfLibrary = SM.isInSystemHeader(Prev->getLocation());
+  if (!InTypesFile &&
+      (!OfLibrary || SM.isInSystemHeader(New->getLocation())))
     return false;
   // Believed only from a types file, which one line marks: elsewhere it
   // would let a program annotate a library's struct however it likes (blind
   // round 5: 'char *_Owned tm_zone', then free what gmtime_r set). Taken as
   // the library's own definition, so no second error follows.
-  if (!S.getPreprocessor().isSafeCTypesFile(New->getLocation())) {
-    // An anonymous struct goes by its typedef's name.
-    StringRef Name = New->getName();
-    if (Name.empty())
-      if (const auto *TD = New->getTypedefNameForAnonDecl())
-        Name = TD->getName();
+  // An anonymous struct goes by its typedef's name.
+  StringRef Name = New->getName();
+  if (Name.empty())
+    if (const auto *TD = New->getTypedefNameForAnonDecl())
+      Name = TD->getName();
+  if (!InTypesFile) {
     S.SafeCDiag(New->getLocation(), "types-file")
         << ("this restatement of '" + Name + "'").str();
     return true;
@@ -1183,28 +1329,51 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
                                                   B->getPointeeType());
     return Ctx.hasSameBoundsSafetyPointerLayout(A, B);
   };
+  // A struct or union with no name, written in the field: each definition has
+  // its own, so its fields are matched too.
+  auto Unnamed = [&](QualType T) -> RecordDecl * {
+    RecordDecl *RD = Ctx.getBaseElementType(T)->getAsRecordDecl();
+    return RD && !RD->getIdentifier() && !RD->getTypedefNameForAnonDecl()
+               ? RD->getDefinition()
+               : nullptr;
+  };
   SmallVector<std::pair<FieldDecl *, FieldDecl *>, 8> Pairs;
-  auto PI = Prev->field_begin(), PE = Prev->field_end();
-  auto NI = New->field_begin(), NE = New->field_end();
-  for (; PI != PE && NI != NE; ++PI, ++NI) {
-    QualType PT = PI->getType(), NT = NI->getType();
-    if (PI->getDeclName() != NI->getDeclName() ||
-        PI->isBitField() != NI->isBitField() ||
-        Ctx.getTypeSize(PT) != Ctx.getTypeSize(NT) ||
-        !SameLayout(PT, NT) ||
-        !Ctx.hasSimilarType(Bare(PT), Bare(NT)) ||
-        PT.getLocalQualifiers() != NT.getLocalQualifiers())
+  SmallVector<std::pair<RecordDecl *, RecordDecl *>, 2> Records = {{Prev, New}};
+  for (unsigned I = 0; I < Records.size(); ++I) {
+    auto [PR, NR] = Records[I];
+    auto PI = PR->field_begin(), PE = PR->field_end();
+    auto NI = NR->field_begin(), NE = NR->field_end();
+    for (; PI != PE && NI != NE; ++PI, ++NI) {
+      QualType PT = PI->getType(), NT = NI->getType();
+      if (PI->getDeclName() != NI->getDeclName() ||
+          PI->isBitField() != NI->isBitField() ||
+          Ctx.getTypeSize(PT) != Ctx.getTypeSize(NT) ||
+          PT.getLocalQualifiers() != NT.getLocalQualifiers())
+        return false;
+      if (PI->isBitField() && PI->getBitWidthValue() != NI->getBitWidthValue())
+        return false;
+      RecordDecl *PU = Unnamed(PT), *NU = Unnamed(NT);
+      if (PU && NU && PU->isUnion() == NU->isUnion() &&
+          Ctx.getTypeSize(Ctx.getCanonicalTagType(PU)) ==
+              Ctx.getTypeSize(Ctx.getCanonicalTagType(NU)))
+        Records.push_back({PU, NU});
+      else if (!SameLayout(PT, NT) || !keepsQualifiers(PT, NT) ||
+               (!OfLibrary && !keepsQualifiers(NT, PT)) ||
+               !Ctx.hasSimilarType(Bare(PT), Bare(NT)))
+        return false;
+      Pairs.push_back({*PI, *NI});
+    }
+    if (PI != PE || NI != NE)
       return false;
-    if (PI->isBitField() &&
-        PI->getBitWidthValue() != NI->getBitWidthValue())
-      return false;
-    Pairs.push_back({*PI, *NI});
   }
-  if (PI != PE || NI != NE)
-    return false;
+  if (SourceLocation Use = firstUseInProgram(S, Prev); Use.isValid()) {
+    S.SafeCDiag(New->getLocation(), "types-file-late") << Name.str();
+    S.SafeCDiag(Use, "types-file-note-late") << Name.str();
+    return true;
+  }
   // A field the types file marks '_Unchecked' is state the library manages:
   // the struct is not copied (memory round 13, z_stream t = s).
-  if (llvm::any_of(Pairs, [](auto PN) {
+  if (OfLibrary && llvm::any_of(Pairs, [](auto PN) {
         QualType T = PN.second->getType();
         return T->isAnyPointerType() && safec::pointerKind(T) == "unchecked";
       }))
@@ -1212,9 +1381,51 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   FieldRebinder R(S);
   for (auto [P, N] : Pairs)
     R.Map[N] = P;
+  // What a declaration says beside its type: 'struct _View', '_Tagged_by',
+  // '_When', '_Guarded_by', '_Invariant'.
+  auto AddMarks = [&](Decl *P, const Decl *N) {
+    for (const Attr *A : N->attrs()) {
+      const auto *Note = dyn_cast<AnnotateAttr>(A);
+      if ((Note && Note->getAnnotation().starts_with("safec_")) ||
+          isa<CapabilityAttr>(A)) {
+        P->addAttr(A->clone(Ctx));
+      } else if (const auto *Inv = dyn_cast<SafeCInvariantAttr>(A)) {
+        const ExprResult Cond = R.TransformExpr(Inv->getCond());
+        if (Cond.isInvalid())
+          return false;
+        P->addAttr(::new (Ctx) SafeCInvariantAttr(Ctx, *A, Cond.get()));
+      } else if (isa<GuardedByAttr, PtGuardedByAttr>(A)) {
+        SmallVector<Expr *, 1> Locks;
+        for (Expr *E : isa<GuardedByAttr>(A)
+                           ? cast<GuardedByAttr>(A)->args()
+                           : cast<PtGuardedByAttr>(A)->args()) {
+          const ExprResult Lock = R.TransformExpr(E);
+          if (Lock.isInvalid())
+            return false;
+          Locks.push_back(Lock.get());
+        }
+        if (isa<GuardedByAttr>(A))
+          P->addAttr(::new (Ctx) GuardedByAttr(Ctx, *A, Locks.data(),
+                                               Locks.size()));
+        else
+          P->addAttr(::new (Ctx) PtGuardedByAttr(Ctx, *A, Locks.data(),
+                                                 Locks.size()));
+      }
+    }
+    return true;
+  };
   for (auto [P, N] : Pairs) {
-    if (P->getType() == N->getType())
+    if (!AddMarks(P, N))
+      return false;
+    if (P->getType() == N->getType() || Unnamed(P->getType()))
       continue;
+    // The program writes each field's annotations in one place.
+    if (!OfLibrary && isMarked(P->getType()) &&
+        !(isMarked(N->getType()) && sameText(S, P, N))) {
+      S.SafeCDiag(N->getLocation(), "types-file-marked") << P;
+      S.SafeCDiag(P->getLocation(), "types-file-note-marked") << P;
+      continue;
+    }
     // From the type, not its source info: the bounds attributes change a
     // field's type after its source info is made.
     TypeSourceInfo *TSI =
@@ -1228,12 +1439,30 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   }
   // Every field is described now, so the ownership checker reads its
   // pointers as it does the program's own structs'.
-  Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, "safec_types", nullptr, 0));
-  // And what the types file says of the struct itself ('struct _View').
-  for (const auto *A : New->specific_attrs<AnnotateAttr>())
-    if (A->getAnnotation().starts_with("safec_"))
-      Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, A->getAnnotation(),
-                                                 nullptr, 0));
+  if (OfLibrary)
+    Prev->addAttr(AnnotateAttr::CreateImplicit(Ctx, "safec_types", nullptr, 0));
+  if (!llvm::all_of(Records, [&](auto PN) {
+        return AddMarks(PN.first, PN.second);
+      }))
+    return false;
+  // The restatement was checked where it is written, but not in a system
+  // header.
+  if (SM.isInSystemHeader(New->getLocation()))
+    for (const auto &Restated : Records)
+      checkSafeCPointerStorage(S, Restated.first);
+  // A struct or union that holds this one was checked where it was defined,
+  // without what the types file says.
+  SmallVector<DeclContext *, 4> Within{Ctx.getTranslationUnitDecl()};
+  while (!Within.empty())
+    for (Decl *D : Within.pop_back_val()->decls())
+      if (auto *RD = dyn_cast<RecordDecl>(D);
+          RD && RD->isCompleteDefinition() && RD != Prev && RD != New) {
+        Within.push_back(RD);
+        if (llvm::any_of(RD->fields(), [&](const FieldDecl *F) {
+              return RecordUse(Prev).holds(F->getType());
+            }))
+          checkSafeCPointerStorage(S, RD);
+      }
   return true;
 }
 
@@ -3931,6 +4160,9 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
         !S.getPreprocessor().isSafeCTypesFile(VD->getLocation());
     if (T.isNull() || !(T->isRealType() || (Var && T->isStructureType())))
       S.SafeCDiag(VD->getLocation(), "thread-variable-place");
+    else if (const RecordDecl *Kept = safeCInvariantIn(S.Context, T))
+      S.SafeCDiag(VD->getLocation(), "thread-variable-invariant")
+          << S.Context.getCanonicalTagType(Kept);
     else if (InProgram && Var &&
              (Var->getTLSKind() == VarDecl::TLS_None ||
               Var->isExternallyVisible()))
@@ -3950,9 +4182,6 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
     // The header's declaration says how much these access; one written by hand
-    else if (const RecordDecl *Kept = safeCInvariantIn(S.Context, T))
-      S.SafeCDiag(VD->getLocation(), "thread-variable-invariant")
-          << S.Context.getCanonicalTagType(Kept);
     // says whatever it likes.
     static const llvm::StringSet<> Memory = {
         "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy",

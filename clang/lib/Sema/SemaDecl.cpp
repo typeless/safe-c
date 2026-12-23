@@ -21357,15 +21357,17 @@ Sema::ActOnTag(Scope *S, unsigned TagSpec, TagUseKind TUK, SourceLocation KWLoc,
                 // check in C11 6.2.7/1 (or 6.1.2.6/1 in C89).
                 NamedDecl *Hidden = nullptr;
                 bool HiddenDefVisible = false;
-                // (Safe C: a types file restates a system header's struct
-                // to annotate its fields, in any C version; see
-                // ActOnDuplicateDefinition.)
-                if (SkipBody && (isRedefinitionAllowedFor(Def, NameLoc, &Hidden,
-                                                          HiddenDefVisible) ||
-                                 getLangOpts().C23 ||
-                                 (getLangOpts().SafeC &&
-                                  SourceMgr.isInSystemHeader(Def->getLocation()) &&
-                                  !SourceMgr.isInSystemHeader(NameLoc)))) {
+                // (Safe C: a types file restates a struct of a system header
+                // or of the program to annotate its fields, in any C version;
+                // see ActOnDuplicateDefinition.)
+                if (SkipBody &&
+                    (isRedefinitionAllowedFor(Def, NameLoc, &Hidden,
+                                              HiddenDefVisible) ||
+                     getLangOpts().C23 ||
+                     (getLangOpts().SafeC &&
+                      (PP.isSafeCTypesFile(NameLoc) ||
+                       (SourceMgr.isInSystemHeader(Def->getLocation()) &&
+                        !SourceMgr.isInSystemHeader(NameLoc)))))) {
                   // There is a definition of this tag, but it is not visible.
                   // We explicitly make use of C++'s one definition rule here,
                   // and assume that this definition is identical to the hidden
@@ -21804,8 +21806,8 @@ void Sema::ActOnTagStartDefinition(Scope *S, Decl *TagD) {
 
 bool Sema::ActOnDuplicateDefinition(Scope *S, Decl *Prev,
                                     SkipBodyInfo &SkipBody) {
-  // Safe C: a types file restates a library struct with its pointers
-  // annotated; the library's fields take the annotations.
+  // Safe C: a types file restates a struct with its pointers annotated; the
+  // first definition's fields take the annotations.
   if (getLangOpts().SafeC &&
       mergeSafeCTypesRecord(*this, dyn_cast<RecordDecl>(Prev),
                             dyn_cast_or_null<RecordDecl>(SkipBody.New))) {
@@ -21814,6 +21816,10 @@ bool Sema::ActOnDuplicateDefinition(Scope *S, Decl *Prev,
   }
   if (!hasStructuralCompatLayout(Prev, SkipBody.New))
     return false;
+  if (getLangOpts().SafeC && isa<RecordDecl>(SkipBody.New) &&
+      PP.isSafeCTypesFile(SkipBody.New->getLocation()))
+    SafeCDiag(SkipBody.New->getLocation(), "types-file-differs")
+        << cast<NamedDecl>(SkipBody.New);
 
   // Make the previous decl visible.
   makeMergedDefinitionVisible(SkipBody.Previous);
