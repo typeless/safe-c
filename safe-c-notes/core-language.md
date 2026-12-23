@@ -37,7 +37,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 | `_Terminated(p)` in a `_Post` | the bytes at `p` hold a 0 |
 | `_Writes(p, q)` | the call writes only what `p` and `q` point to; `_Writes()` lists nothing. Each is a parameter, a global pointer or array, or the address of a global or of its field: `_Writes(&count, &state.pos)` |
 | `_WritesZero(p)` | as `_Writes`, and each byte written is 0 |
-| `_Thread_variable` | in a types file: a number each thread has its own copy of, or a function that returns the address of one, as errno's does. Checked code uses it only by name and makes no pointer to it |
+| `_Thread_variable` | on a program's own `static _Thread_local` number or struct, or in a types file: checked code uses it only by name and makes no pointer to it. In a types file also a function that returns the address of a number like that, as errno's does |
 
 A condition compares sums and differences of integers, joined by `&&`, and is read over mathematical integers. A body is
 checked against its own `_Writes`: a store reaches a listed object, a field or element inside one, or what a listed
@@ -50,8 +50,12 @@ is `fflush(NULL)`, although it writes every open stream: checked code cannot rea
 
 A call may change a `_Thread_variable` without listing it. No pointer reaches one, so the change ends no fact about other
 memory, and the prover keeps no fact about the variable: each read of it is a new unknown value (for a function's variable, the
-load through a new call's result). The C prover names no such variable (the C++ one does); errno is one because its types file says so. The
-mark comes before the first use of the name.
+load through a new call's result). The C prover names no such variable (the C++ one does); errno is one because its types file says so.
+A store to one has an empty row for the same reason, so `errno = 0` ends no fact. A contract does not name one. The
+null check drops what a test of one showed at each call.
+
+A program's own variable is `static`: another file could declare one that is not without the mark, and pass its address
+here. The mark comes before the first use of the name.
 
 The effects of a call are its row, and a store has one too:
 

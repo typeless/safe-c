@@ -1449,6 +1449,15 @@ static WrittenTypes callWrite(const CallExpr *CE, ASTContext &Ctx,
   return Written;
 }
 
+/// Whether R is in a '_Thread_variable', or in an element one picks: any call
+/// but one of a compiler builtin may change it, whatever its row says.
+static bool inThreadVariable(const PtrRef &R) {
+  return (!R.Pointee && safec::threadVariable(R.VD ? R.VD : R.Path->Root)) ||
+         (R.Path && llvm::any_of(R.Path->Subscripts, [](const auto &S) {
+            return S.Var && safec::threadVariable(S.Var);
+          }));
+}
+
 /// What an atomic operation writes: an object of its value type, unless it only
 /// loads. A compare-exchange writes its expected value too, of that type. In
 /// __unsafe code the type does not say what is written.
@@ -1601,7 +1610,8 @@ static void decomposeChain(const Expr *E, BinaryOperatorKind Op,
           Written = CE->getNumArgs() != 1;
           Place = Written ? nullptr : CE->getArg(0);
         } else if (CE) {
-          Written = writes(callWrite(CE, Ctx, Writes), R, Ctx, Writes.Escaped);
+          Written = inThreadVariable(R) ||
+                    writes(callWrite(CE, Ctx, Writes), R, Ctx, Writes.Escaped);
         } else if (const auto *AE = dyn_cast<AtomicExpr>(St)) {
           Written = writes(atomicWrite(AE, Writes), R, Ctx, Writes.Escaped);
         }
@@ -2259,8 +2269,11 @@ public:
 
   /// The handler of a 'cleanup' attribute runs where its variable's scope ends.
   void visitCleanup(const CFGCleanupFunction &CF) {
-    if (BoundsProven &&
-        !safec::writesNothing(safec::contractType(CF.getFunctionDecl())))
+    if (!BoundsProven)
+      return;
+    if (safec::writesNothing(safec::contractType(CF.getFunctionDecl())))
+      forgetWritten(inThreadVariable);
+    else
       forgetWrites(std::nullopt);
   }
 
@@ -2532,6 +2545,7 @@ public:
       forgetOverlapped(Place);
       return;
     }
+    forgetWritten(inThreadVariable);
     forgetWrites(callWrite(CE, Ctx, writeContext()));
   }
 
