@@ -36,6 +36,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <deque>
@@ -4032,6 +4033,11 @@ constexpr unsigned FactBits = 67;
 static_assert(65 - __builtin_clzll(LargestObjectBytes) <= FactBits,
               "a count source's range must be a fact the prover keeps");
 
+static llvm::cl::opt<bool> SafeCBoundsJoin(
+    "safe-c-bounds-join", llvm::cl::Hidden, llvm::cl::init(true),
+    llvm::cl::desc("Safe C: join the bounds of the blocks before a block; "
+                   "off, those of one are kept, which its edges refuse"));
+
 /// The most passes over the blocks before the prover gives the function no
 /// proven verdict; also the most block runs, counted in passes, that the loop
 /// visits take before the passes start.
@@ -4504,6 +4510,10 @@ class Prover {
   std::optional<State> S;
   unsigned Cur = 0;
   bool Recording = false;
+  /// The checks not proven when their block last ran before Recording, and
+  /// whether Recording assumes them again though its longer search proves them.
+  llvm::DenseSet<const Check *> Assumed;
+  bool Repeating = false;
   unsigned Steps = LinearBudget;
   /// The values a branch compares with another value: what a join relates an
   /// index to that starts as a constant.
@@ -4515,6 +4525,10 @@ class Prover {
   };
   llvm::SmallVector<Shift, 4> Pending;
   std::map<std::pair<unsigned, Measure>, unsigned> MeasureIds;
+  /// The place each block's name is what the block's cell there holds, and the
+  /// name each measure is of.
+  std::map<unsigned, Place> PlaceOf;
+  llvm::DenseMap<unsigned, unsigned> MeasureOf;
   /// The variable that is the address of each slot and each global.
   std::map<std::variant<unsigned, const void *>, unsigned> ObjectIds;
   llvm::DenseMap<unsigned, unsigned> SlotOfName;
@@ -5081,9 +5095,23 @@ private:
         break;
     }
     Recording = true;
-    for (unsigned B = 0; B < F.Blocks.size(); ++B)
-      runBlock(B);
-    return true;
+    if (recorded())
+      return true;
+    Repeating = true;
+    return !Assumed.empty() && recorded();
+  }
+
+  /// Runs each block from its state until no edge's state changes, for the
+  /// verdicts; whether each edge then holds.
+  bool recorded() {
+    for (unsigned Pass = 0; Pass < 3; ++Pass) {
+      bool Changed = false;
+      for (unsigned B = 0; B < F.Blocks.size(); ++B)
+        Changed |= runBlock(B);
+      if (!Changed)
+        return edgesHold();
+    }
+    return false;
   }
 
   bool isName(unsigned V) const { return V > NumRegs; }
@@ -7335,9 +7363,15 @@ private:
     Steps = Recording ? LinearBudget : UnsettledBudget;
     const bool Holds = proves(I.Fact) || provesWhereNotExcused(I.Fact);
     Steps = LinearBudget;
-    if (Recording)
+    if (Recording) {
       Outcomes[&I] = Holds ? Outcome::Proven : failure(I.Fact);
-    if (!Holds && !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()) &&
+    } else if (Holds) {
+      Assumed.erase(&I);
+    } else {
+      Assumed.insert(&I);
+    }
+    if ((!Holds || (Repeating && Assumed.count(&I))) &&
+        !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()) &&
         !Sem.getSourceManager().isInSystemHeader(I.E->getExprLoc()))
       passed(I.Fact);
   }
@@ -8294,7 +8328,7 @@ private:
             Gone.push_back(K);
             continue;
           }
-          if (C.slt(*Bound))
+          if (SafeCBoundsJoin && C.slt(*Bound))
             C = *Bound;
           if (!Explicit)
             Derived.push_back(K);
@@ -9220,6 +9254,359 @@ private:
       return LE(*X, *Y, By + MinusOne) || LE(*Y, *X, MinusOne - By);
     }
     llvm_unreachable("every comparison is handled");
+  }
+
+  /// Whether the state at the end of one edge implies the state of the block
+  /// it enters, whose names stand for what this edge gives them. The proof of a
+  /// function is these and the blocks' own steps: what join, widenAt and
+  /// fixpoint did to find the states does not matter where each edge holds.
+  class Edge {
+    Prover &Of;
+    const unsigned B;
+    const State &From;
+    llvm::DenseMap<unsigned, std::optional<Linear>> Given;
+    llvm::DenseMap<unsigned, unsigned> Origins;
+
+    static Linear linear(const Term &T) {
+      Linear L;
+      L.add(T, llvm::APInt(ProofBits, 1));
+      return L;
+    }
+    static void addTo(Linear &L, const Linear &M, const llvm::APInt &K) {
+      for (const auto &[V, By] : M.T)
+        L.add(V, By * K);
+      L.C += M.C * K;
+    }
+    static Linear linear(const Measured &M) {
+      Linear L = linear(M.Base);
+      L.C += M.Shift;
+      return L;
+    }
+    static std::optional<Measured> asMeasured(const Linear &L) {
+      if (L.T.empty())
+        return Measured{L.C, llvm::APInt(ProofBits, 0)};
+      if (L.T.size() == 1 && L.T[0].second.isOne())
+        return Measured{L.T[0].first, L.C};
+      return std::nullopt;
+    }
+    static std::optional<Term> asTerm(const std::optional<Linear> &L) {
+      const std::optional<Measured> M = L ? asMeasured(*L) : std::nullopt;
+      return M && M->Shift.isZero() ? std::optional(M->Base) : std::nullopt;
+    }
+    /// What the edge gives the name N holds, if N's value is true of it.
+    std::optional<Term> holds(unsigned N, const Place &At) {
+      std::optional<Place> P = place(At);
+      if (!P)
+        return std::nullopt;
+      auto It = From.Cells.find(*P);
+      if (It == From.Cells.end() || !hasValue(N, It->second))
+        return std::nullopt;
+      return It->second;
+    }
+    bool hasValue(unsigned N, const Term &T) {
+      auto It = Of.NameValues.find(N);
+      const PointerValue *Named =
+          It == Of.NameValues.end() ? nullptr : boundsIn(It->second);
+      if (!Named)
+        return true;
+      const auto *Null = std::get_if<MaybeNull>(&It->second);
+      if (Null && (Null->Guards.size() != 1 || Null->Guards[0] != N ||
+                   !Null->nullOrInBounds()))
+        return false;
+      const Value V = Of.valueOf(From, T);
+      if (const auto *I = std::get_if<Interval>(&V))
+        return Null && !Named->Origin && I->Lo && I->Hi && I->Lo->isZero() &&
+               I->Hi->isZero();
+      const auto *M = std::get_if<MaybeNull>(&V);
+      const auto *Var = std::get_if<unsigned>(&T);
+      if (M && (!Null || !Var || !llvm::is_contained(M->Guards, *Var)))
+        return false;
+      const PointerValue *Is = boundsIn(V);
+      if (!Is)
+        return false;
+      if (Named->OffsetTerms.empty()) {
+        if ((Named->Offset.Lo &&
+             (!Is->Offset.Lo || Is->Offset.Lo->slt(*Named->Offset.Lo))) ||
+            (Named->Offset.Hi &&
+             (!Is->Offset.Hi || Is->Offset.Hi->sgt(*Named->Offset.Hi))))
+          return false;
+      } else if (Named->OffsetTerms.size() != 1 ||
+                 !measure(N, Measure::Offset, Named->OffsetTerms[0], *Is)) {
+        return false;
+      }
+      if (!Named->SizeTerm
+              ? Is->Size.slt(Named->Size)
+              : !(Is->SizeTerm == Named->SizeTerm &&
+                  !changes(Named->SizeTerm->T)) &&
+                    !measure(N, Measure::Size, *Named->SizeTerm, *Is))
+        return false;
+      return !Named->Origin || counts(*Named->Origin, originOf(T, *Is));
+    }
+    bool measure(unsigned N, Measure M, const ScaledTerm &Name,
+                 const PointerValue &Is) {
+      auto Id = Of.MeasureIds.find({N, M});
+      if (Id == Of.MeasureIds.end() || !(Name.T == Term(Id->second)))
+        return false;
+      std::optional<Measured> At = Of.measured(From, Is, M, Name.K);
+      if (!At)
+        return false;
+      Given[Id->second] = linear(*At);
+      return true;
+    }
+    /// The address a value counts from is Origin's: the same one for every
+    /// name that counts from Origin, and one of those the join named.
+    bool counts(unsigned Origin, std::optional<unsigned> Is) {
+      if (!Is)
+        return false;
+      if (!changes(Term(Origin)))
+        return *Is == Origin;
+      auto Arms = Of.JoinedFrom.find(Origin);
+      return Arms != Of.JoinedFrom.end() &&
+             llvm::is_contained(Arms->second, *Is == Origin ? Zero : *Is) &&
+             Origins.try_emplace(Origin, *Is).first->second == *Is;
+    }
+    bool changes(const Term &T) const {
+      const auto *V = std::get_if<unsigned>(&T);
+      return V && Of.boundToNameOf(B, *V);
+    }
+    /// The place the target's state calls P, as this edge's state calls it.
+    std::optional<Place> place(Place P) {
+      std::optional<unsigned> Base = baseOf(P);
+      if (!Base || !changes(Term(*Base)))
+        return P;
+      std::optional<Term> T = asTerm(given(*Base));
+      const auto *V = T ? std::get_if<unsigned>(&*T) : nullptr;
+      if (!V)
+        return std::nullopt;
+      std::visit(
+          [&](auto &At) {
+            using Kind = std::decay_t<decltype(At)>;
+            if constexpr (std::is_same_v<Kind, ZeroPlace>)
+              At.Origin = *V;
+            else if constexpr (!std::is_same_v<Kind, Cell>)
+              At.Base = *V;
+          },
+          P);
+      return P;
+    }
+    /// What the target's variable V is, in this edge's variables.
+    std::optional<Linear> given(unsigned V) {
+      if (!Of.boundToNameOf(B, V))
+        return linear(V);
+      if (auto It = Origins.find(V); It != Origins.end())
+        return linear(It->second);
+      if (auto It = Given.find(V); It != Given.end())
+        return It->second;
+      Given[V] = std::nullopt;
+      std::optional<Linear> Is;
+      if (auto Op = Of.NumberedOperands.find(V);
+          Op != Of.NumberedOperands.end()) {
+        Is = result(Op->second);
+      } else if (auto At = Of.PlaceOf.find(V); At != Of.PlaceOf.end()) {
+        if (std::optional<Term> T = holds(V, At->second))
+          Is = linear(*T);
+      } else if (auto Whose = Of.MeasureOf.find(V);
+                 Whose != Of.MeasureOf.end()) {
+        given(Whose->second);
+        return Given[V];
+      }
+      return Given[V] = std::move(Is);
+    }
+    std::optional<Linear> given(const Term &T) {
+      const auto *V = std::get_if<unsigned>(&T);
+      return V ? given(*V) : linear(T);
+    }
+    /// The value of the operation N on what this edge gives its operands: the
+    /// numbered term over them, or their sum or difference where it fits N's
+    /// type.
+    std::optional<Linear> result(const Numbered &N) {
+      const std::optional<Linear> X = given(N.X), Y = given(N.Y);
+      if (!X || !Y)
+        return std::nullopt;
+      const std::optional<Measured> XM = asMeasured(*X), YM = asMeasured(*Y);
+      if (XM && YM)
+        if (std::optional<Measured> Is =
+                Of.carried(From, N.Kind, N.Type, *XM, *YM))
+          return linear(*Is);
+      const std::optional<Interval> Range = typeRange(Of.Ctx, N.Type);
+      if (!Range || !Range->Lo || !Range->Hi)
+        return std::nullopt;
+      Linear Sum = sum(N.Kind, *X, *Y);
+      if (!fits(Sum, *Range->Hi, 1) || !fits(Sum, *Range->Lo, -1))
+        return std::nullopt;
+      return Sum;
+    }
+    static Linear sum(Arith Kind, Linear X, const Linear &Y) {
+      addTo(X, Y, llvm::APInt(ProofBits, Kind == Arith::Add ? 1 : -1, true));
+      return X;
+    }
+    /// L is at most (Sign 1) or at least (Sign -1) End.
+    bool fits(const Linear &L, const llvm::APInt &End, int Sign) {
+      const llvm::APInt By(ProofBits, Sign, true);
+      Linear Past;
+      addTo(Past, L, By);
+      Past.C -= End * By;
+      return Of.provesLinear(From, Past);
+    }
+    /// What the target's V is at most (Sign 1) or at least (Sign -1). A sum or
+    /// difference this edge has no name for lies in its type, and wraps only
+    /// down from above its type and only up from below.
+    llvm::SmallVector<Linear, 2> limits(unsigned V, int Sign) {
+      if (std::optional<Linear> Is = given(V))
+        return {*Is};
+      auto Op = Of.NumberedOperands.find(V);
+      if (Op == Of.NumberedOperands.end())
+        return {};
+      const Numbered &N = Op->second;
+      const std::optional<Interval> Range = typeRange(Of.Ctx, N.Type);
+      if (!Range || !Range->Lo || !Range->Hi)
+        return {};
+      const llvm::APInt &End = Sign > 0 ? *Range->Hi : *Range->Lo,
+                        &Other = Sign > 0 ? *Range->Lo : *Range->Hi;
+      llvm::SmallVector<Linear, 2> Out{linear(Term(End))};
+      const std::optional<Linear> X = given(N.X), Y = given(N.Y);
+      if (X && Y)
+        if (Linear Sum = sum(N.Kind, *X, *Y); fits(Sum, Other, -Sign))
+          Out.push_back(std::move(Sum));
+      return Out;
+    }
+    /// The target's X - Y <= C holds in St, this edge's state or more.
+    bool implies(const State &St, unsigned X, unsigned Y, const FactBound &C) {
+      const llvm::APInt Most = C;
+      if (!changes(Term(X)) && !changes(Term(Y)) &&
+          Of.provesLE(St, Term(X), Term(Y), Most))
+        return true;
+      const llvm::SmallVector<Linear, 2> Least = limits(Y, -1);
+      for (const Linear &L : limits(X, 1))
+        for (const Linear &R : Least) {
+          Linear Left = L;
+          addTo(Left, R, llvm::APInt(ProofBits, -1, true));
+          Left.C -= Most;
+          if (Of.provesLinear(St, Left))
+            return true;
+        }
+      return false;
+    }
+    bool implies(const State &St, const Facts &Set) {
+      return llvm::all_of(Set, [&](const auto &Fact) {
+        return implies(St, factLeft(Fact.first), factRight(Fact.first),
+                       Fact.second);
+      });
+    }
+    bool impliesWhere(const WhereSets::value_type &Entry) {
+      const auto &[V, Kind] = Entry.first;
+      const std::optional<Term> T = asTerm(given(V));
+      if (!T)
+        return false;
+      const Term None(llvm::APInt(ProofBits, 0));
+      State E = From;
+      if (!Of.compare(E, Kind, *T, None) ||
+          !Of.assume(E, From.Where, Kind, *T, None, BlockComparisons::Ignored))
+        return true;
+      auto Holds = [&] { return Entry.second && implies(E, *Entry.second); };
+      return Holds() || !Of.close(E) || Holds();
+    }
+    bool impliesNotZero(unsigned V) {
+      const std::optional<Term> T = asTerm(given(V));
+      if (!T)
+        return false;
+      const auto *Var = std::get_if<unsigned>(&*T);
+      const Term None(llvm::APInt(ProofBits, 0));
+      const llvm::APInt Less(ProofBits, -1, true);
+      return (Var && From.NotZero.count(*Var)) ||
+             Of.provesLE(From, None, *T, Less) ||
+             Of.provesLE(From, *T, None, Less);
+    }
+    bool impliesZero(const ZeroUnless &Z, const Term &End) {
+      const std::optional<Term> Result = asTerm(given(Z.Result));
+      if (!Result || changes(Term(Z.Origin)) || changes(End))
+        return false;
+      if (const auto *K = std::get_if<llvm::APInt>(&*Result))
+        return Z.Kind == Cmp::Eq && K->isZero();
+      auto It =
+          From.CallZeros.find({Z.Origin, Z.Kind, std::get<unsigned>(*Result)});
+      return It != From.CallZeros.end() && It->second == End;
+    }
+    bool impliesCell(const Place &At, const Term &T) {
+      const std::optional<Place> P = place(At);
+      const std::optional<Term> Is = asTerm(given(T));
+      auto It = P ? From.Cells.find(*P) : From.Cells.end();
+      return It != From.Cells.end() && Is && *Is == It->second;
+    }
+
+  public:
+    Edge(Prover &Of, unsigned B, const State &From)
+        : Of(Of), B(B), From(From) {}
+    bool holds() {
+      const std::optional<State> &To = Of.In[B];
+      if (!To)
+        return false;
+      if (!Of.HasNames[B] && *To == From)
+        return true;
+      auto Same = [&](const auto &Mine, const auto &Theirs) {
+        return llvm::all_of(Theirs, [&](const auto &Entry) {
+          auto It = Mine.find(Entry.first);
+          return It != Mine.end() && It->second == Entry.second &&
+                 !changes(Term(Entry.first)) && !changes(Entry.second);
+        });
+      };
+      return llvm::all_of(To->Cells,
+                          [&](const auto &C) {
+                            return impliesCell(C.first, C.second);
+                          }) &&
+             implies(From, To->Bounds) &&
+             llvm::all_of(To->Where,
+                          [&](const auto &W) { return impliesWhere(W); }) &&
+             llvm::all_of(To->NotZero,
+                          [&](unsigned V) { return impliesNotZero(V); }) &&
+             llvm::all_of(To->CallZeros,
+                          [&](const auto &Z) {
+                            return impliesZero(Z.first, Z.second);
+                          }) &&
+             Same(From.Bytes, To->Bytes) && Same(From.SizedBy, To->SizedBy) &&
+             llvm::all_of(To->Guarded, [&](const GuardedLE &G) {
+               return llvm::is_contained(From.Guarded, G) &&
+                      !changes(Term(G.Guard)) && !changes(G.LHS) &&
+                      !changes(G.RHS);
+             });
+    }
+  };
+  /// St's facts closed, with each variable's bounds that its difference from
+  /// another gives; false if they are contradictory.
+  bool close(State &St) const {
+    if (!closeFacts(St.Bounds))
+      return false;
+    const Facts Stated = St.Bounds;
+    for (const auto &[K, C] : Stated) {
+      const unsigned X = factLeft(K), Y = factRight(K);
+      if (X == Zero || Y == Zero)
+        continue;
+      const llvm::APInt By = C;
+      const std::optional<llvm::APInt> Most = hi(St, Y), Least = lo(St, X);
+      if ((Most && fitsFact(By + *Most) &&
+           !addBound(St.Bounds, X, Zero, By + *Most)) ||
+          (Least && fitsFact(By - *Least) &&
+           !addBound(St.Bounds, Zero, Y, By - *Least)))
+        return false;
+    }
+    return true;
+  }
+  /// The entry's state holds at the entry block, and each edge holds.
+  bool edgesHold() {
+    for (const auto &[Of, N] : NameIds)
+      PlaceOf.try_emplace(N, Of.second);
+    for (const auto &[Of, N] : MeasureIds)
+      MeasureOf[N] = Of.first;
+    const State Entry = entry();
+    if (!Edge(*this, 0, Entry).holds())
+      return false;
+    return llvm::all_of(Out, [&](const auto &E) {
+      const unsigned To = E.first.second;
+      if (!E.second || Edge(*this, To, *E.second).holds())
+        return true;
+      State Closed = *E.second;
+      return !close(Closed) || Edge(*this, To, Closed).holds();
+    });
   }
 };
 
