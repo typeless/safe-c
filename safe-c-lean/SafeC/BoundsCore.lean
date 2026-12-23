@@ -55,6 +55,12 @@ inductive Op where
   | eq
   | ne
 
+/-- What a `when` asks first. A pointer to address 0 with bounds is not null: null is the integer 0. -/
+inductive Test where
+  | nonnull (p : Opd)
+  | le (a b : Opd)
+  | ne (a b : Opd)
+
 /-- A comparison of the values' integers, `a > b` and `a >= b` written as `lt b a` and `le b a`; or `bounds p n`:
 `p` is a pointer, `n` an integer, and `[p, p + n)` lies inside `p`'s bounds. -/
 inductive Cond where
@@ -63,21 +69,17 @@ inductive Cond where
   | eq (a b : Opd)
   | ne (a b : Opd)
   | bounds (p n : Opd)
-  /-- `p` is null (`.int 0`), whatever `n` is, or `bounds p n` holds. -/
-  | boundsOrNull (p n : Opd)
   /-- `p` is null (`.int 0`), or not below its lower bound: what a conversion to `__indexable` checks. -/
   | notBelow (p : Opd)
   /-- `n` bytes fit between `p` and its upper bound; a null `p` (`.int 0`) has room for none. -/
   | room (p n : Opd)
   /-- `p` is a pointer, and some cell from `p` up to `p`'s upper bound holds 0: a terminated string from `p`. -/
   | terminated (p : Opd)
-  /-- `p` is null (`.int 0`), or `le a b` holds: a count's range where its pointer is not null. -/
-  | leOrNull (p a b : Opd)
-  /-- `r` is below 0, or `terminated p` holds: what `snprintf` promises its buffer, with `r` its result. -/
-  | terminatedOrNeg (p r : Opd)
   /-- No cell is within the bounds of both `p` and `q`: what a call checks of a `restrict` parameter's argument
   and each other pointer argument. -/
   | apart (p q : Opd)
+  /-- `c` holds wherever the test `t` does. -/
+  | when (t : Test) (c : Cond)
 
 inductive Inst where
   | op (r : Nat) (o : Op) (a b : Opd)
@@ -148,6 +150,11 @@ def Opd.eval (st : St) : Opd → Val
   | .reg r => st.reg r
   | .lit z => .int z
 
+def Test.eval (st : St) : Test → Bool
+  | .nonnull p => decide (p.eval st ≠ .int 0)
+  | .le a b => decide ((a.eval st).toInt ≤ (b.eval st).toInt)
+  | .ne a b => decide ((a.eval st).toInt ≠ (b.eval st).toInt)
+
 def Cond.eval (st : St) : Cond → Bool
   | .lt a b => decide ((a.eval st).toInt < (b.eval st).toInt)
   | .le a b => decide ((a.eval st).toInt ≤ (b.eval st).toInt)
@@ -156,11 +163,6 @@ def Cond.eval (st : St) : Cond → Bool
   | .bounds p n =>
     match p.eval st, n.eval st with
     | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
-    | _, _ => false
-  | .boundsOrNull p n =>
-    match p.eval st, n.eval st with
-    | .ptr x lo hi, .int k => decide (0 ≤ k ∧ lo ≤ x ∧ x + k ≤ hi)
-    | .int z, .int _ => decide (z = 0)
     | _, _ => false
   | .notBelow p =>
     match p.eval st with
@@ -175,16 +177,11 @@ def Cond.eval (st : St) : Cond → Bool
     match p.eval st with
     | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
     | _ => false
-  | .leOrNull p a b => decide (p.eval st = .int 0) || decide ((a.eval st).toInt ≤ (b.eval st).toInt)
-  | .terminatedOrNeg p r =>
-    decide ((r.eval st).toInt < 0) ||
-      match p.eval st with
-      | .ptr x lo hi => decide (lo ≤ x) && (List.range (hi - x).toNat).any (fun i => st.mem (x + i) = .int 0)
-      | _ => false
   | .apart p q =>
     match p.eval st, q.eval st with
     | .ptr _ lo hi, .ptr _ lo' hi' => decide (hi ≤ lo ∨ hi' ≤ lo' ∨ hi ≤ lo' ∨ hi' ≤ lo)
     | _, _ => true
+  | .when t c => !t.eval st || c.eval st
 
 def Op.apply : Op → Val → Val → Option Val
   | .add, .int x, .int y => some (.int (wrap (x + y)))
@@ -466,47 +463,35 @@ def Out.Safe (post : Val → Prop) : Out → Prop
   | .fail => False
   | _ => True
 
-/-- A pointer that is null or in bounds, tested not null, is in bounds. -/
-theorem Cond.boundsOrNull_ne {st : St} {p n : Opd} (h : (Cond.boundsOrNull p n).eval st = true)
-    (hne : (Cond.ne p (.lit 0)).eval st = true) : (Cond.bounds p n).eval st = true := by
-  simp only [Cond.eval] at h hne ⊢
-  revert h hne
-  cases p.eval st <;> cases n.eval st <;> simp_all [Opd.eval, Val.toInt]
+/-- A guarded condition whose test holds, holds. -/
+theorem Cond.when_test {st : St} {t : Test} {c : Cond} (h : (Cond.when t c).eval st = true)
+    (ht : t.eval st = true) : c.eval st = true := by
+  simpa [Cond.eval, ht] using h
 
-/-- A range that holds where a pointer is not null, with the pointer tested not null, holds. -/
-theorem Cond.leOrNull_ne {st : St} {p a b : Opd} (h : (Cond.leOrNull p a b).eval st = true)
-    (hne : (Cond.ne p (.lit 0)).eval st = true) : (Cond.le a b).eval st = true := by
-  simp only [Cond.eval, Bool.or_eq_true, decide_eq_true_eq] at h hne ⊢
-  rcases h with h | h
-  · rw [h] at hne
-    simp [Opd.eval, Val.toInt] at hne
-  · exact h
+/-- A condition that holds, holds under any test. -/
+theorem Cond.when_of {st : St} {t : Test} {c : Cond} (h : c.eval st = true) : (Cond.when t c).eval st = true := by
+  simp [Cond.eval, h]
 
-/-- A range that holds where a pointer is not null, with the pointer in bounds, holds. -/
-theorem Cond.leOrNull_bounds {st : St} {p a b : Opd} {n : Opd} (h : (Cond.leOrNull p a b).eval st = true)
-    (hb : (Cond.bounds p n).eval st = true) : (Cond.le a b).eval st = true := by
-  simp only [Cond.eval, Bool.or_eq_true, decide_eq_true_eq] at h hb ⊢
-  rcases h with h | h
-  · rw [h] at hb
-    simp at hb
-  · exact h
+/-- A pointer tested not null in C passes the test. -/
+theorem Test.nonnull_of_ne {st : St} {p : Opd} (h : (Cond.ne p (.lit 0)).eval st = true) :
+    (Test.nonnull p).eval st = true := by
+  simp only [Cond.eval, Test.eval, decide_eq_true_eq] at h ⊢
+  intro h0; rw [h0] at h; simp [Opd.eval, Val.toInt] at h
 
-/-- A terminator that holds where a result is not below 0, with the result at least 0, holds. -/
-theorem Cond.terminatedOrNeg_nonneg {st : St} {p r : Opd} (h : (Cond.terminatedOrNeg p r).eval st = true)
-    (hr : (Cond.le (.lit 0) r).eval st = true) : (Cond.terminated p).eval st = true := by
-  simp only [Cond.eval, Bool.or_eq_true, decide_eq_true_eq] at h hr ⊢
-  generalize r.eval st = v at h hr
-  rcases h with h | h
-  · cases v <;> simp [Opd.eval, Val.toInt] at h hr <;> omega
-  · exact h
+/-- A pointer in bounds passes the test. -/
+theorem Test.nonnull_of_bounds {st : St} {p n : Opd} (h : (Cond.bounds p n).eval st = true) :
+    (Test.nonnull p).eval st = true := by
+  simp only [Cond.eval, Test.eval, decide_eq_true_eq] at h ⊢
+  intro h0; rw [h0] at h; simp at h
 
-/-- `terminatedOrNeg` holds after a step that keeps the pointer, the result and the bytes of the pointer's
-window: what the prover needs to keep snprintf's fact across a store or a call that cannot reach the buffer. -/
-theorem Cond.terminatedOrNeg_frame {st st' : St} {p r : Opd} {x lo hi : Int}
-    (hp : p.eval st = .ptr x lo hi) (hp' : p.eval st' = p.eval st) (hr : r.eval st' = r.eval st)
+/-- `terminated` under a test of a result holds after a step that keeps the pointer, the test and the bytes of the
+pointer's window: what the prover needs to keep snprintf's fact across a store or a call that cannot reach the
+buffer. -/
+theorem Cond.when_terminated_frame {st st' : St} {t : Test} {p : Opd} {x lo hi : Int}
+    (hp : p.eval st = .ptr x lo hi) (hp' : p.eval st' = p.eval st) (ht : t.eval st' = t.eval st)
     (hm : ∀ y, x ≤ y → y < hi → st'.mem y = st.mem y)
-    (h : (Cond.terminatedOrNeg p r).eval st = true) : (Cond.terminatedOrNeg p r).eval st' = true := by
-  simp only [Cond.eval, hp', hr, hp, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true,
+    (h : (Cond.when t (.terminated p)).eval st = true) : (Cond.when t (.terminated p)).eval st' = true := by
+  simp only [Cond.eval, hp', ht, hp, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true,
     List.any_eq_true, List.mem_range] at h ⊢
   rcases h with h | ⟨hlo, i, hi_lt, h0⟩
   · exact Or.inl h
@@ -514,36 +499,27 @@ theorem Cond.terminatedOrNeg_frame {st st' : St} {p r : Opd} {x lo hi : Int}
     rw [hm (x + i) (by omega) (by omega)]
     exact h0
 
-/-- A store of 0 inside a pointer's window terminates it, unless 0 is below 0: a fact set by a
-`store` of a constant 0 into a slot, which the frame lemma above keeps and `terminatedOrNeg_nonneg` reads. -/
-theorem Cond.terminatedOrNeg_store_zero {st : St} {p : Opd} {x lo hi y : Int}
+/-- A store of 0 inside a pointer's window terminates it. -/
+theorem Cond.terminated_store_zero {st : St} {p : Opd} {x lo hi y : Int}
     (hp : p.eval (st.store y (.int 0)) = .ptr x lo hi) (hlo : lo ≤ x) (hx : x ≤ y) (hy : y < hi) :
-    (Cond.terminatedOrNeg p (.lit 0)).eval (st.store y (.int 0)) = true := by
-  simp only [Cond.eval, hp, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, List.any_eq_true,
-    List.mem_range]
-  refine Or.inr ⟨hlo, (y - x).toNat, by omega, ?_⟩
+    (Cond.terminated p).eval (st.store y (.int 0)) = true := by
+  simp only [Cond.eval, hp, decide_eq_true_eq, Bool.and_eq_true, List.any_eq_true, List.mem_range]
+  refine ⟨hlo, (y - x).toNat, by omega, ?_⟩
   have hxy : x + max (y - x) 0 = y := by omega
   simp [St.store, updI, hxy]
 
-/-- A pointer in bounds is null or in bounds. -/
-theorem Cond.bounds_boundsOrNull {st : St} {p n : Opd} (h : (Cond.bounds p n).eval st = true) :
-    (Cond.boundsOrNull p n).eval st = true := by
-  simp only [Cond.eval] at h ⊢
-  revert h
-  cases p.eval st <;> cases n.eval st <;> simp_all
-
 /-- A pointer null or in bounds for `k` bytes is null or in bounds for any `k'` from 0 to `k`. -/
-theorem Cond.boundsOrNull_mono {st : St} {p n m : Opd} {k k' : Int} (hn : n.eval st = .int k)
+theorem Cond.when_bounds_mono {st : St} {t : Test} {p n m : Opd} {k k' : Int} (hn : n.eval st = .int k)
     (hm : m.eval st = .int k') (h0 : 0 ≤ k') (hk : k' ≤ k)
-    (h : (Cond.boundsOrNull p n).eval st = true) : (Cond.boundsOrNull p m).eval st = true := by
+    (h : (Cond.when t (.bounds p n)).eval st = true) : (Cond.when t (.bounds p m)).eval st = true := by
   simp only [Cond.eval, hn, hm] at h ⊢
   revert h
-  cases p.eval st <;> simp <;> omega
+  cases t.eval st <;> cases p.eval st <;> simp <;> omega
 
 /-- Null is null or in bounds for any count. -/
-theorem Cond.boundsOrNull_null {st : St} {p n : Opd} {k : Int} (hp : p.eval st = .int 0)
-    (hn : n.eval st = .int k) : (Cond.boundsOrNull p n).eval st = true := by
-  simp [Cond.eval, hp, hn]
+theorem Cond.when_nonnull_null {st : St} {p : Opd} {c : Cond} (hp : p.eval st = .int 0) :
+    (Cond.when (.nonnull p) c).eval st = true := by
+  simp [Cond.eval, Test.eval, hp]
 
 /-- A `narrow` keeps its pointer's address, so its result is null exactly when its pointer is: the guards of a
 null-or-bounds value are its `narrow` sources and results, and a null test of one at offset 0 tells all. -/
@@ -556,19 +532,29 @@ theorem step_narrow_toInt {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → 
   · simp at h
 
 /-- A `narrow` of a pointer that is null or in bounds for the narrow's own size does not fault, and its result is
-null or in bounds for that size: the prover's held size, recorded from `assume bounds_or_null(p, n)`, passes a
+null or in bounds for that size: the prover's held size, recorded from `assume when nonnull(p): bounds(p, n)`, passes a
 `narrow p, n` that the pointer's own value cannot. -/
-theorem step_narrow_boundsOrNull {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → St → Out} {st : St} {r p : Nat}
-    {n : Opd} (h : (Cond.boundsOrNull (.reg p) n).eval st = true) (hn : ∀ q, n = .reg q → q ≠ r) :
-    ∃ st', step P ω fn run st (.narrow r p n) = .ok st' ∧ (Cond.boundsOrNull (.reg r) n).eval st' = true := by
+theorem step_narrow_when {P : Prog} {ω : Nat → Int} {fn : Fn} {run : Fn → St → Out} {st : St} {r p : Nat}
+    {n : Opd} (h : (Cond.when (.nonnull (.reg p)) (.bounds (.reg p) n)).eval st = true)
+    (hk : ∃ k, n.eval st = .int k) (hn : ∀ q, n = .reg q → q ≠ r) :
+    ∃ st', step P ω fn run st (.narrow r p n) = .ok st' ∧
+      (Cond.when (.nonnull (.reg r)) (.bounds (.reg r) n)).eval st' = true := by
   have hn' : n.eval (st.set r (.int 0)) = n.eval st ∧ ∀ v, n.eval (st.set r v) = n.eval st := by
     constructor <;> (try intro v) <;> cases n with
     | reg q => simp [Opd.eval, St.set, upd, hn q rfl]
     | lit z => simp [Opd.eval]
-  simp only [Cond.eval, Opd.eval] at h
-  simp only [step]
-  revert h
-  cases hp : st.reg p <;> cases hk : n.eval st <;> simp_all [Cond.eval, Opd.eval, St.set, upd]
+  obtain ⟨k, hk⟩ := hk
+  have hr : ∀ s : St, ∀ q, (Opd.reg q).eval s = s.reg q := fun _ _ => rfl
+  simp only [Cond.eval, Test.eval, hr, hk] at h
+  simp only [step, hk]
+  cases hp : st.reg p with
+  | ptr x lo hi =>
+    simp [hp] at h
+    exact ⟨_, ite_eq_left h, by simp only [Cond.eval, Test.eval, hr, hn'.2, hk]; simp [St.set, upd, h.1]⟩
+  | int z =>
+    by_cases hz : z = 0
+    · exact ⟨_, ite_eq_left hz, by simp [Cond.eval, Test.eval, hr, St.set, upd]⟩
+    · simp [hp, hz] at h
 
 /-- A `call` of a function with no body whose `impl` writes only the cells `W` names for its arguments and memory
 (its row) keeps every register but its result and every cell outside `W`: a fact on such a place holds after the

@@ -29,13 +29,13 @@ int param_explicit(struct point *_Nonnull p) {
 }
 
 // CHECK-LABEL: core param_nullable
-// CHECK: assume bounds_or_null(%0, 8) single
+// CHECK: assume when nonnull(%0): bounds(%0, 8) single
 int param_nullable(struct point *_Nullable p) {
   return p ? p->y : 0;
 }
 
 // CHECK-LABEL: core param_null_tested
-// CHECK: assume bounds_or_null(%0, 8) single
+// CHECK: assume when nonnull(%0): bounds(%0, 8) single
 int param_null_tested(struct point *p) {
   if (!p)
     return 0;
@@ -93,7 +93,7 @@ int call_result(void) {
 }
 
 // CHECK-LABEL: core call_nullable
-// CHECK: assume bounds_or_null(%{{[0-9]+}}, 8) single
+// CHECK: assume when nonnull(%{{[0-9]+}}): bounds(%{{[0-9]+}}, 8) single
 // CHECK-LABEL: core field_load
 int call_nullable(void) {
   struct point *_Nullable p = find_point();
@@ -108,7 +108,7 @@ int field_load(struct links *l) {
 
 // CHECK-LABEL: core field_nullable
 // CHECK: assume bounds(%{{[0-9]+}}, 16) single
-// CHECK: assume bounds_or_null(%{{[0-9]+}}, 8) single
+// CHECK: assume when nonnull(%{{[0-9]+}}): bounds(%{{[0-9]+}}, 8) single
 int field_nullable(struct links *l) {
   struct point *_Nullable p = l->last;
   return p ? p->y : 0;

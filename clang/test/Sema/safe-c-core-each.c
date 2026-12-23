@@ -75,7 +75,7 @@ struct buf {
 // CHECK: [[P:%[0-9]+]] = load char *{{.*}} [[B]]
 // CHECK-NEXT: [[L:%[0-9]+]] = add int * [[B]], 8
 // CHECK-NEXT: [[N:%[0-9]+]] = load int [[L]]
-// CHECK: assume le_or_null([[P]]) 0, [[N]] count
+// CHECK: assume when nonnull([[P]]): le {{.*}} 0, [[N]] count
 // CHECK: [[W:%[0-9]+]] = narrow [[P]]
 // CHECK-NEXT: store char *{{.*}} [[B]], 0
 // CHECK-NOT: store

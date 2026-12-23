@@ -18,8 +18,8 @@ struct pair { long a, b; };
 
 // CHECK-LABEL: core copy_struct
 // CHECK-NOT: GetBoundExpr
-// CHECK: check bounds_or_null([[T:%[0-9]+]], 0) bounds-check 'copy_bytes(s, t, sizeof *s)'
-// CHECK-NEXT: check bounds_or_null([[T]], 0) bounds-check 'copy_bytes(s, t, sizeof *s)'
+// CHECK: check when nonnull([[T:%[0-9]+]]): bounds([[T]], 0) bounds-check 'copy_bytes(s, t, sizeof *s)'
+// CHECK-NEXT: check when nonnull([[T]]): bounds([[T]], 0) bounds-check 'copy_bytes(s, t, sizeof *s)'
 // CHECK-NEXT: [[N:%[0-9]+]] = mul __size_t 16, 1
 // CHECK-NEXT: check room([[T]], [[N]]) bounds-check 'copy_bytes(s, t, sizeof *s)'
 void copy_struct(struct pair *s, struct pair *t) {
@@ -47,7 +47,7 @@ void fill_counted(int *__counted_by(n) p, int n) {
 }
 
 // CHECK-LABEL: core fill_nullable
-// CHECK: check bounds_or_null([[P:%[0-9]+]], 0) bounds-check 'fill_or_null(p, n)'
+// CHECK: check when nonnull([[P:%[0-9]+]]): bounds([[P]], 0) bounds-check 'fill_or_null(p, n)'
 // CHECK: cond_br eq int *__bidi_indexable [[P]], 0, [[JOIN:bb[0-9]+]], [[NONNULL:bb[0-9]+]]
 // CHECK: [[NONNULL]]:
 // CHECK: check room([[P]], {{%[0-9]+}}) bounds-check 'fill_or_null(p, n)'
@@ -60,7 +60,7 @@ void fill_nullable(int *_Nullable __counted_by_or_null(n) p, int n) {
 void fill_bytes_or_null(char *_Nullable __counted_by_or_null(n) b, unsigned long n);
 
 // CHECK-LABEL: core pass_bytes_or_null
-// CHECK: assume bounds_or_null(%0, {{%[0-9]+}}) count
+// CHECK: assume when nonnull(%0): bounds(%0, {{%[0-9]+}}) count
 void pass_bytes_or_null(char *_Nullable __counted_by_or_null(n) p, unsigned long n) {
   fill_bytes_or_null(p, n);
 }
@@ -82,14 +82,14 @@ void fill_wide_count(void) {
 int *_Nullable one_or_null(void);
 
 // CHECK-LABEL: core pass_maybe_null
-// CHECK: assume bounds_or_null([[R:%[0-9]+]], 4) single
-// CHECK: check bounds_or_null([[R]], 0) bounds-check 'fill_or_null(one_or_null(), 1)'
+// CHECK: assume when nonnull([[R:%[0-9]+]]): bounds([[R]], 4) single
+// CHECK: check when nonnull([[R]]): bounds([[R]], 0) bounds-check 'fill_or_null(one_or_null(), 1)'
 void pass_maybe_null(void) {
   fill_or_null(one_or_null(), 1);
 }
 
 // CHECK-LABEL: core pass_null
-// CHECK: check bounds_or_null({{%[0-9]+}}, 0) bounds-check 'fill_or_null(q, k)'
+// CHECK: check when nonnull({{%[0-9]+}}): bounds({{%[0-9]+}}, 0) bounds-check 'fill_or_null(q, k)'
 void pass_null(int k) {
   int *_Nullable q = 0;
   fill_or_null(q, k);

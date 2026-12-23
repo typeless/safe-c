@@ -82,8 +82,8 @@ result. A pointer carries its bounds.
 A construct the lowering does not know becomes a call of an unknown function that gets the address of each operand, so it
 ends facts and never adds one.
 
-Conditions are comparisons, `bounds(p, n)`, `bounds_or_null(p, n)`, `le_or_null(p) a, b`, `room(p, n)`, `not_below(p)`,
-`terminated(p)`, `terminated_or_neg(p, r)`, `terminated_or_zero(p, r)` and `apart(p, q)`.
+Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `terminated(p)`, `apart(p, q)` and
+`when t: c`, which says that `c` holds wherever the test `t` does. The test is a comparison or `nonnull(p)`.
 
 ## The prover
 
@@ -127,7 +127,7 @@ safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
 | BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
 
 The model has one integer width, fixed-size slots and no types on memory. So variable length arrays, `or`, `xor`, `lower`,
-`upper`, `terminated_or_zero`, pointer differences, indirect calls and the typed write rows are outside it. The theorem is
+`upper`, pointer differences, indirect calls and the typed write rows are outside it. The theorem is
 about the rules, not about the C++ code: tests cover that link.
 
 ## Tests

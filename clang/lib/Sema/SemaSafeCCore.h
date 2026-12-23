@@ -68,13 +68,6 @@ struct InBounds {
   Operand Size;
 };
 
-/// Pointer is null, or [Pointer, Pointer + Size) lies inside its bounds
-/// (Lean's Cond.boundsOrNull).
-struct InBoundsOrNull {
-  Operand Pointer;
-  Operand Size;
-};
-
 /// Size bytes fit between Pointer and its upper bound (Lean's Cond.room): what
 /// a counted argument's run-time check says, so null has room for 0 bytes.
 struct HasRoom {
@@ -93,20 +86,17 @@ struct Terminated {
   Operand Pointer;
 };
 
-/// Pointer is null, or LHS <= RHS (Lean's Cond.leOrNull): a count's range
-/// that holds where its pointer is not null.
-struct LeOrNull {
+/// Pointer is not null.
+struct NonNull {
   Operand Pointer;
-  Operand LHS, RHS;
 };
 
-/// Result Unless 0 holds, or Pointer is Terminated: what snprintf promises its
-/// buffer unless its result is below 0 (Lt, Lean's Cond.terminatedOrNeg), and
-/// what a postcondition 'return == 0 || _Terminated(p)' says (Eq).
-struct TerminatedUnless {
-  Operand Pointer;
-  Cmp Unless;
-  Operand Result;
+/// Then holds wherever Test does (Lean's Cond.when): the bounds or the count's
+/// range of a pointer that may be null, and the terminated string a call
+/// promises where its result says so.
+struct When {
+  std::variant<NonNull, Compare> Test;
+  std::variant<Compare, InBounds, Terminated> Then;
 };
 
 /// P and Q point into no common object (Lean's Cond.apart).
@@ -114,8 +104,8 @@ struct Apart {
   Operand P, Q;
 };
 
-using Cond = std::variant<Compare, InBounds, InBoundsOrNull, HasRoom, NotBelow,
-                          Terminated, LeOrNull, TerminatedUnless, Apart>;
+using Cond =
+    std::variant<Compare, InBounds, HasRoom, NotBelow, Terminated, When, Apart>;
 
 /// The obligation a check stands for.
 enum class CheckKind {

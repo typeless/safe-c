@@ -57,8 +57,8 @@ struct or_null_vec {
 };
 
 // CHECK-LABEL: core count_range_or_null
-// CHECK: assume le_or_null([[P:%[0-9]+]]) 0, [[N:%[0-9]+]] count
-// CHECK-NEXT: assume le_or_null([[P]]) [[N]], 576460752303423488 count
+// CHECK: assume when nonnull([[P:%[0-9]+]]): le {{.*}} 0, [[N:%[0-9]+]] count
+// CHECK-NEXT: assume when nonnull([[P]]): le {{.*}} [[N]], 576460752303423488 count
 int count_range_or_null(struct or_null_vec *v) {
   if (!v->p || v->cap == 0)
     return 0;

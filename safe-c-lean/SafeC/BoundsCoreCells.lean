@@ -168,13 +168,13 @@ theorem Cond.bounds_reg_ptr {st : St} {p : Nat} {n : Opd} (h : (Cond.bounds (.re
   · exact ⟨_, _, _, ‹_›⟩
   · exact absurd h (by decide)
 
-/-- A `bounds` or `bounds_or_null` condition reads only the registers it names: a store, a call's memory, a
+/-- A `bounds` condition, under a test that its pointer is not null or alone, reads only the registers it names: a store, a call's memory, a
 `havoc`'s counter, and a set of any other register keep it. A fact a use's own `assume` gives a held term stays
 true until that term or its size is redefined, whatever is stored in the cell the term was read from. -/
 theorem Cond.bounds_frame {st st' : St} {p n : Opd}
     (h : ∀ k, (p = .reg k ∨ n = .reg k) → st'.reg k = st.reg k) :
     (Cond.bounds p n).eval st' = (Cond.bounds p n).eval st ∧
-      (Cond.boundsOrNull p n).eval st' = (Cond.boundsOrNull p n).eval st := by
+      (Cond.when (.nonnull p) (.bounds p n)).eval st' = (Cond.when (.nonnull p) (.bounds p n)).eval st := by
   have hp : p.eval st' = p.eval st := by
     cases p with
     | reg k => exact h k (.inl rfl)
@@ -183,7 +183,7 @@ theorem Cond.bounds_frame {st st' : St} {p n : Opd}
     cases n with
     | reg k => exact h k (.inr rfl)
     | lit _ => rfl
-  simp only [Cond.eval, hp, hn, and_self]
+  simp only [Cond.eval, Test.eval, hp, hn, and_self]
 
 /-- Register `r` holds the length of the string register `b` points to. -/
 def LengthHolds (b r : Nat) : Assn := fun st =>
