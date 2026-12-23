@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace clang {
+class ASTContext;
 class Decl;
 class Expr;
 class FieldDecl;
@@ -118,6 +119,31 @@ enum class Lib {
   Static, // returns a pointer to storage that lives as long as the program
   UntilNextCall // returns a pointer into storage a later call may change
 };
+
+/// D itself is written by the library: it is in a system or legacy header, or
+/// it is a types file's declaration the compiler marked. A mark a later
+/// declaration inherited from an earlier one does not count, and clang's
+/// implicit declaration of a builtin counts by where clang made it: a
+/// header's, or the program's own line.
+bool isWrittenByLibrary(const ASTContext &Ctx, const ValueDecl *D);
+
+/// D is the C library's, not the program's: clang's implicit declaration of a
+/// C library builtin, or a declaration written by the library
+/// (isWrittenByLibrary).
+bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D);
+
+/// FD is a library function: one of its declarations is the library's
+/// (isLibraryDeclaration), whichever of them a call names. A rule that only
+/// adds errors asks this; one that believes a library fact or grants an
+/// exemption asks isWrittenByLibrary of one declaration: the one the call
+/// names, or the first.
+bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD);
+
+/// Whether any bytes are a valid \p T: no pointers (bytes would forge one) and
+/// no _Bool (only 0 and 1 are valid, and code relies on it). An incomplete
+/// struct or enum may be either. \p VoidIsPlain: treat void (unknown memory) as
+/// plain.
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain = false);
 
 /// A C library name without its builtin or fortified spelling
 /// ("__builtin___memcpy_chk" is memcpy).

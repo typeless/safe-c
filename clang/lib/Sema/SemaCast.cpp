@@ -16,11 +16,11 @@
 #include "SafeCState.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
-#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/Basic/PartialDiagnostic.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Lex/Preprocessor.h"
@@ -3886,6 +3886,13 @@ ExprResult Sema::BuildCStyleCastExpr(SourceLocation LPLoc,
         DestTy = Context.getQualifiedType(NT, DestTy.getQualifiers());
       }
 
+  if (getLangOpts().SafeC && DestTy->isAtomicType()) {
+    if (!SourceMgr.isInSystemHeader(LPLoc) && !SourceMgr.isInSystemMacro(LPLoc))
+      SafeCDiag(LPLoc, "cast-to-atomic")
+          << DestTy.getAtomicUnqualifiedType() << DestTy;
+    DestTy = DestTy.getAtomicUnqualifiedType();
+  }
+
   CastOperation Op(*this, DestTy, CastExpr);
   Op.DestRange = CastTypeInfo->getTypeLoc().getSourceRange();
   Op.OpRange = CastOperation::OpRangeType(LPLoc, LPLoc, CastExpr->getEndLoc());
@@ -4011,42 +4018,8 @@ static const Expr *unwrapBoundsSafety(const Expr *E) {
 
 /// Whether values of \p T contain no pointers at any depth: reinterpreting
 /// such memory as another pointer-free type cannot forge a pointer.
-bool Sema::isSafeCPlainData(const ASTContext &Ctx, QualType T,
-                            bool VoidIsPlain) {
-  // A terminated array is not any bytes: one of them is the terminator.
-  if (T->getAs<ValueTerminatedType>())
-    return false;
-  T = Ctx.getCanonicalType(T).getUnqualifiedType();
-  // Types whose values are fewer than their bytes, as 'bool'.
-  if (const auto *ED = T->getAsEnumDecl())
-    if (const EnumDecl *Def = ED->getDefinition();
-        Def && !Def->getIntegerType().isNull())
-      return isSafeCPlainData(Ctx, Def->getIntegerType(), VoidIsPlain);
-  if (const auto *BT = T->getAs<BitIntType>())
-    if (BT->getNumBits() % 8)
-      return false;
-  if (const auto *AT = T->getAs<AtomicType>())
-    return isSafeCPlainData(Ctx, AT->getValueType(), VoidIsPlain);
-  if (T->isVoidType())
-    return VoidIsPlain;
-  if (T->isPointerType() || T->isBlockPointerType() ||
-      T->isObjCObjectPointerType() || T->isFunctionType() ||
-      T->isBooleanType())
-    return false;
-  if (const auto *AT = Ctx.getAsArrayType(T))
-    return isSafeCPlainData(Ctx, AT->getElementType(), VoidIsPlain);
-  if (const auto *RD = T->getAsRecordDecl()) {
-    for (const FieldDecl *F : RD->fields())
-      if (!isSafeCPlainData(Ctx, F->getType(), VoidIsPlain))
-        return false;
-    return true;
-  }
-  // Integers, enums, floating point, complex and vector values.
-  return true;
-}
-
 static bool isPointerFree(ASTContext &Ctx, QualType T) {
-  return Sema::isSafeCPlainData(Ctx, T);
+  return safec::isPlainData(Ctx, T);
 }
 
 /// Identical types, with nullability counted at every pointer level (the
@@ -4162,6 +4135,12 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     return;
   if (SourceMgr.isInSystemHeader(Loc))
     return;
+  auto RefusedIncomplete = [&](QualType T) {
+    if (!T->getAsTagDecl() || !T->isIncompleteType())
+      return false;
+    SafeCDiag(Loc, "cast-incomplete") << T;
+    return true;
+  };
   if (S->isFunctionType() || D->isFunctionType()) {
     // A call through a pointer of the wrong type passes arguments the callee
     // reads as something else.
@@ -4197,19 +4176,23 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
         case Builtin::BI__builtin_realloc: {
           // realloc keeps the old contents: fresh only if the old block
           // already had the new type, or there was no old block.
+          if (RefusedIncomplete(D))
+            return;
           const Expr *Old = unwrapBoundsSafety(CE->getArg(0));
           if (Old->isNullPointerConstant(Context,
                                          Expr::NPC_ValueDependentIsNotNull)) {
-            if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true))
+            if (!safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
+            }
             return;
           }
           if (const auto *OldPT = Old->getType()->getAs<PointerType>())
             if (isSameTypeDeep(Context, OldPT->getPointeeType(), D)) {
               // The bytes realloc adds are whatever was there before: as
               // pointers they would be forged ones.
-              if (!isSafeCPlainData(Context, D, /*VoidIsPlain=*/true))
+              if (!safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
                 SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
+              }
               return;
             }
           break;
@@ -4219,10 +4202,13 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
           // zeroed memory (checkSafeCAllocatorBody). A library's allocators
           // other than malloc and calloc return it unzeroed.
           if (Name == "aligned_alloc" || FD->hasAttr<AllocSizeAttr>()) {
+            if (RefusedIncomplete(D))
+              return;
             if ((Name == "aligned_alloc" ||
-                 SourceMgr.isInSystemHeader(FD->getLocation())) &&
-                !isSafeCPlainData(Context, D, /*VoidIsPlain=*/true))
+                 safec::isLibraryFunction(Context, FD)) &&
+                !safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "alloc-pointers") << FD << D;
+            }
             return;
           }
         }
@@ -4240,6 +4226,8 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     }
     return;
   }
+  if (!S->isVoidType() && (RefusedIncomplete(D) || RefusedIncomplete(S)))
+    return;
   // A callback's 'void *' parameter: decided once every use of the callback
   // is known.
   if (S->isVoidType() && deferSafeCCallbackCast(*this, Src, DestTy, Loc))

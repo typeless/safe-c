@@ -12,6 +12,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -117,31 +118,57 @@ std::string promise(QualType T) {
   return Out;
 }
 
-/// How deep a signature describes structs held by value.
-constexpr unsigned MaxDepth = 6;
-static void addRecord(std::string &Out, QualType T, unsigned Depth);
-static void addType(std::string &Out, QualType T, unsigned Depth) {
-  Out += T.getCanonicalType().getAsString() + promise(T);
+static QualType inward(QualType T) {
+  if (const auto *AT = T->getAs<AtomicType>())
+    return AT->getValueType();
+  if (T->isPointerType())
+    return T->getPointeeType();
+  if (const ArrayType *AT = T->getAsArrayTypeUnsafe())
+    return AT->getElementType();
+  return QualType();
+}
+
+static std::string typeName(QualType T) {
+  PrintingPolicy Policy{LangOptions()};
+  Policy.AnonymousTagNameStyle =
+      llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
+  return T.getCanonicalType().getAsString(Policy);
+}
+
+static void addRecord(std::string &Out, QualType T,
+                      llvm::SmallPtrSetImpl<const RecordDecl *> &Open);
+static void addType(std::string &Out, QualType T,
+                    llvm::SmallPtrSetImpl<const RecordDecl *> &Open) {
+  Out += typeName(T) + promise(T);
   if (auto N = T->getNullability())
     Out += "|null" + std::to_string(int(*N));
-  addRecord(Out, T, Depth);
+  addRecord(Out, T, Open);
+  QualType Pointee = T;
+  for (QualType N = inward(Pointee); !N.isNull(); N = inward(Pointee))
+    Pointee = N;
+  if (Pointee != T)
+    if (const auto *TD = Pointee->getAsTagDecl();
+        TD && !TD->getIdentifier() && !TD->getTypedefNameForAnonDecl())
+      addRecord(Out, Pointee, Open);
   // What a function pointer's own parameters promise.
   QualType P = T;
-  while (P->isPointerType())
-    P = P->getPointeeType();
-  if (const auto *FT = P->getAs<FunctionProtoType>(); FT && Depth <= MaxDepth) {
+  for (QualType N = inward(P); !N.isNull(); N = inward(P))
+    P = N;
+  if (const auto *FT = P->getAs<FunctionProtoType>()) {
     Out += "(*";
-    addType(Out, FT->getReturnType(), Depth + 1);
+    addType(Out, FT->getReturnType(), Open);
     for (QualType A : FT->param_types()) {
       Out += ",";
-      addType(Out, A, Depth + 1);
+      addType(Out, A, Open);
     }
     Out += ")";
   }
 }
-static void addRecord(std::string &Out, QualType T, unsigned Depth) {
-  while (const ArrayType *AT = T->getAsArrayTypeUnsafe())
-    T = AT->getElementType();
+static void addRecord(std::string &Out, QualType T,
+                      llvm::SmallPtrSetImpl<const RecordDecl *> &Open) {
+  for (QualType N = inward(T); !N.isNull() && !T->isPointerType();
+       N = inward(T))
+    T = N;
   if (const auto *ED = T->getAsEnumDecl())
     if (const EnumDecl *Def = ED->getDefinition()) {
       Out += "=" + Def->getIntegerType().getCanonicalType().getAsString();
@@ -151,8 +178,12 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
     }
   const RecordDecl *RD = T->getAsRecordDecl();
   RD = RD ? RD->getDefinition() : nullptr;
-  if (!RD || Depth > MaxDepth)
+  if (!RD)
     return;
+  if (!Open.insert(RD).second) {
+    Out += "^" + RD->getNameAsString();
+    return;
+  }
   Out += "{";
   // Packing and alignment, however they were asked for.
   const ASTRecordLayout *L = nullptr;
@@ -169,7 +200,7 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
       Out += std::to_string(L->getFieldOffset(F->getFieldIndex())) + ":";
     if (F->isBitField())
       Out += "b" + std::to_string(F->getBitWidthValue()) + ":";
-    addType(Out, F->getType(), Depth + 1);
+    addType(Out, F->getType(), Open);
     for (const auto *A : F->specific_attrs<AnnotateAttr>()) {
       Out += A->getAnnotation().str();
       for (const Expr *Arg : A->args()) {
@@ -181,18 +212,19 @@ static void addRecord(std::string &Out, QualType T, unsigned Depth) {
     Out += ";";
   }
   Out += "}";
+  Open.erase(RD);
 }
 
 std::vector<std::pair<std::string, std::string>>
 pointedStructs(const ValueDecl *VD) {
   std::vector<std::pair<std::string, std::string>> Out;
   llvm::SmallPtrSet<const TagDecl *, 8> Seen;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   // Every struct that can be reached from the symbol's type.
   std::function<void(QualType, bool)> Add = [&](QualType T, bool ByValue) {
-    while (T->isPointerType() || T->isArrayType()) {
+    for (QualType N = inward(T); !N.isNull(); N = inward(T)) {
       ByValue &= !T->isPointerType();
-      T = T->isPointerType() ? T->getPointeeType()
-                             : QualType(T->getPointeeOrArrayElementType(), 0);
+      T = N;
     }
     if (const auto *FT = T->getAs<FunctionProtoType>()) {
       Add(FT->getReturnType(), false);
@@ -215,7 +247,7 @@ pointedStructs(const ValueDecl *VD) {
     std::string Name = TD->getNameAsString(), Contents;
     if (Name.empty() && TD->getTypedefNameForAnonDecl())
       Name = TD->getTypedefNameForAnonDecl()->getNameAsString();
-    addRecord(Contents, T, 0);
+    addRecord(Contents, T, Open);
     if (!Name.empty())
       Out.push_back({Name, Contents});
   };
@@ -235,11 +267,11 @@ pointedStructs(const ValueDecl *VD) {
 std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
   std::vector<ReachedTag> Out;
   llvm::SmallPtrSet<const TagDecl *, 8> Seen;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   const SourceManager &SM = VD->getASTContext().getSourceManager();
   std::function<void(QualType)> Add = [&](QualType T) {
-    while (T->isPointerType() || T->isArrayType())
-      T = T->isPointerType() ? T->getPointeeType()
-                             : QualType(T->getPointeeOrArrayElementType(), 0);
+    for (QualType N = inward(T); !N.isNull(); N = inward(T))
+      T = N;
     if (const auto *FT = T->getAs<FunctionProtoType>()) {
       Add(FT->getReturnType());
       for (QualType A : FT->param_types())
@@ -254,7 +286,7 @@ std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
     ReachedTag R{RD->getNameAsString(), "", !Def,
                  SM.isInSystemHeader((Def ? Def : RD)->getLocation())};
     if (Def)
-      addRecord(R.Contents, T, 0);
+      addRecord(R.Contents, T, Open);
     if (Def && !R.System)
       for (const FieldDecl *F : Def->fields())
         Add(F->getType());
@@ -272,14 +304,21 @@ std::vector<ReachedTag> reachedTags(const ValueDecl *VD) {
 
 std::string signature(const ValueDecl *VD, bool Opaque) {
   std::string Out;
+  llvm::SmallPtrSet<const RecordDecl *, 8> Open;
   const auto *FD = dyn_cast<FunctionDecl>(VD);
   if (!FD) {
-    addType(Out, VD->getType(), Opaque ? MaxDepth + 1 : 0);
+    if (Opaque) {
+      Out += typeName(VD->getType()) + promise(VD->getType());
+      if (auto N = VD->getType()->getNullability())
+        Out += "|null" + std::to_string(int(*N));
+    } else {
+      addType(Out, VD->getType(), Open);
+    }
   } else {
-    addType(Out, FD->getReturnType(), 0);
+    addType(Out, FD->getReturnType(), Open);
     for (const ParmVarDecl *P : FD->parameters()) {
       Out += "(";
-      addType(Out, P->getType(), 0);
+      addType(Out, P->getType(), Open);
       Out += ")";
     }
   }
@@ -508,6 +547,63 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
   return FA == A->field_end() && FB == B->field_end();
 }
 
+bool isWrittenByLibrary(const ASTContext &Ctx, const ValueDecl *D) {
+  return Ctx.getSourceManager().isInSystemHeader(D->getLocation()) ||
+         llvm::any_of(
+             D->specific_attrs<AnnotateAttr>(), [](const AnnotateAttr *A) {
+               return !A->isInherited() && A->getAnnotation() == "safec_types";
+             });
+}
+
+bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D) {
+  if (D->isImplicit()) {
+    const auto *FD = dyn_cast<FunctionDecl>(D);
+    return FD && FD->getBuiltinID() &&
+           Ctx.BuiltinInfo.isPredefinedLibFunction(FD->getBuiltinID());
+  }
+  return isWrittenByLibrary(Ctx, D);
+}
+
+bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD) {
+  return FD && llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+           return isLibraryDeclaration(Ctx, R);
+         });
+}
+
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
+  // A terminated array is not any bytes: one of them is the terminator.
+  if (T->getAs<ValueTerminatedType>())
+    return false;
+  T = Ctx.getCanonicalType(T).getUnqualifiedType();
+  // Types whose values are fewer than their bytes, as 'bool'.
+  if (const auto *ED = T->getAsEnumDecl())
+    return !T->isIncompleteType() &&
+           isPlainData(Ctx, ED->getIntegerType(), VoidIsPlain);
+  if (const auto *BT = T->getAs<BitIntType>())
+    if (BT->getNumBits() % 8)
+      return false;
+  if (const auto *AT = T->getAs<AtomicType>())
+    return isPlainData(Ctx, AT->getValueType(), VoidIsPlain);
+  if (T->isVoidType())
+    return VoidIsPlain;
+  if (T->isPointerType() || T->isBlockPointerType() ||
+      T->isObjCObjectPointerType() || T->isFunctionType() || T->isBooleanType())
+    return false;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
+  if (const auto *RD = T->getAsRecordDecl()) {
+    const RecordDecl *Def = RD->getDefinition();
+    if (!Def)
+      return false;
+    for (const FieldDecl *F : Def->fields())
+      if (!isPlainData(Ctx, F->getType(), VoidIsPlain))
+        return false;
+    return true;
+  }
+  // Integers, enums, floating point, complex and vector values.
+  return true;
+}
+
 llvm::StringRef libName(llvm::StringRef N) {
   if (N.consume_front("__builtin_"))
     N.consume_front("___");
@@ -597,8 +693,7 @@ bool returnsOwner(const FunctionDecl *F) {
         return true;
   }
   // The table is for the C library only: a program's own 'malloc' is its own.
-  SourceManager &SM = F->getASTContext().getSourceManager();
-  if (!F->getBuiltinID() && !SM.isInSystemHeader(F->getLocation()))
+  if (!F->getBuiltinID() && !isLibraryFunction(F->getASTContext(), F))
     return false;
   Lib K = libraryContract(F->getName());
   return K == Lib::Owner || K == Lib::ZeroedOwner || K == Lib::Reallocs;

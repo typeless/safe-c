@@ -23,3 +23,12 @@ void lists(struct run *r) {
   handle_init(&z, r);
   (void)a; (void)b; (void)o; (void)c; (void)p;
 }
+
+struct _Private padded { int : 3; int run; };
+struct _Private gap { int : 3; int a; int b; };
+
+void after_padding(void) {
+  struct padded q = { 5 };                 // expected-error {{'run' is a field of 'padded', which is '_Private'}}
+  struct gap g = { .b = 7 };               // expected-error {{'b' is a field of 'gap', which is '_Private'}}
+  (void)q; (void)g;
+}

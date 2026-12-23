@@ -4085,6 +4085,21 @@ static void fixBoundsSafetyFunctionDecl(Sema &S, Sema::SemaDiagnosticBuilder &D,
 /// diagnoseFunctionConflictWithDynamicBoundTypes - diagnose if \p New
 /// and \p Old have conflicting return or parameter types with repect to
 /// '__counted_by', '__sized_by', or '__ended_by' attributes.
+static unsigned countRedeclarationDiagIndex(const CountAttributedType *Count) {
+  switch (Count->getKind()) {
+  case CountAttributedType::CountedBy:
+    return 0;
+  case CountAttributedType::SizedBy:
+    return 1;
+  case CountAttributedType::CountedByOrNull:
+    return 2;
+  case CountAttributedType::SizedByOrNull:
+    return 3;
+  default:
+    llvm_unreachable("Unexpected BoundsAttrKind");
+  }
+}
+
 static bool diagnoseFunctionConflictWithDynamicBoundTypes(FunctionDecl *New,
                                                           FunctionDecl *Old,
                                                           Sema &Self) {
@@ -4114,10 +4129,6 @@ static bool diagnoseFunctionConflictWithDynamicBoundTypes(FunctionDecl *New,
     const auto *OldDRPTy = OldTy->getAs<DynamicRangePointerType>();
     const auto *NewVTTy = NewTy->getAs<ValueTerminatedType>();
     const auto *OldVTTy = OldTy->getAs<ValueTerminatedType>();
-    const unsigned CountDiagIndex = 0;
-    const unsigned SizeDiagIndex = 1;
-    const unsigned CountOrNullDiagIndex = 2;
-    const unsigned SizeOrNullDiagIndex = 3;
     const unsigned RangeDiagIndex = 4;
     const unsigned TermDiagIndex = 5;
 
@@ -4132,24 +4143,7 @@ static bool diagnoseFunctionConflictWithDynamicBoundTypes(FunctionDecl *New,
       }
     };
     auto ReportCountConflict = [&](const CountAttributedType *DCPTy) {
-      unsigned Index;
-      switch (DCPTy->getKind()) {
-      case CountAttributedType::CountedBy:
-        Index = CountDiagIndex;
-        break;
-      case CountAttributedType::CountedByOrNull:
-        Index = CountOrNullDiagIndex;
-        break;
-      case CountAttributedType::SizedBy:
-        Index = SizeDiagIndex;
-        break;
-      case CountAttributedType::SizedByOrNull:
-        Index = SizeOrNullDiagIndex;
-        break;
-      default:
-        llvm_unreachable("Unexpected BoundsAttrKind");
-      }
-      ReportConflict(Index);
+      ReportConflict(countRedeclarationDiagIndex(DCPTy));
     };
 
     if (NewDCPTy && !OldDCPTy) {
@@ -4270,8 +4264,9 @@ struct RebuildDynamicBoundsExpr
   bool AlwaysRebuild() const { return true; }
 
   ExprResult TransformDeclRefExpr(DeclRefExpr *E) {
-    assert(isa<ParmVarDecl>(E->getDecl()));
-    auto *OldParm = cast<ParmVarDecl>(E->getDecl());
+    auto *OldParm = dyn_cast<ParmVarDecl>(E->getDecl());
+    if (!OldParm)
+      return E;
     auto *NewParm = New->getParamDecl(OldParm->getFunctionScopeIndex());
     DeclarationNameInfo NewNameInfo;
     NewNameInfo.setName(NewParm->getDeclName());
@@ -4293,6 +4288,13 @@ struct RebuildDynamicBoundsExpr
     return Res;
   }
 };
+
+static bool isSafeCRestatement(const FunctionDecl *New, const FunctionDecl *Old,
+                               Sema &Self) {
+  return Self.getLangOpts().SafeC &&
+         Self.getSourceManager().isInSystemHeader(Old->getLocation()) &&
+         Self.getPreprocessor().isSafeCTypesFile(New->getLocation());
+}
 
 /// mergeFunctionDeclBoundsAttributes - merges
 /// '__counted_by/__sized_by/__ended_by' attributes in \p Old to \p New. Returns
@@ -4388,26 +4390,32 @@ static bool mergeFunctionDeclBoundsAttributes(FunctionDecl *New,
                                                       mergeBoundsAttributes);
   };
 
-  QualType NewRetTy = New->getReturnType();
-  if (NewRetTy->isBoundsAttributedType() ||
-      NewRetTy->isValueTerminatedType())
-    return false;
+  const bool NewIsSafeCRestatement = isSafeCRestatement(New, Old, Self);
+  auto mergePosition = [&](QualType NewTy, QualType OldTy) -> QualType {
+    if (NewIsSafeCRestatement &&
+        (OldTy->isBoundsAttributedType() || OldTy->isValueTerminatedType()))
+      NewTy = Self.DropAutoNullTerminated(NewTy);
+    if (NewTy->isBoundsAttributedType() || NewTy->isValueTerminatedType())
+      return NewIsSafeCRestatement ? NewTy : QualType();
+    QualType MergeTy = mergePointersWithAttributes(NewTy, OldTy);
+    if (MergeTy.isNull() && NewIsSafeCRestatement)
+      return NewTy;
+    return MergeTy;
+  };
+
   QualType MergeRetTy =
-      mergePointersWithAttributes(New->getReturnType(), Old->getReturnType());
+      mergePosition(New->getReturnType(), Old->getReturnType());
   if (MergeRetTy.isNull())
     return false;
 
   llvm::SmallVector<QualType, 2> MergeParamTys;
   for (unsigned i = 0; i < New->getNumParams(); ++i) {
-    QualType NewParmTy = New->getParamDecl(i)->getType();
-    if (NewParmTy->isBoundsAttributedType() ||
-        NewParmTy->isValueTerminatedType())
-      return false;
-    QualType MergeParamTy =
-        mergePointersWithAttributes(NewParmTy, Old->getParamDecl(i)->getType());
+    QualType MergeParamTy = mergePosition(New->getParamDecl(i)->getType(),
+                                          Old->getParamDecl(i)->getType());
     if (MergeParamTy.isNull())
       return false;
-    if (const auto *CATy = MergeParamTy->getAs<CountAttributedType>()) {
+    if (const auto *CATy = MergeParamTy->getAs<CountAttributedType>();
+        CATy && MergeParamTy != New->getParamDecl(i)->getType()) {
       Self.AttachDependerDeclsAttr(New->getParamDecl(i), CATy, /*Level*/ 0);
     }
     MergeParamTys.push_back(MergeParamTy);
@@ -4441,7 +4449,10 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
   ASTContext &Ctx = Self.Context;
   SourceLocation NewLoc = New->getLocation();
   SourceLocation OldLoc = Old->getLocation();
+  const bool NewIsSafeCRestatement = isSafeCRestatement(New, Old, Self);
   auto ReportConflict = [&]() {
+    if (NewIsSafeCRestatement)
+      return;
     Self.Diag(NewLoc, diag::err_bounds_safety_dynamic_bound_redeclaration)
         << /*terminated_by_*/ 5 << 0;
     Self.Diag(OldLoc, diag::note_previous_declaration);
@@ -4485,7 +4496,8 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
 
     if (!NewVTTy && OldVTTy) {
       // Take the old type attribute
-      if (NewTy->isUnspecifiedPointerType() || OldIsSafeCContract) {
+      if (NewTy->isUnspecifiedPointerType() || OldIsSafeCContract ||
+          (NewIsSafeCRestatement && NewTy->isSinglePointerType())) {
         Attributes = OldTy->getAs<PointerType>()->getPointerAttributes();
         QualType MergeTy = Ctx.getPointerType(MergePointeeTy, Attributes);
         return Ctx.getValueTerminatedType(MergeTy,
@@ -4518,10 +4530,18 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
     return Ctx.getPointerType(MergePointeeTy, Attributes);
   };
 
-  if (New->getReturnType()->isBoundsAttributedType())
-    return false;
-  QualType MergeRetTy = Ctx.mergeBoundsSafetyPointerTypes(
-      New->getReturnType(), Old->getReturnType(), mergeTerminatedByAttributes);
+  auto mergePosition = [&](QualType NewTy, QualType OldTy) -> QualType {
+    if (NewTy->isBoundsAttributedType())
+      return NewIsSafeCRestatement ? NewTy : QualType();
+    QualType MergeTy = Ctx.mergeBoundsSafetyPointerTypes(
+        NewTy, OldTy, mergeTerminatedByAttributes);
+    if (MergeTy.isNull() && NewIsSafeCRestatement)
+      return NewTy;
+    return MergeTy;
+  };
+
+  QualType MergeRetTy =
+      mergePosition(New->getReturnType(), Old->getReturnType());
   if (MergeRetTy.isNull())
     return false;
 
@@ -4529,12 +4549,8 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
   for (unsigned i = 0; i < New->getNumParams(); ++i) {
     NewLoc = New->getParamDecl(i)->getLocation();
     OldLoc = Old->getParamDecl(i)->getLocation();
-    QualType NewParmTy = New->getParamDecl(i)->getType();
-    if (NewParmTy->isBoundsAttributedType())
-      return false;
-    QualType MergeParamTy = Self.Context.mergeBoundsSafetyPointerTypes(
-        NewParmTy, Old->getParamDecl(i)->getType(),
-        mergeTerminatedByAttributes);
+    QualType MergeParamTy = mergePosition(New->getParamDecl(i)->getType(),
+                                          Old->getParamDecl(i)->getType());
     if (MergeParamTy.isNull())
       return false;
     MergeParamTys.push_back(MergeParamTy);
@@ -4558,6 +4574,88 @@ static bool mergeFunctionDeclTerminatedByAttribute(FunctionDecl *New,
     }
   }
   return Updated;
+}
+
+static void diagnoseSafeCRestatementBounds(FunctionDecl *New, FunctionDecl *Old,
+                                           Sema &Self) {
+  RebuildDynamicBoundsExpr ExprBuilder(Self, New);
+  auto sameProfile = [&](const Expr *NewExpr, ExprResult OldExpr) {
+    if (OldExpr.isInvalid())
+      return false;
+    llvm::FoldingSetNodeID NewID, OldID;
+    NewExpr->Profile(NewID, Self.Context, /*Canonical=*/true);
+    OldExpr.get()->Profile(OldID, Self.Context, /*Canonical=*/true);
+    return NewID == OldID;
+  };
+  auto sameCount = [&](const CountAttributedType *NewCount,
+                       const CountAttributedType *OldCount) {
+    if (NewCount->isOrNull() != OldCount->isOrNull())
+      return false;
+    if (NewCount->isCountInBytes() != OldCount->isCountInBytes() &&
+        !Self.Context.getTypeSizeInChars(NewCount->getPointeeType()).isOne() &&
+        !NewCount->isVoidPointerType())
+      return false;
+    ExprResult Rebuilt = ExprBuilder.TransformExpr(OldCount->getCountExpr());
+    if (Rebuilt.isInvalid())
+      return false;
+    return sameProfile(NewCount->getCountExpr(),
+                       Self.CanonicalizeBoundsCountExpr(
+                           Rebuilt.get(), OldCount->isCountInBytes(),
+                           OldCount->isOrNull(), /*ScopeCheck=*/false,
+                           /*IsArray=*/false));
+  };
+  auto sameEnd = [&](const DynamicRangePointerType *NewRange,
+                     const DynamicRangePointerType *OldRange) {
+    if (!NewRange->getEndPointer())
+      return false;
+    ExprResult Rebuilt = ExprBuilder.TransformExpr(OldRange->getEndPointer());
+    if (Rebuilt.isInvalid())
+      return false;
+    return sameProfile(
+        NewRange->getEndPointer(),
+        Self.CanonicalizeRangeEndPtrExpr(Rebuilt.get(), /*ScopeCheck=*/false));
+  };
+  auto conflictAt = [&](QualType NewTy,
+                        QualType OldTy) -> std::optional<unsigned> {
+    for (; NewTy->isPointerType() && OldTy->isPointerType();
+         NewTy = NewTy->getPointeeType(), OldTy = OldTy->getPointeeType()) {
+      if (const auto *OldCount = OldTy->getAs<CountAttributedType>()) {
+        const auto *NewCount = NewTy->getAs<CountAttributedType>();
+        if (!NewCount || !sameCount(NewCount, OldCount))
+          return countRedeclarationDiagIndex(OldCount);
+      }
+      if (const auto *OldRange = OldTy->getAs<DynamicRangePointerType>();
+          OldRange && OldRange->getEndPointer()) {
+        const auto *NewRange = NewTy->getAs<DynamicRangePointerType>();
+        if (!NewRange || !sameEnd(NewRange, OldRange))
+          return /*ended_by*/ 4;
+      }
+      if (const auto *OldTerm = OldTy->getAs<ValueTerminatedType>()) {
+        const auto *NewTerm = NewTy->getAs<ValueTerminatedType>();
+        if (!NewTerm || !llvm::APSInt::isSameValue(
+                            NewTerm->getTerminatorValue(Self.Context),
+                            OldTerm->getTerminatorValue(Self.Context)))
+          return /*terminated_by*/ 5;
+      }
+    }
+    return std::nullopt;
+  };
+  auto diagnose = [&](QualType NewTy, QualType OldTy, SourceLocation NewLoc,
+                      SourceLocation OldLoc) {
+    if (std::optional<unsigned> Index = conflictAt(NewTy, OldTy)) {
+      Self.Diag(NewLoc, diag::err_bounds_safety_dynamic_bound_redeclaration)
+          << *Index << 0;
+      Self.Diag(OldLoc, diag::note_previous_declaration);
+    }
+  };
+  diagnose(New->getReturnType(), Old->getReturnType(), New->getLocation(),
+           Old->getLocation());
+  if (New->getNumParams() != Old->getNumParams())
+    return;
+  for (unsigned i = 0; i < New->getNumParams(); ++i)
+    diagnose(New->getParamDecl(i)->getType(), Old->getParamDecl(i)->getType(),
+             New->getParamDecl(i)->getLocation(),
+             Old->getParamDecl(i)->getLocation());
 }
 /* TO_UPSTREAM(BoundsSafety) OFF*/
 
@@ -4882,7 +4980,7 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       if (!diagnoseFunctionConflictWithDynamicBoundTypes(New, Old, *this))
         return true;
     } else if (mergeFunctionDeclBoundsAttributes(New, Old, *this)) {
-      NewQType = New->getType();
+      NewQType = Context.getCanonicalType(New->getType());
     }
   }
 
@@ -4890,8 +4988,11 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       mergeFunctionDeclTerminatedByAttribute(New, Old, *this)) {
     // TODO: Merge __terminated_by() attributes in attribute-only mode.
     // rdar://137984921
-    NewQType = New->getType();
+    NewQType = Context.getCanonicalType(New->getType());
   }
+
+  if (isSafeCRestatement(New, Old, *this))
+    diagnoseSafeCRestatementBounds(New, Old, *this);
   /*TO_UPSTREAM(BoundsSafety) OFF */
 
   QualType OldQTypeForComparison = OldQType;
@@ -5357,6 +5458,14 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
   if (Old->isImplicit() && (BuiltinID = Old->getBuiltinID())) {
     // If it's actually a library-defined builtin function like 'malloc'
     // or 'printf', just warn about the incompatible redeclaration.
+    if (Context.BuiltinInfo.isPredefinedLibFunction(BuiltinID) &&
+        getLangOpts().SafeC) {
+      SafeCDiag(New->getLocation(), "library-redeclaration")
+          << New << Old->getType();
+      Diag(OldLocation, diag::note_previous_builtin_declaration)
+          << Old << Old->getType();
+      return true;
+    }
     if (Context.BuiltinInfo.isPredefinedLibFunction(BuiltinID)) {
       Diag(New->getLocation(), diag::warn_redecl_library_builtin) << New;
       Diag(OldLocation, diag::note_previous_builtin_declaration)
@@ -5435,6 +5544,21 @@ bool Sema::MergeCompatibleFunctionDecls(FunctionDecl *New, FunctionDecl *Old,
       Old->getType().getCanonicalType() == New->getType().getCanonicalType() &&
       !Context.mergeTypes(Old->getType(), New->getType()).isNull())
     return false;
+  if (const auto *NewProto = New->getType()->getAs<FunctionProtoType>();
+      getLangOpts().SafeC && NewProto && NewProto->hasExtParameterInfos() &&
+      getSourceManager().isInSystemHeader(Old->getLocation()) &&
+      PP.isSafeCTypesFile(New->getLocation())) {
+    SmallVector<FunctionProtoType::ExtParameterInfo, 4> Escaping;
+    for (FunctionProtoType::ExtParameterInfo I :
+         NewProto->getExtParameterInfos())
+      Escaping.push_back(I.withIsNoEscape(false));
+    FunctionProtoType::ExtProtoInfo EPI = NewProto->getExtProtoInfo();
+    EPI.ExtParameterInfos = Escaping.data();
+    QualType NewEscaping = Context.getFunctionType(
+        NewProto->getReturnType(), NewProto->getParamTypes(), EPI);
+    if (Context.mergeTypes(Old->getType(), NewEscaping) == NewEscaping)
+      return false;
+  }
 
   // Merge the function types so the we get the composite types for the return
   // and argument types. Per C11 6.2.7/4, only update the type if the old decl
@@ -7507,6 +7631,9 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
 
   LookupResult Previous(*this, NameInfo, LookupOrdinaryName,
                         forRedeclarationInCurContext());
+  const bool InSafeCTypesFile =
+      getLangOpts().SafeC && R->isFunctionType() && !D.isFunctionDefinition() &&
+      isSafeCTypesFileDeclaration(*this, D.getIdentifierLoc());
 
   // See if this is a redefinition of a variable in the same scope.
   if (!D.getCXXScopeSpec().isSet()) {
@@ -7531,6 +7658,8 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
     } else if (CurContext->getRedeclContext()->isTranslationUnit() &&
                D.getDeclSpec().getStorageClassSpec() != DeclSpec::SCS_static)
       CreateBuiltins = true;
+    if (InSafeCTypesFile)
+      CreateBuiltins = false;
 
     if (IsLinkageLookup) {
       Previous.clear(LookupRedeclarationWithLinkage);
@@ -7620,9 +7749,18 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
 
     New = ActOnTypedefDeclarator(S, D, DC, TInfo, Previous);
   } else if (R->isFunctionType()) {
+    const bool DeclaresNothing =
+        InSafeCTypesFile && llvm::all_of(Previous, [&](const NamedDecl *P) {
+          return P->isImplicit() ||
+                 isSafeCResourceHeader(*this, P->getLocation());
+        });
+    if (DeclaresNothing)
+      Previous.clear();
     New = ActOnFunctionDeclarator(S, D, DC, TInfo, Previous,
                                   TemplateParamLists,
                                   AddToScope);
+    if (DeclaresNothing && New && !New->getPreviousDecl())
+      return New;
   } else {
     New = ActOnVariableDeclarator(S, D, DC, TInfo, Previous, TemplateParamLists,
                                   AddToScope);
@@ -7630,6 +7768,10 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
 
   if (!New)
     return nullptr;
+
+  if (auto *FD = dyn_cast<FunctionDecl>(New);
+      FD && getLangOpts().SafeC && !D.isFunctionDefinition())
+    markSafeCTypesDeclaration(*this, FD);
 
   warnOnCTypeHiddenInCPlusPlus(New);
 
