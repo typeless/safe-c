@@ -4166,6 +4166,42 @@ def DiagnoseIf : InheritableAttr {
   let Documentation = [DiagnoseIfDocs];
 }
 
+// Safe C contracts (safe-c-notes/static-bounds.md), spelled _Pre, _Post and
+// _Invariant by safec.h. _Pre and _Post also go into the function type, where
+// the prover reads them; the attribute keeps where each was written.
+def SafeCPre : Attr {
+  let Spellings = [GNU<"safec_pre">];
+  let Subjects = SubjectList<[Function, Var, Field, TypedefName]>;
+  let Args = [ExprArgument<"Cond">];
+  let ParseArgsInFunctionScope = 1;
+  let ParseArgumentsAsUnevaluated = 1;
+  let PragmaAttributeSupport = 0;
+  let Documentation = [Undocumented];
+}
+
+// 'return' in the condition names the function's result (Parser).
+def SafeCPost : Attr {
+  let Spellings = [GNU<"safec_post">];
+  let Subjects = SubjectList<[Function, Var, Field, TypedefName]>;
+  let Args = [ExprArgument<"Cond">];
+  let ParseArgsInFunctionScope = 1;
+  let ParseArgumentsAsUnevaluated = 1;
+  let PragmaAttributeSupport = 0;
+  let Documentation = [Undocumented];
+}
+
+// Written after the closing brace, where the fields are still in scope; or as
+// a statement at the top level of a loop body (a loop invariant).
+def SafeCInvariant : Attr {
+  let Spellings = [GNU<"safec_invariant">];
+  let Subjects = SubjectList<[Struct, NullStmt], ErrorDiag,
+                             "structs and empty statements">;
+  let Args = [ExprArgument<"Cond">];
+  let ParseArgumentsAsUnevaluated = 1;
+  let PragmaAttributeSupport = 0;
+  let Documentation = [Undocumented];
+}
+
 def NoSpecializations : InheritableAttr {
   let Spellings = [Clang<"no_specializations", /*AllowInC*/0>];
   let Args = [StringArgument<"Message", 1>];

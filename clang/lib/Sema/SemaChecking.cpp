@@ -13,6 +13,7 @@
 
 #include "CheckExprLifetime.h"
 #include "SafeCState.h"
+#include "SemaSafeCContracts.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
@@ -3801,6 +3802,15 @@ Sema::CheckBuiltinFunctionCall(FunctionDecl *FDecl, unsigned BuiltinID,
     if (checkSafeCTakeBuiltin(*this, TheCall))
       return ExprError();
     break;
+  case Builtin::BI__builtin_safec_terminated:
+    if (checkSafeCTerminatedBuiltin(*this, TheCall))
+      return ExprError();
+    break;
+  case Builtin::BI__builtin_safec_writes:
+  case Builtin::BI__builtin_safec_writes_zero:
+    if (checkSafeCWritesBuiltin(*this, TheCall))
+      return ExprError();
+    break;
   case Builtin::BI__builtin_is_aligned:
   case Builtin::BI__builtin_align_up:
   case Builtin::BI__builtin_align_down:
@@ -5614,6 +5624,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       };
       if (!Whole(Size)) {
         S.SafeCDiag(Size->getExprLoc(), "partial-pointer") << Dest;
+        noteSafeCInvariantBytes(S, Size->getExprLoc(), Dest);
         continue;
       }
     }
@@ -5627,6 +5638,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
              diag::warn_safe_c_byte_write)
           << Kind << Dest << (Src.isNull() ? S.Context.VoidTy : Src)
           << TheCall->getArg(I)->getSourceRange();
+      noteSafeCInvariantBytes(S, TheCall->getArg(SrcArg)->getExprLoc(), Dest);
       continue;
     }
     if (Kind == Fill) {
@@ -5636,8 +5648,10 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           (TheCall->getNumArgs() > 1 &&
            TheCall->getArg(Name == "memset_s" ? 2 : 1)
                ->EvaluateAsInt(R, S.Context) &&
-           R.Val.getInt().isZero()))
+           R.Val.getInt().isZero())) {
+        checkSafeCInvariantZero(S, TheCall->getArg(I)->getExprLoc(), Dest);
         continue;
+      }
     }
     if (Kind == Copy)
       Kind = Read; // the destination is not the first argument
@@ -5657,6 +5671,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
     S.Diag(TheCall->getArg(I)->getExprLoc(), diag::warn_safe_c_byte_write)
         << Kind << Dest << S.Context.VoidTy
         << TheCall->getArg(I)->getSourceRange();
+    noteSafeCInvariantBytes(S, TheCall->getArg(I)->getExprLoc(), Dest);
   }
 }
 

@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
+#include "SemaSafeCContracts.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTStructuralEquivalence.h"
 #include "clang/AST/CXXInheritance.h"
@@ -4107,6 +4108,11 @@ static bool sameFunctionLoose(ASTContext &Ctx, QualType Src, QualType Dst) {
   if (!S || !D || S->getNumParams() != D->getNumParams() ||
       S->isVariadic() != D->isVariadic())
     return false;
+  llvm::FoldingSetNodeID SContract, DContract;
+  S->getExtraAttributeInfo().Profile(SContract);
+  D->getExtraAttributeInfo().Profile(DContract);
+  if (SContract != DContract)
+    return false;
   if (!samePointerLoose(Ctx, S->getReturnType(), D->getReturnType(),
                         /*IsParam=*/false))
     return false;
@@ -4142,6 +4148,16 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     return true;
   };
   if (S->isFunctionType() || D->isFunctionType()) {
+    if (const auto *SP = S->getAs<FunctionProtoType>())
+      if (const auto *DP = D->getAs<FunctionProtoType>();
+          DP && SP->getExtraAttributeInfo().hasSafeCContract() &&
+          !DP->getExtraAttributeInfo().hasSafeCContract()) {
+        FunctionProtoType::ExtProtoInfo EPI = SP->getExtProtoInfo();
+        EPI.ExtraAttributeInfo.SafeCPre = {};
+        EPI.ExtraAttributeInfo.SafeCPost = {};
+        S = Context.getFunctionType(SP->getReturnType(), SP->getParamTypes(),
+                                    EPI);
+      }
     // A call through a pointer of the wrong type passes arguments the callee
     // reads as something else.
     if (isSameTypeDeep(Context, S, D) ||
@@ -4171,6 +4187,9 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
         case Builtin::BIcalloc:
         case Builtin::BI__builtin_malloc:
         case Builtin::BI__builtin_calloc:
+          // Zeroed (Safe C zeroes malloc's memory too).
+          if (!RefusedIncomplete(D))
+            checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
           return;
         case Builtin::BIrealloc:
         case Builtin::BI__builtin_realloc: {
@@ -4183,6 +4202,7 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
                                          Expr::NPC_ValueDependentIsNotNull)) {
             if (!safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
+              noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
             }
             return;
           }
@@ -4192,6 +4212,7 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
               // pointers they would be forged ones.
               if (!safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
                 SafeCDiag(CE->getExprLoc(), "realloc-pointers") << D;
+                noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
               }
               return;
             }
@@ -4208,6 +4229,10 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
                  safec::isLibraryFunction(Context, FD)) &&
                 !safec::isPlainData(Context, D, /*VoidIsPlain=*/true)) {
               SafeCDiag(CE->getExprLoc(), "alloc-pointers") << FD << D;
+              noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
+            } else {
+              // Safe C's own alloc_size functions return zeroed memory.
+              checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
             }
             return;
           }
@@ -4240,4 +4265,5 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
     SafeCDiag(Loc, "void-cast-fix");
   else
     Diag(Loc, diag::note_safe_c_pointer_cast_fix);
+  noteSafeCInvariantBytes(*this, Loc, safeCInvariantIn(Context, S) ? S : D);
 }

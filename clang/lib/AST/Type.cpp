@@ -25,6 +25,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/NestedNameSpecifier.h"
 #include "clang/AST/PrettyPrinter.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/TemplateBase.h"
 #include "clang/AST/TemplateName.h"
 #include "clang/AST/TypeVisitor.h"
@@ -4078,7 +4079,7 @@ FunctionProtoType::FunctionProtoType(QualType result, ArrayRef<QualType> params,
   // Propagate any extra attribute information.
   if (epi.requiresFunctionProtoTypeExtraAttributeInfo()) {
     auto &ExtraAttrInfo = *getTrailingObjects<FunctionTypeExtraAttributeInfo>();
-    ExtraAttrInfo.CFISalt = epi.ExtraAttributeInfo.CFISalt;
+    ExtraAttrInfo = epi.ExtraAttributeInfo;
 
     // Also set the bit in FunctionTypeExtraBitfields.
     auto &ExtraBits = *getTrailingObjects<FunctionTypeExtraBitfields>();
@@ -4283,6 +4284,139 @@ bool FunctionProtoType::isTemplateVariadic() const {
       return true;
 
   return false;
+}
+
+namespace {
+struct SafeCContractProfile {
+  llvm::FoldingSetNodeID &ID;
+  void integer(uint64_t V) { ID.AddInteger(V); }
+  void value(const llvm::APInt &V) { V.Profile(ID); }
+  void decl(const Decl *D) { ID.AddPointer(D->getCanonicalDecl()); }
+  void enumerator(const llvm::APSInt &V) {
+    ID.AddBoolean(V.isUnsigned());
+    V.Profile(ID);
+  }
+  void type(QualType T) {
+    ID.AddPointer(T.getCanonicalType().getAsOpaquePtr());
+  }
+};
+struct SafeCContractText {
+  std::string &Out;
+  void integer(uint64_t V) { Out += llvm::utostr(V) + ","; }
+  void value(const llvm::APInt &V) {
+    Out +=
+        llvm::utostr(V.getBitWidth()) + "'" + llvm::toString(V, 10, true) + ",";
+  }
+  void decl(const Decl *D) {
+    Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
+  }
+  void enumerator(const llvm::APSInt &V) {
+    Out += (V.isUnsigned() ? "u" : "s") + llvm::toString(V, 10) + ",";
+  }
+  void type(QualType T) {
+    PrintingPolicy Policy{LangOptions()};
+    Policy.AnonymousTagNameStyle =
+        llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
+    Out += T.getCanonicalType().getAsString(Policy);
+    QualType Base(T->getBaseElementTypeUnsafe(), 0);
+    if (const auto *AT = Base->getAs<AtomicType>())
+      Base = QualType(AT->getValueType()->getBaseElementTypeUnsafe(), 0);
+    if (const TagDecl *TD = Base->getAsTagDecl();
+        TD && !T->isIncompleteType() && !TD->isInvalidDecl()) {
+      const ASTContext &Ctx = TD->getASTContext();
+      Out += "=" + llvm::utostr(Ctx.getTypeSize(T)) + "a" +
+             llvm::utostr(Ctx.getTypeAlign(T));
+      if (const auto *ED = dyn_cast<EnumDecl>(TD))
+        Out += ED->getIntegerType().getCanonicalType().getAsString();
+    }
+    Out += ",";
+  }
+};
+} // namespace
+
+template <typename Sink>
+static void walkSafeCContract(Sink &Out, const Stmt *S) {
+  if (const auto *E = dyn_cast_or_null<Expr>(S))
+    S = E->IgnoreParenImpCasts();
+  if (!S) {
+    Out.integer(0);
+    return;
+  }
+  Out.integer(S->getStmtClass());
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(S)) {
+    const ValueDecl *D = DRE->getDecl();
+    if (const auto *P = dyn_cast<ParmVarDecl>(D)) {
+      Out.integer(1);
+      Out.integer(P->getFunctionScopeIndex());
+    } else if (D->isImplicit() && D->getIdentifier() &&
+               D->getName() == "__safec_return") {
+      Out.integer(2);
+    } else if (const auto *EC = dyn_cast<EnumConstantDecl>(D)) {
+      Out.integer(4);
+      Out.enumerator(EC->getInitVal());
+    } else {
+      Out.integer(3);
+      Out.decl(D);
+    }
+  } else if (const auto *IL = dyn_cast<IntegerLiteral>(S)) {
+    Out.type(IL->getType());
+    Out.value(IL->getValue());
+  } else if (const auto *CL = dyn_cast<CharacterLiteral>(S)) {
+    Out.type(CL->getType());
+    Out.integer(CL->getValue());
+  } else if (const auto *BO = dyn_cast<BinaryOperator>(S)) {
+    Out.integer(BO->getOpcode());
+  } else if (const auto *UO = dyn_cast<UnaryOperator>(S)) {
+    Out.integer(UO->getOpcode());
+  } else if (const auto *ME = dyn_cast<MemberExpr>(S)) {
+    Out.decl(ME->getMemberDecl());
+    Out.integer(ME->isArrow());
+  } else if (const auto *CE = dyn_cast<CastExpr>(S)) {
+    Out.integer(CE->getCastKind());
+    Out.type(CE->getType());
+  } else if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
+    Out.integer(TE->getKind());
+    Out.type(TE->getTypeOfArgument());
+    Out.integer(0);
+    return;
+  }
+  for (const Stmt *Child : S->children())
+    walkSafeCContract(Out, Child);
+  Out.integer(0);
+}
+
+template <typename Sink>
+static void
+walkSafeCContracts(Sink &Out,
+                   const FunctionType::FunctionTypeExtraAttributeInfo &Info) {
+  Out.integer(Info.SafeCPre.size());
+  for (const Expr *E : Info.SafeCPre)
+    walkSafeCContract(Out, E);
+  Out.integer(Info.SafeCPost.size());
+  for (const Expr *E : Info.SafeCPost)
+    walkSafeCContract(Out, E);
+}
+
+void FunctionType::FunctionTypeExtraAttributeInfo::Profile(
+    llvm::FoldingSetNodeID &ID) const {
+  ID.AddString(CFISalt);
+  SafeCContractProfile Out{ID};
+  walkSafeCContracts(Out, *this);
+}
+
+std::string safec::conditionKey(const Expr *Cond) {
+  std::string Key;
+  SafeCContractText Out{Key};
+  walkSafeCContract(Out, Cond);
+  return Key;
+}
+
+std::string
+FunctionType::FunctionTypeExtraAttributeInfo::safeCContractKey() const {
+  std::string Key;
+  SafeCContractText Out{Key};
+  walkSafeCContracts(Out, *this);
+  return Key;
 }
 
 void FunctionProtoType::Profile(llvm::FoldingSetNodeID &ID, QualType Result,

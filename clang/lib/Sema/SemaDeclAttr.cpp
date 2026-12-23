@@ -11,8 +11,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
-#include "TreeTransform.h"
+#include "SemaSafeCContracts.h"
 #include "SemaSafeCXX.h"
+#include "TreeTransform.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -792,6 +793,29 @@ static bool checkFunctionConditionAttr(Sema &S, Decl *D, const ParsedAttr &AL,
     return false;
   }
   return true;
+}
+
+/// Safe C's _Pre, _Post and _Invariant: the condition is checked to be one the
+/// prover can read (SemaSafeCCore.cpp) before the attribute is kept.
+static void handleSafeCContractAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
+  Expr *Cond = AL.getArgAsExpr(0);
+  SafeCContractKind K =
+      AL.getKind() == ParsedAttr::AT_SafeCPre    ? SafeCContractKind::Pre
+      : AL.getKind() == ParsedAttr::AT_SafeCPost ? SafeCContractKind::Post
+                                                 : SafeCContractKind::Invariant;
+  if (!Cond || !checkSafeCContractAttr(S, D, K, Cond))
+    return;
+  switch (AL.getKind()) {
+  case ParsedAttr::AT_SafeCPre:
+    D->addAttr(::new (S.Context) SafeCPreAttr(S.Context, AL, Cond));
+    break;
+  case ParsedAttr::AT_SafeCPost:
+    D->addAttr(::new (S.Context) SafeCPostAttr(S.Context, AL, Cond));
+    break;
+  default:
+    D->addAttr(::new (S.Context) SafeCInvariantAttr(S.Context, AL, Cond));
+    break;
+  }
 }
 
 static void handleEnableIfAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
@@ -9700,6 +9724,9 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     case ParsedAttr::AT_PatchableFunctionEntry:
     // Its shape and its calls: SemaSafeCCallback.cpp.
     case ParsedAttr::AT_Callback:
+    case ParsedAttr::AT_SafeCPre:
+    case ParsedAttr::AT_SafeCPost:
+    case ParsedAttr::AT_SafeCInvariant:
       break;
     default:
       // (Type attributes are checked where types are built.)
@@ -9954,6 +9981,11 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     break;
   case ParsedAttr::AT_EnableIf:
     handleEnableIfAttr(S, D, AL);
+    break;
+  case ParsedAttr::AT_SafeCPre:
+  case ParsedAttr::AT_SafeCPost:
+  case ParsedAttr::AT_SafeCInvariant:
+    handleSafeCContractAttr(S, D, AL);
     break;
   case ParsedAttr::AT_Error:
     handleErrorAttr(S, D, AL);

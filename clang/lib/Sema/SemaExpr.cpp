@@ -9772,6 +9772,9 @@ ExprResult Sema::BuildResolvedCallExpr(Expr *Fn, NamedDecl *NDecl,
                                      FDecl->getLocation()))))
       Diag(LParenLoc, diag::warn_strict_uses_without_prototype)
           << (FDecl != nullptr) << FDecl;
+    else if (!Proto && !FDecl && getLangOpts().SafeC &&
+             !getSourceManager().isInSystemHeader(LParenLoc))
+      SafeCDiag(LParenLoc, "call-no-prototype") << Fn->getType();
 
     // Promote the arguments (C99 6.5.2.2p6).
     for (unsigned i = 0, e = Args.size(); i != e; i++) {
@@ -12231,6 +12234,18 @@ static AssignConvertType checkPointerTypesForAssignment(Sema &S,
       rtrans = RUnderlying;
     }
   }
+
+  if (S.getLangOpts().SafeC)
+    if (const auto *LP = ltrans->getAs<FunctionProtoType>())
+      if (const auto *RP = rtrans->getAs<FunctionProtoType>();
+          RP && !LP->getExtraAttributeInfo().hasSafeCContract() &&
+          RP->getExtraAttributeInfo().hasSafeCContract()) {
+        FunctionProtoType::ExtProtoInfo EPI = RP->getExtProtoInfo();
+        EPI.ExtraAttributeInfo.SafeCPre = {};
+        EPI.ExtraAttributeInfo.SafeCPost = {};
+        rtrans = S.Context.getFunctionType(RP->getReturnType(),
+                                           RP->getParamTypes(), EPI);
+      }
 
   if (!S.Context.typesAreCompatible(ltrans, rtrans,
                                     // TO_UPSTREAM(BoundsSafety)
@@ -24267,6 +24282,12 @@ void Sema::MarkFunctionReferenced(SourceLocation Loc, FunctionDecl *Func,
   assert(Func && "No function?");
 
   Func->setReferenced();
+  if (getLangOpts().SafeC) {
+    const NamedDecl *User = getCurFunctionOrMethodDecl();
+    if (!SourceMgr.isInSystemHeader(Loc) ||
+        (User && !SourceMgr.isInSystemHeader(User->getLocation())))
+      safeC().CheckedUses.insert(Func->getCanonicalDecl());
+  }
 
   // Recursive functions aren't really used until they're used from some other
   // context.

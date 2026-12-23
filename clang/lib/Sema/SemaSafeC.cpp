@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
+#include "SemaSafeCContracts.h"
 #include "SemaSafeCXX.h"
 #include "TreeTransform.h"
 #include "clang/AST/Attr.h"
@@ -332,6 +333,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "a run-time array length in a cast or compound literal's type is not "
      "checked; give the length to a local variable-length array, or use a "
      "pointer to the element"},
+    {"vla-type-write", SafeCRule::KindNotChecked,
+     "a write or a jump in an expression that a run-time array length's type "
+     "evaluates is not checked; do it in a statement before it",
+     /*InUnsafeToo=*/true},
     {"offsetof-index", SafeCRule::LengthUnknown,
      "'offsetof' with an index known only at run time is not supported; use "
      "a constant index, or add the element's offset times its size"},
@@ -462,9 +467,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "'_Unchecked' or library-private pointer), so a copy would share it and "
      "both could free it; pass a pointer to the one you have"},
     {"promise-redecl", SafeCRule::TrustedPromise,
-     "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) "
-     "its earlier declaration does not make; calls checked before here did "
-     "not rely on it; put it on the first declaration"},
+     "%0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment, "
+     "restrict) its earlier declaration does not make; calls checked before "
+     "here did not rely on it; put it on the first declaration"},
     {"malloc-attr", SafeCRule::TrustedPromise,
      "'malloc' promises fresh memory and nothing checks it; use "
      "'alloc_size', whose body Safe C checks returns only fresh memory"},
@@ -660,6 +665,139 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "with"},
     {"bounds-note-ctype", std::nullopt,
      "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
+    {"bounds-no-flow", SafeCRule::NotProven,
+     "Safe C cannot check this body, as the compiler has no control flow "
+     "graph of it"},
+    {"bounds-note-param-pre", std::nullopt,
+     "'%0' is a parameter: check it first, for example: %1 or "
+     "have the caller pass '&%2[%0]' instead of '%2' and '%0', or have its "
+     "callers prove it: '_Pre(%3)' on the function"},
+    {"bounds-note-field", std::nullopt,
+     "check it before the access, for example: %0 or keep it true for every "
+     "%1 with '_Invariant(%2)' after its closing brace"},
+    {"bounds-note-result", std::nullopt,
+     "check it before the access, for example: %0 or have %1 promise a bound "
+     "on its result, as in '_Post(return < n)' for a parameter 'n'"},
+    // Contracts (SemaSafeCCore.cpp): _Pre, _Post and _Invariant.
+    {"contract-cond", SafeCRule::ContractNotReadable,
+     "'%0' cannot be in %select{a _Pre|a _Post|an _Invariant|a loop's "
+     "_Invariant}1 condition, which compares %select{parameters|parameters "
+     "and 'return'|fields of the struct|locals, parameters and fields reached "
+     "from them}1, integer constants and 'sizeof', added and subtracted, "
+     "joined by '&&'"},
+    {"contract-shape", SafeCRule::ContractNotReadable,
+     "each comparison in a %select{_Pre|_Post|_Invariant|_Invariant}0 may "
+     "relate at most two values, each used once, and constants (as in 'off + "
+     "4 <= n')"},
+    {"contract-type", SafeCRule::ContractNotReadable,
+     "'%0' is not an integer: contracts compare integers"},
+    {"contract-terminated", SafeCRule::ContractNotReadable,
+     "_Terminated takes a parameter or 'return' that points to bytes"},
+    {"contract-writes", SafeCRule::ContractNotReadable,
+     "%select{_Writes|_WritesZero}0 takes pointer parameters"},
+    {"contract-writes-body", SafeCRule::ContractNotProven,
+     "%0 may store through memory its _Writes does not list"},
+    {"contract-writes-zero", SafeCRule::ContractNotProven,
+     "%0 stores a value other than 0 through '%1', which _WritesZero lists"},
+    {"restrict-indirect", SafeCRule::RestrictOverlap,
+     "%0 has a 'restrict' parameter, which Safe C checks at each call; call "
+     "it directly"},
+    {"restrict-overlap", SafeCRule::RestrictOverlap,
+     "Safe C cannot prove that '%0' and '%1' point into different objects, "
+     "as 'restrict' on %2 requires"},
+    {"contract-field", SafeCRule::ContractNotReadable,
+     "'%0' cannot be in an _Invariant: %select{it is a bit-field, which wraps "
+     "when written|it is volatile or atomic, so it can change between "
+     "reads|it is a flexible array member, whose length the struct does not "
+     "fix}1"},
+    {"contract-each", SafeCRule::ContractNotReadable,
+     "'%0' bounds every element of '%1', so it may be compared only with "
+     "integer constants"},
+    {"contract-big", SafeCRule::ContractNotReadable,
+     "'%0' is too large for a contract"},
+    {"contract-unused", SafeCRule::ContractNotReadable,
+     "this comparison names no %select{parameter|parameter or 'return'|field|"
+     "local or parameter}0, so it says nothing about %select{a call|a call|the "
+     "struct|the loop}0"},
+    {"contract-loop", SafeCRule::ContractNotProven,
+     "Safe C cannot prove '%0' on each arrival at this _Invariant: the first "
+     "from the code before the loop, each other from the invariant and the "
+     "pass before it"},
+    {"contract-loop-place", SafeCRule::ContractNotReadable,
+     "'_Invariant(cond);' goes at the top level of a loop body, in braces"},
+    {"contract-loop-pass", SafeCRule::ContractNotReadable,
+     "every pass of a loop goes through its _Invariant: %select{this "
+     "'continue' skips it|a 'goto' to this label could skip it}0"},
+    {"contract-return-type", SafeCRule::ContractNotReadable,
+     "'return' in a _Post names the result of %0, which is not an integer"},
+    {"contract-main", SafeCRule::ContractNotProven,
+     "main is called by the system, which proves no _Pre"},
+    {"call-no-prototype", SafeCRule::FunctionType,
+     "a call through %0, a function type without a prototype, can pass the "
+     "wrong number of arguments; give the pointer's type a parameter list"},
+    {"contract-late", SafeCRule::ContractNotReadable,
+     "%0 gets a contract after it is used or defined; what was checked before "
+     "here did not use it; put it on a declaration before the first use"},
+    {"contract-pre", SafeCRule::ContractNotProven,
+     "Safe C cannot prove '%0' for this call to %1"},
+    {"contract-pre-unnamed", SafeCRule::ContractNotProven,
+     "Safe C cannot prove '%0' for this call"},
+    {"contract-note-pre", std::nullopt, "the precondition is written here"},
+    {"contract-note-pre-check", std::nullopt,
+     "check it before the call, for example: %0"},
+    {"contract-target", SafeCRule::ContractNotReadable,
+     "_Pre and _Post apply to a function or a pointer to a function"},
+    {"contract-pre-convert", SafeCRule::ContractNotProven,
+     "this function has a _Pre, which a call through the converted pointer "
+     "would not prove; call it directly, or declare the pointer with the same "
+     "_Pre and _Post"},
+    {"contract-post", SafeCRule::ContractNotProven,
+     "Safe C cannot prove '%0' at this return from %1"},
+    {"contract-note-post", std::nullopt, "the function promises it here"},
+    {"contract-note-post-check", std::nullopt,
+     "return here only after a check that rules out '%0'"},
+    {"contract-post-param", SafeCRule::ContractNotProven,
+     "%0 is named in the _Post of %1, a promise about the value the caller "
+     "passed, so the body may not %select{assign it|take its address}2"},
+    {"contract-post-end", SafeCRule::ContractNotProven,
+     "%0 can reach the end of its body without a return, where its _Post is "
+     "not proven"},
+    {"invariant-write", SafeCRule::ContractNotProven,
+     "Safe C cannot prove '%0' after this write to '%1', as the invariant of "
+     "%2 requires"},
+    {"invariant-note", std::nullopt, "the invariant is written here"},
+    {"invariant-note-check", std::nullopt,
+     "check the new value first, for example: %0"},
+    {"invariant-note-take", std::nullopt,
+     "taking '%0' sets '%1' to 0; set %2 first"},
+    {"invariant-init", SafeCRule::ContractNotProven,
+     "Safe C cannot prove '%0' for this initializer of %1, as its invariant "
+     "requires"},
+    {"invariant-init-unknown", SafeCRule::ContractNotProven,
+     "Safe C cannot read this initializer of %0 to prove its invariant; "
+     "initialize each field by name"},
+    {"invariant-zero", SafeCRule::ContractNotProven,
+     "%0 starts as zero bytes here, which break its invariant '%1'; give it "
+     "values that satisfy it"},
+    {"invariant-uninit", SafeCRule::ContractNotProven,
+     "'%0' holds %1, which has an invariant: give it an initializer that "
+     "satisfies it"},
+    {"invariant-self-init", SafeCRule::ContractNotProven,
+     "'%0' is read in its own initializer, before it holds a value its "
+     "invariant is true of"},
+    {"invariant-address", SafeCRule::ContractNotProven,
+     "the address of '%0' would let it change without the check its struct's "
+     "invariant needs; copy it to a local"},
+    {"invariant-union", SafeCRule::ContractNotProven,
+     "%0 holds %1, which has an invariant, so it cannot be in a union: a write "
+     "to another member would change its fields without the check"},
+    {"invariant-volatile", SafeCRule::ContractNotProven,
+     "this copies %0, which holds an invariant, out of volatile memory, where "
+     "its fields can change without the check; read the fields one by one "
+     "into a struct whose invariant is then checked, or drop volatile"},
+    {"invariant-note-bytes", std::nullopt,
+     "%0 has an invariant (_Invariant), so its bytes change only through "
+     "checked writes to its fields"},
     // Safe C++, in a __bounds_proven function.
     {"cxx-bounds-index", SafeCRule::NotProven,
      "Safe C++ cannot prove '%0' for '%1'"},
@@ -752,7 +890,8 @@ std::string clang::safeCDiagCode(DiagnosticIDs &IDs, unsigned ID) {
       return SafeCRule::ConstRemoved;
     if (G.starts_with("format") || G == "safe-c-format")
       return SafeCRule::FormatString;
-    if (G == "deprecated-non-prototype")
+    if (G == "deprecated-non-prototype" ||
+        G == "incompatible-function-pointer-types")
       return SafeCRule::FunctionType;
     if (G.starts_with("thread-safety"))
       return SafeCRule::Guarded;
@@ -1278,6 +1417,9 @@ void clang::checkSafeCPointerStorage(Sema &S, Decl *D) {
       if (getSafeCAnnotation(FD, "safec_when") == nullptr &&
           holdsOwner(FD->getType()))
         S.SafeCDiag(FD->getLocation(), "owned-in-union") << FD;
+      if (const RecordDecl *Inv = safeCInvariantIn(S.Context, FD->getType()))
+        S.SafeCDiag(FD->getLocation(), "invariant-union")
+            << FD << S.Context.getCanonicalTagType(Inv);
     }
 }
 
@@ -1697,8 +1839,11 @@ public:
   }
   bool checkParam(const ParmVarDecl *P) {
     QualType T = P->getType();
-    while (T->isPointerType()) {
-      if (T.isRestrictQualified())
+    const auto *F = dyn_cast<FunctionDecl>(P->getDeclContext());
+    bool ProverChecksTop =
+        F && !F->isExternallyVisible();
+    for (bool Top = true; T->isPointerType(); Top = false) {
+      if (T.isRestrictQualified() && !(Top && ProverChecksTop))
         S.SafeCDiag(P->getLocation(), "restrict");
       T = T->getPointeeType();
     }
@@ -1722,6 +1867,77 @@ public:
   /// result points at one char, so the caller cannot read it as a string, and
   /// a program that does stops at run time with no compile error (usability
   /// round 2026-11-30, the one correct program accepted and then stopped).
+  /// The loop _Invariant statements at the top level of a loop body, the one
+  /// place one may be written.
+  llvm::SmallPtrSet<const AttributedStmt *, 4> LoopInvariants;
+  static bool isLoopInvariant(const Stmt *St) {
+    const auto *AS = dyn_cast<AttributedStmt>(St);
+    return AS && hasSpecificAttr<SafeCInvariantAttr>(AS->getAttrs());
+  }
+  /// The first 'continue' of the enclosing loop in St.
+  static const Stmt *continueIn(const Stmt *St) {
+    if (isa<ContinueStmt>(St))
+      return St;
+    const Stmt *Inner = nullptr;
+    if (const auto *While = dyn_cast<WhileStmt>(St))
+      Inner = While->getBody();
+    else if (const auto *Do = dyn_cast<DoStmt>(St))
+      Inner = Do->getBody();
+    else if (const auto *For = dyn_cast<ForStmt>(St))
+      Inner = For->getBody();
+    for (const Stmt *C : St->children())
+      if (const Stmt *Found = C && C != Inner ? continueIn(C) : nullptr)
+        return Found;
+    return nullptr;
+  }
+  /// The first label in St a jump from outside St could reach: a label, or a
+  /// case of a switch that encloses St.
+  static const Stmt *entryIn(const Stmt *St, bool InSwitch) {
+    if (isa<LabelStmt>(St) || (isa<SwitchCase>(St) && !InSwitch))
+      return St;
+    InSwitch = InSwitch || isa<SwitchStmt>(St);
+    for (const Stmt *C : St->children())
+      if (const Stmt *Found = C ? entryIn(C, InSwitch) : nullptr)
+        return Found;
+    return nullptr;
+  }
+  void loopBody(const Stmt *Body) {
+    const auto *CS = dyn_cast_or_null<CompoundStmt>(Body);
+    if (!CS || !llvm::any_of(CS->body(), isLoopInvariant))
+      return;
+    const Stmt *Skip = nullptr;
+    for (const Stmt *Child : CS->body()) {
+      if (isLoopInvariant(Child)) {
+        LoopInvariants.insert(cast<AttributedStmt>(Child));
+        if (Skip) {
+          S.SafeCDiag(Skip->getBeginLoc(), "contract-loop-pass") << 0;
+          break;
+        }
+      } else if (!Skip) {
+        Skip = continueIn(Child);
+      }
+    }
+    if (const Stmt *Entry = entryIn(CS, false))
+      S.SafeCDiag(Entry->getBeginLoc(), "contract-loop-pass") << 1;
+  }
+  bool VisitWhileStmt(WhileStmt *W) {
+    loopBody(W->getBody());
+    return true;
+  }
+  bool VisitDoStmt(DoStmt *D) {
+    loopBody(D->getBody());
+    return true;
+  }
+  bool VisitForStmt(ForStmt *F) {
+    loopBody(F->getBody());
+    return true;
+  }
+  bool VisitAttributedStmt(AttributedStmt *AS) {
+    if (isLoopInvariant(AS) && !LoopInvariants.count(AS))
+      S.SafeCDiag(AS->getBeginLoc(), "contract-loop-place");
+    return true;
+  }
+
   bool VisitReturnStmt(ReturnStmt *R) {
     const Expr *RV = R->getRetValue();
     if (!RV)
@@ -1942,6 +2158,11 @@ public:
          F->hasAttr<ReleaseCapabilityAttr>() ||
          F->hasAttr<TryAcquireCapabilityAttr>()))
       S.SafeCDiag(E->getExprLoc(), "fn-library-pointer") << F;
+    if (F && !DirectCallees.contains(E) &&
+        llvm::any_of(F->getFirstDecl()->parameters(), [](const ParmVarDecl *P) {
+          return P->getType().isRestrictQualified();
+        }))
+      S.SafeCDiag(E->getExprLoc(), "restrict-indirect") << F;
     if (F && !DirectCallees.contains(E) &&
         (Fn ? safec::boundsProven(Fn)
             : S.getLangOpts().getSafeCBounds() ==
@@ -2209,7 +2430,123 @@ public:
   bool VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
     if (E->getTypeSourceInfo()->getType()->isVariablyModifiedType())
       S.SafeCDiag(E->getBeginLoc(), "vla-type-name");
+    if (typeWrites(E->getTypeSourceInfo()->getType(), false))
+      diagStaticOnlyWrite(E->getBeginLoc());
     return true;
+  }
+  /// A write or a jump the static bounds prover would not see. Run-time
+  /// bounds keep every check, so there it is harmless.
+  void diagStaticOnlyWrite(SourceLocation Loc) {
+    S.SafeCDiag(Loc, "vla-type-write");
+  }
+  /// An expression CodeGen evaluates for T writes. With HeldChain, the sizes
+  /// of the arrays T is directly made of are left out: the CFG holds them.
+  bool typeWrites(QualType T, bool HeldChain) {
+    while (T->isVariablyModifiedType()) {
+      const Type *Ty = T.getTypePtr();
+      if (isa<TypedefType, AutoType, DecltypeType>(Ty))
+        return false;
+      if (const auto *TE = dyn_cast<TypeOfExprType>(Ty))
+        return writesIn(TE->getUnderlyingExpr());
+      if (const auto *VAT = dyn_cast<VariableArrayType>(Ty);
+          VAT && !HeldChain && writesIn(VAT->getSizeExpr()))
+        return true;
+      if (const auto *AT = dyn_cast<ArrayType>(Ty)) {
+        T = AT->getElementType();
+        continue;
+      }
+      HeldChain = false;
+      if (const auto *PT = dyn_cast<PointerType>(Ty))
+        T = PT->getPointeeType();
+      else if (const auto *BT = dyn_cast<BlockPointerType>(Ty))
+        T = BT->getPointeeType();
+      else if (const auto *AdT = dyn_cast<AdjustedType>(Ty))
+        T = AdT->getAdjustedType();
+      else if (const auto *FT = dyn_cast<FunctionType>(Ty))
+        T = FT->getReturnType();
+      else if (const auto *AtT = dyn_cast<AtomicType>(Ty))
+        T = AtT->getValueType();
+      else
+        T = T.getSingleStepDesugaredType(S.Context);
+    }
+    return false;
+  }
+  bool declTypeWrites(const Decl *D, bool HeldChain) {
+    if (const auto *PVD = dyn_cast<ParmVarDecl>(D))
+      return typeWrites(PVD->getOriginalType(), false);
+    if (const auto *VD = dyn_cast<VarDecl>(D))
+      return typeWrites(VD->getType(), HeldChain);
+    const auto *TD = dyn_cast<TypedefNameDecl>(D);
+    return TD && typeWrites(TD->getUnderlyingType(), HeldChain);
+  }
+  /// St, run where no checker looks, assigns, steps, calls, runs assembly
+  /// or jumps, itself or in a type it evaluates.
+  bool writesIn(const Stmt *St) {
+    if (!St)
+      return false;
+    if (isa<CallExpr, GCCAsmStmt, MSAsmStmt, AtomicExpr, VAArgExpr, GotoStmt,
+            IndirectGotoStmt, ReturnStmt, BreakStmt, ContinueStmt>(St))
+      return true;
+    if (const auto *BO = dyn_cast<BinaryOperator>(St);
+        BO && BO->isAssignmentOp())
+      return true;
+    if (const auto *UO = dyn_cast<UnaryOperator>(St);
+        UO && UO->isIncrementDecrementOp())
+      return true;
+    if (const auto *DS = dyn_cast<DeclStmt>(St);
+        DS && llvm::any_of(DS->decls(), [this](const Decl *D) {
+          return declTypeWrites(D, false);
+        }))
+      return true;
+    QualType T;
+    if (const auto *EC = dyn_cast<ExplicitCastExpr>(St))
+      T = EC->getTypeAsWritten();
+    else if (const auto *CL = dyn_cast<CompoundLiteralExpr>(St))
+      T = CL->getTypeSourceInfo()->getType();
+    else if (const auto *UE = dyn_cast<UnaryExprOrTypeTraitExpr>(St);
+             UE && UE->isArgumentType())
+      T = UE->getArgumentType();
+    if (!T.isNull() && typeWrites(T, false))
+      return true;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(St);
+        OVE && writesIn(OVE->getSourceExpr()))
+      return true;
+    return llvm::any_of(St->children(),
+                        [this](const Stmt *C) { return writesIn(C); });
+  }
+  bool VisitUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *E) {
+    if ((E->getKind() == UETT_SizeOf || E->getKind() == UETT_CountOf) &&
+        S.Context.getAsVariableArrayType(E->getTypeOfArgument()) &&
+        (E->isArgumentType()
+             ? typeWrites(E->getArgumentType(), E->getKind() == UETT_SizeOf)
+             : writesIn(E->getArgumentExpr())))
+      diagStaticOnlyWrite(E->getBeginLoc());
+    return true;
+  }
+  bool VisitTypedefNameDecl(TypedefNameDecl *TD) {
+    if (declTypeWrites(TD, true))
+      diagStaticOnlyWrite(TD->getLocation());
+    return true;
+  }
+  void checkContractConversion(const CastExpr *C) {
+    if (C->getCastKind() == CK_ToVoid ||
+        C->getCastKind() == CK_PointerToBoolean)
+      return;
+    auto FunctionOf = [](QualType Q) -> const FunctionProtoType * {
+      Q = Q.getCanonicalType().getUnqualifiedType();
+      if (const auto *A = dyn_cast<AtomicType>(Q.getTypePtr()))
+        Q = A->getValueType().getCanonicalType();
+      if (Q->isPointerType())
+        Q = Q->getPointeeType();
+      return Q->getAs<FunctionProtoType>();
+    };
+    const auto *From = FunctionOf(C->getSubExpr()->getType());
+    if (!From || From->getExtraAttributeInfo().SafeCPre.empty())
+      return;
+    const auto *To = FunctionOf(C->getType());
+    if (To && To->getExtraAttributeInfo().hasSafeCContract())
+      return;
+    S.SafeCDiag(C->getExprLoc(), "contract-pre-convert");
   }
   // offsetof with a run-time array index crashes ClangIR (round 13).
   bool VisitOffsetOfExpr(OffsetOfExpr *E) {
@@ -2219,6 +2556,7 @@ public:
     return true;
   }
   bool VisitCastExpr(CastExpr *C) {
+    checkContractConversion(C);
     if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
         EC && EC->getTypeAsWritten()->isVariablyModifiedType())
       S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
@@ -2227,6 +2565,9 @@ public:
     if (C->getCastKind() == CK_LValueToRValue && !S.getLangOpts().CPlusPlus &&
         safec::readIsNullChecked(S.Context, C->getSubExpr()))
       S.noteSafeCUnsafeRegionUsed(C->getExprLoc());
+    if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
+        EC && typeWrites(EC->getTypeAsWritten(), false))
+      diagStaticOnlyWrite(C->getBeginLoc());
     // An array field of a packed struct decays to a pointer that may not be
     // aligned for its element (memory round 10; '&s.x' is caught where clang
     // warns). Any packed struct or field on the way counts.
@@ -2354,6 +2695,7 @@ public:
                                        ? "cast-incomplete"
                                        : "void-over-pointers")
           << T;
+      noteSafeCInvariantBytes(S, C->getExprLoc(), T);
     }
     return true;
   }
@@ -2361,6 +2703,8 @@ public:
   bool VisitVarDecl(VarDecl *VD) {
     if (VD->hasAttr<FormatAttr>())
       S.SafeCDiag(VD->getLocation(), "format-pointer");
+    if (declTypeWrites(VD, true))
+      diagStaticOnlyWrite(VD->getLocation());
     if (VD->isLocalVarDecl() &&
         S.Context.getAsVariableArrayType(VD->getType())) {
       // Leaving its block also gives back what 'alloca' took in it.
@@ -2377,6 +2721,30 @@ public:
         VLA && VD->isLocalVarDecl() &&
         !safec::isPlainData(S.Context, VLA->getElementType(), true)) {
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
+      noteSafeCInvariantBytes(S, VD->getLocation(), VLA->getElementType());
+    }
+    // A struct with an invariant exists only with values that satisfy it.
+    if (VD->hasLocalStorage() && !isa<ParmVarDecl>(VD) && !VD->getInit())
+      if (const RecordDecl *RD = safeCInvariantIn(S.Context, VD->getType()))
+        S.SafeCDiag(VD->getLocation(), "invariant-uninit")
+            << VD->getName() << S.Context.getCanonicalTagType(RD);
+    // The prover assumes the invariant of every struct it reads, so a read of
+    // the variable in its own initializer would assume it of garbage.
+    if (const Expr *Init = VD->getInit();
+        Init && safeCInvariantIn(S.Context, VD->getType())) {
+      SmallVector<const Stmt *, 16> Work{Init};
+      while (!Work.empty()) {
+        const Stmt *St = Work.pop_back_val();
+        if (!St)
+          continue;
+        if (const auto *DRE = dyn_cast<DeclRefExpr>(St);
+            DRE && DRE->getDecl() == VD) {
+          S.SafeCDiag(DRE->getExprLoc(), "invariant-self-init")
+              << VD->getName();
+          break;
+        }
+        llvm::append_range(Work, St->children());
+      }
     }
     return true;
   }
@@ -2457,6 +2825,17 @@ public:
         S.SafeCDiag(UO->getOperatorLoc(), "union-alias") << M;
     if (UO->getOpcode() == UO_AddrOf)
       checkNestedCount(UO->getSubExpr(), /*Address=*/true);
+    // A field an invariant names changes only by a checked write.
+    if (UO->getOpcode() == UO_AddrOf) {
+      const Expr *Target = UO->getSubExpr()->IgnoreParens();
+      if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(Target))
+        Target = ASE->getBase()->IgnoreParenImpCasts();
+      if (const auto *ME = dyn_cast<MemberExpr>(Target))
+        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+            FD && safeCIsInvariantField(S.Context, FD))
+          S.SafeCDiag(UO->getOperatorLoc(), "invariant-address")
+              << FD->getName();
+    }
     if (UO->isIncrementDecrementOp())
       checkNestedCount(UO->getSubExpr());
     if (UO->getOpcode() == UO_AddrOf || UO->isIncrementDecrementOp())
@@ -3119,6 +3498,10 @@ public:
 
   bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
     if (ICE->getCastKind() == CK_LValueToRValue &&
+        ICE->getSubExpr()->getType().isVolatileQualified() &&
+        safeCInvariantIn(S.Context, ICE->getType()))
+      S.SafeCDiag(ICE->getExprLoc(), "invariant-volatile") << ICE->getType();
+    if (ICE->getCastKind() == CK_LValueToRValue &&
         safec::holdsSync(S.Context, ICE->getType()))
       S.SafeCDiag(ICE->getExprLoc(), "sync-copy") << ICE->getType();
     // A copy of a library struct shares the state it points to, and both
@@ -3136,6 +3519,12 @@ public:
       if (!IndexedDecay.contains(ICE) && !LibraryArg.contains(ICE))
         if (const FieldDecl *M = aliasedUnionMember(ICE->getSubExpr()))
           S.SafeCDiag(ICE->getExprLoc(), "union-alias") << M;
+      if (const auto *ME =
+              dyn_cast<MemberExpr>(ICE->getSubExpr()->IgnoreParens()))
+        if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+            FD && !IndexedDecay.contains(ICE) &&
+            safeCIsInvariantField(S.Context, FD))
+          S.SafeCDiag(ICE->getExprLoc(), "invariant-address") << FD->getName();
       StringRef Tag;
       if (const FieldDecl *M = pointerUnionMember(S.Context, ICE->getSubExpr(), Tag))
         S.SafeCDiag(ICE->getExprLoc(), "tagged-member-address")
@@ -3232,6 +3621,49 @@ bool clang::checkSafeCTakeBuiltin(Sema &S, CallExpr *TheCall) {
     }
   }
   TheCall->setType(T.getUnqualifiedType());
+  return false;
+}
+
+bool clang::checkSafeCWritesBuiltin(Sema &S, CallExpr *TheCall) {
+  bool Zero =
+      TheCall->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
+  for (unsigned I = 0; I < TheCall->getNumArgs(); ++I) {
+    ExprResult Arg = S.DefaultFunctionArrayLvalueConversion(TheCall->getArg(I));
+    if (Arg.isInvalid())
+      return true;
+    if (!Arg.get()->getType()->isPointerType()) {
+      S.SafeCDiag(Arg.get()->getExprLoc(), "contract-writes") << int(Zero);
+      return true;
+    }
+    TheCall->setArg(I, Arg.get());
+  }
+  TheCall->setType(S.Context.IntTy);
+  return false;
+}
+
+bool clang::checkSafeCTerminatedBuiltin(Sema &S, CallExpr *TheCall) {
+  if (S.checkArgCount(TheCall, 1))
+    return true;
+  ExprResult Arg = S.DefaultFunctionArrayLvalueConversion(TheCall->getArg(0));
+  if (Arg.isInvalid())
+    return true;
+  QualType T = Arg.get()->getType();
+  const auto *DRE = dyn_cast<DeclRefExpr>(Arg.get()->IgnoreParenImpCasts());
+  const ValueDecl *Named = DRE ? DRE->getDecl() : nullptr;
+  bool IsResult = Named && Named->isImplicit() && Named->getIdentifier() &&
+                  Named->getName() == "__safec_return";
+  if (IsResult) {
+    TheCall->setArg(0, Arg.get());
+    TheCall->setType(S.Context.IntTy);
+    return false;
+  }
+  if (!T->isPointerType() || T->getPointeeType()->isIncompleteType() ||
+      S.Context.getTypeSizeInChars(T->getPointeeType()).getQuantity() != 1) {
+    S.SafeCDiag(Arg.get()->getExprLoc(), "contract-terminated");
+    return true;
+  }
+  TheCall->setArg(0, Arg.get());
+  TheCall->setType(S.Context.IntTy);
   return false;
 }
 
@@ -3349,6 +3781,12 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
             S.SafeCDiag(A->getLocation(), "promise-redecl") << FD;
           break;
         }
+      if (const FunctionDecl *First = FD->getFirstDecl();
+          First->getNumParams() == FD->getNumParams())
+        for (auto [Now, Was] : llvm::zip(FD->parameters(), First->parameters()))
+          if (Now->getType().isRestrictQualified() &&
+              !Was->getType().isRestrictQualified())
+            S.SafeCDiag(Now->getLocation(), "promise-redecl") << FD;
     }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && !FD->isThisDeclarationADefinition() && S.getLangOpts().SafeC)
@@ -3377,6 +3815,32 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       S.SafeCDiag(FD->getLocation(), "library-definition") << FD;
     if (Library)
       S.SafeCDiag(Library->getLocation(), "library-note-declared");
+  }
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && !FD->isThisDeclarationADefinition()) {
+    SourceManager &SM = S.getSourceManager();
+    auto WritesContract = [&](const FunctionDecl *R) {
+      const TypeSourceInfo *Written = R->getTypeSourceInfo();
+      const auto *P =
+          Written ? Written->getType()->getAs<FunctionProtoType>() : nullptr;
+      return P && P->getExtraAttributeInfo().hasSafeCContract() &&
+             !SM.isInSystemHeader(R->getLocation()) &&
+             !S.getPreprocessor().isSafeCTypesFile(R->getLocation());
+    };
+    const FunctionDecl *Writer = nullptr;
+    for (const FunctionDecl *R : FD->redecls())
+      if (R != FD &&
+          (R->isImplicit() ||
+           SM.isBeforeInTranslationUnit(R->getLocation(), FD->getLocation()))) {
+        if (WritesContract(FD) && safec::isLibraryDeclaration(S.Context, R))
+          Writer = FD;
+        else if (safec::isLibraryDeclaration(S.Context, FD) &&
+                 WritesContract(R))
+          Writer = R;
+      }
+    if (Writer)
+      S.SafeCDiag(FD->getLocation(), "types-file")
+          << ("this contract on '" + Writer->getName() + "'").str();
   }
   // A program's declaration of a library function is believed as its
   // contract only in a types file ('#pragma clang safe_c types'); the
