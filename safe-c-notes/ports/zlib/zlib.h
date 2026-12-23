@@ -39,11 +39,6 @@
 /* Safe C: the bounds marks below (__counted_by, _Nullable). For other
    compilers safec.h defines them as nothing. */
 #include "safec.h"
-/* Its declarations of the plain C files' functions (zunported.h) are
-   contracts Safe C believes: this is also their types file. */
-#ifdef __SAFE_C__
-#pragma clang safe_c types
-#endif
 #include "zunported.h"
 
 #ifdef __cplusplus
@@ -1822,8 +1817,10 @@ ZEXTERN void ZEXPORT gzclearerr(gzFile file);
    library.
 */
 
+#ifndef __SAFE_C__
 ZEXTERN uLong ZEXPORT adler32(uLong adler, const Bytef *_Nullable __counted_by(len) buf,
                                 uInt len);
+#endif
 /*
      Update a running Adler-32 checksum with the bytes buf[0..len-1] and
    return the updated checksum. An Adler-32 value is in the range of a 32-bit
@@ -1863,8 +1860,10 @@ ZEXTERN uLong ZEXPORT adler32_combine(uLong adler1, uLong adler2,
    negative, the result has no meaning or utility.
 */
 
+#ifndef __SAFE_C__
 ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
                                 uInt len);
+#endif
 /*
      Update a running CRC-32 with the bytes buf[0..len-1] and return the
    updated CRC-32. A CRC-32 value is in the range of a 32-bit unsigned integer.
@@ -1882,9 +1881,11 @@ ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *_Nullable __counted_by(len) 
      if (crc != original_crc) error();
 */
 
+#ifndef __SAFE_C__
 ZEXTERN uLong ZEXPORT crc32_z(uLong crc,
                               const Bytef *_Nullable __counted_by(len) buf,
                               z_size_t len);
+#endif
 /*
      Same as crc32(), but with a size_t length.  Note that a long is 32 bits on
    Windows.
