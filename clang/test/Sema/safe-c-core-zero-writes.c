@@ -2,7 +2,8 @@
 // or a call whose _WritesZero says so makes it, and whether the string is the
 // one written, another, a global or one a call's result promises. Any other
 // write that may reach the string ends it. A call whose _Writes lists other
-// memory does not write through its variable arguments.
+// memory does not write through its variable arguments. A write to a local
+// also ends what is known through a pointer to const that may point into it.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=proven -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=proven -fbounds-safety -fnullability-safety \
@@ -76,4 +77,35 @@ int promised_then_stored(char *__counted_by(n) s, int n, char *q) _Pre(n >= 1) _
   int r = rd(s, n);
   *q = 1;
   return r; // expected-error {{Safe C cannot prove '_Terminated(s)'}}
+}
+
+const char *__counted_by(4) view(const char *__counted_by(4) s) _Writes();
+int check(const char *__counted_by(4) s) _Writes() _Post(return == 0 || _Terminated(s));
+
+int viewed(void) {
+  char local[4] = {1, 1, 1, 1};
+  char apart[4];
+  const char *v = view(local);
+  if (check(v) == 0)
+    return 0;
+  apart[3] = 1;
+  return len(v, 4);
+}
+
+int viewed_then_filled(void) {
+  char local[4] = {1, 1, 1, 1};
+  const char *v = view(local);
+  if (check(v) == 0)
+    return 0;
+  fill(local, 4);
+  return len(v, 4); // expected-error {{cannot prove}}
+}
+
+int viewed_then_stored(void) {
+  char local[4] = {1, 1, 1, 1};
+  const char *v = view(local);
+  if (check(v) == 0)
+    return 0;
+  local[3] = 1;
+  return len(v, 4); // expected-error {{cannot prove}}
 }
