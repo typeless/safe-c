@@ -33,6 +33,17 @@ import SafeC.LeakSound
 import SafeC.LeakHoles
 import SafeC.CoreLink
 import SafeC.Count
+import SafeC.Bounds
+import SafeC.BoundsCoreSound
+import SafeC.BoundsCoreHoles
+import SafeC.BoundsCoreAlloc
+import SafeC.BoundsCoreKeep
+import SafeC.BoundsCoreCheck
+import SafeC.BoundsCoreTerminated
+import SafeC.BoundsCoreCells
+import SafeC.BoundsCoreMul
+import SafeC.BoundsCoreFacts
+import SafeC.TermStep
 import SafeC.NextCall
 import SafeC.Lock
 import SafeC.LockSound
