@@ -48,14 +48,22 @@ enum {
 typedef struct _View {
     uint8_t *__counted_by(buf_size) buf; /* output buffer */
     size_t buf_size;            /* buffer size */
-    size_t *output_size;        /* bytes pushed to buffer, so far */
-} output_info;
+    size_t output_size;         /* bytes pushed to buffer, so far */
+} _Invariant(output_size <= buf_size) output_info;
 
 #define MATCH_NOT_FOUND ((uint16_t)-1)
 
+#if HEATSHRINK_DYNAMIC_ALLOC
 static uint16_t get_input_offset(heatshrink_encoder *hse);
 static uint16_t get_input_buffer_size(heatshrink_encoder *hse);
 static uint16_t get_lookahead_size(heatshrink_encoder *hse);
+#else
+/* Safe C: the sizes of the static configuration, 1 << its window and
+   lookahead bits (a contract takes no shift); each return proves it. */
+static uint16_t get_input_offset(heatshrink_encoder *hse) _Post(return == 256);
+static uint16_t get_input_buffer_size(heatshrink_encoder *hse) _Post(return == 256);
+static uint16_t get_lookahead_size(heatshrink_encoder *hse) _Post(return == 16);
+#endif
 static void add_tag_bit(heatshrink_encoder *hse, output_info *oi, uint8_t tag);
 static int can_take_byte(output_info *oi);
 static int is_finishing(heatshrink_encoder *hse);
@@ -119,9 +127,9 @@ void heatshrink_encoder_free(heatshrink_encoder *hse) {
 void heatshrink_encoder_reset(heatshrink_encoder *hse) {
     size_t buf_sz = (2 << HEATSHRINK_ENCODER_WINDOW_BITS(hse));
     memset(hse->buffer, 0, buf_sz);
+    hse->match_scan_index = 0;  /* Safe C: before input_size, for the invariant */
     hse->input_size = 0;
     hse->state = HSES_NOT_FULL;
-    hse->match_scan_index = 0;
     hse->flags = 0;
     hse->bit_index = 0x80;
     hse->current_byte = 0x00;
@@ -147,18 +155,22 @@ HSE_sink_res heatshrink_encoder_sink(heatshrink_encoder *hse,
     /* Sinking more content before processing is done */
     if (hse->state != HSES_NOT_FULL) { return HSER_SINK_ERROR_MISUSE; }
 
-    uint16_t write_offset = get_input_offset(hse) + hse->input_size;
+    uint16_t input_offset = get_input_offset(hse);
     uint16_t ibs = get_input_buffer_size(hse);
-    uint16_t rem = ibs - hse->input_size;
-    uint16_t cp_sz = rem < size ? rem : size;
 
-    memcpy(&hse->buffer[write_offset], in_buf, cp_sz);
-    *input_size = cp_sz;
-    hse->input_size += cp_sz;
+    /* Safe C: was memcpy of min(rem, size) bytes at input_offset + input_size
+       and input_size += n. Byte by byte, each step checks the room it uses:
+       'input_size + n <= ibs' relates three values, more than the prover
+       tracks. The buffer is full after it exactly when n was rem. */
+    size_t n = 0;
+    while (n < size && hse->input_size < ibs) {
+        hse->buffer[input_offset + hse->input_size++] = in_buf[n++];
+    }
+    *input_size = n;
 
-    LOG("-- sunk %u bytes (of %zu) into encoder at %d, input buffer now has %u\n",
-        cp_sz, size, write_offset, hse->input_size);
-    if (cp_sz == rem) {
+    LOG("-- sunk %zu bytes (of %zu) into encoder, input buffer now has %u\n",
+        n, size, hse->input_size);
+    if (hse->input_size == ibs) {
         LOG("-- internal buffer is now full\n");
         hse->state = HSES_FILLED;
     }
@@ -199,10 +211,7 @@ HSE_poll_res heatshrink_encoder_poll(heatshrink_encoder *hse,
     }
     *output_size = 0;
 
-    output_info oi;
-    oi.buf = out_buf;
-    oi.buf_size = out_buf_size;
-    oi.output_size = output_size;
+    output_info oi = {.buf = out_buf, .buf_size = out_buf_size, .output_size = 0};
 
     while (1) {
         LOG("-- polling, state %u (%s), flags 0x%02x\n",
@@ -236,6 +245,7 @@ HSE_poll_res heatshrink_encoder_poll(heatshrink_encoder *hse,
             break;
         case HSES_FLUSH_BITS:
             hse->state = st_flush_bit_buffer(hse, &oi);
+            *output_size = oi.output_size;
         case HSES_DONE:
             return HSER_POLL_EMPTY;
         default:
@@ -243,9 +253,10 @@ HSE_poll_res heatshrink_encoder_poll(heatshrink_encoder *hse,
             return HSER_POLL_ERROR_MISUSE;
         }
 
+        *output_size = oi.output_size;
         if (hse->state == in_state) {
             /* Check if output buffer is exhausted. */
-            if (*output_size == out_buf_size) return HSER_POLL_MORE;
+            if (oi.output_size == out_buf_size) return HSER_POLL_MORE;
         }
     }
 }
@@ -288,7 +299,10 @@ static HSE_state st_step_search(heatshrink_encoder *hse) {
     
     if (match_pos == MATCH_NOT_FOUND) {
         LOG("ss Match not found\n");
-        hse->match_scan_index++;
+        /* Safe C: msi < input_size held before the call above, which the
+           prover does not see through; the test is that. */
+        if (hse->match_scan_index < hse->input_size)
+            hse->match_scan_index++;
         hse->match_length = 0;
         return HSES_YIELD_TAG_BIT;
     } else {
@@ -351,7 +365,11 @@ static HSE_state st_yield_br_length(heatshrink_encoder *hse,
         if (push_outgoing_bits(hse, oi) > 0) {
             return HSES_YIELD_BR_LENGTH;
         } else {
-            hse->match_scan_index += hse->match_length;
+            /* Safe C: the match ends within the input (the search took at
+               most input_size - match_scan_index bytes), a relation the
+               prover does not keep across states; the test is that. */
+            if (hse->match_length <= hse->input_size - hse->match_scan_index)
+                hse->match_scan_index += hse->match_length;
             hse->match_length = 0;
             return HSES_SEARCH;
         }
@@ -371,9 +389,9 @@ static HSE_state st_flush_bit_buffer(heatshrink_encoder *hse,
     if (hse->bit_index == 0x80) {
         LOG("-- done!\n");
         return HSES_DONE;
-    } else if (can_take_byte(oi)) {
+    } else if (oi->output_size < oi->buf_size) {  /* Safe C: was can_take_byte(oi), which the prover does not see through */
         LOG("-- flushing remaining byte (bit_index == 0x%02x)\n", hse->bit_index);
-        oi->buf[(*oi->output_size)++] = hse->current_byte;
+        oi->buf[oi->output_size++] = hse->current_byte;
         LOG("-- done!\n");
         return HSES_DONE;
     } else {
@@ -422,16 +440,15 @@ static void do_indexing(heatshrink_encoder *hse) {
     int16_t last[256];
     memset(last, 0xFF, sizeof(last));
 
-    uint8_t * const data = hse->buffer;
-    int16_t * const index = hsi->index;
-
     const uint16_t input_offset = get_input_offset(hse);
     const uint16_t end = input_offset + hse->input_size;
 
+    /* Safe C: was through the locals data = hse->buffer and index =
+       hsi->index, whose position the prover does not track. */
     for (uint16_t i=0; i<end; i++) {
-        uint8_t v = data[i];
+        uint8_t v = hse->buffer[i];
         int16_t lv = last[v];
-        index[i] = lv;
+        hsi->index[i] = lv;
         last[v] = i;
     }
 #else
@@ -444,7 +461,7 @@ static int is_finishing(heatshrink_encoder *hse) {
 }
 
 static int can_take_byte(output_info *oi) {
-    return *oi->output_size < oi->buf_size;
+    return oi->output_size < oi->buf_size;
 }
 
 /* Return the longest match for the bytes at buf[end:end+maxlen] between
@@ -453,32 +470,45 @@ static uint16_t find_longest_match(heatshrink_encoder *hse, uint16_t start,
         uint16_t end, const uint16_t maxlen, uint16_t *match_length) {
     LOG("-- scanning for match of buf[%u:%u] between buf[%u:%u] (max %u bytes)\n",
         end, end + maxlen, start, end + maxlen - 1, maxlen);
-    uint8_t *buf = hse->buffer;
-
     uint16_t match_maxlen = 0;
     uint16_t match_index = MATCH_NOT_FOUND;
 
     uint16_t len = 0;
-    uint8_t * const needlepoint = &buf[end];
 #if HEATSHRINK_USE_INDEX
+    /* Safe C: was compared through pointers at buf[pos] and buf[end], as
+       pospoint[k] and needlepoint[k]: sums of two values, more than the prover
+       tracks. Here p and n step together with p < n, and the needle is
+       buffer[end .. stop). Every call has end < stop <= the buffer's size,
+       and every match starts before end (index entries point back), so the
+       tests on them change nothing. */
+    const uint16_t stop = end + maxlen;
+    if (stop <= end || stop > (2 << HEATSHRINK_ENCODER_WINDOW_BITS(hse))) {
+        return MATCH_NOT_FOUND;
+    }
     struct hs_index *hsi = HEATSHRINK_ENCODER_INDEX(hse);
     int16_t pos = hsi->index[end];
 
-    while (pos - (int16_t)start >= 0) {
-        uint8_t * const pospoint = &buf[pos];
+    /* Safe C: was pos - (int16_t)start >= 0; start is match_scan_index, at
+       most 256, so the same. */
+    while (pos >= start && pos < end) {
         len = 0;
 
         /* Only check matches that will potentially beat the current maxlen.
          * This is redundant with the index if match_maxlen is 0, but the
          * added branch overhead to check if it == 0 seems to be worse. */
-        if (pospoint[match_maxlen] != needlepoint[match_maxlen]) {
+        uint16_t p = pos + match_maxlen, n = end + match_maxlen;
+        if (p >= n || n >= stop || hse->buffer[p] != hse->buffer[n]) {
             pos = hsi->index[pos];
             continue;
         }
 
-        for (len = 1; len < maxlen; len++) {
-            if (pospoint[len] != needlepoint[len]) break;
+        p = pos + 1;
+        n = end + 1;
+        while (n < stop && hse->buffer[p] == hse->buffer[n]) {
+            p++;
+            n++;
         }
+        len = n - end;
 
         if (len > match_maxlen) {
             match_maxlen = len;
@@ -488,6 +518,8 @@ static uint16_t find_longest_match(heatshrink_encoder *hse, uint16_t start,
         pos = hsi->index[pos];
     }
 #else    
+    uint8_t *buf = hse->buffer;
+    uint8_t * const needlepoint = &buf[end];
     for (int16_t pos=end - 1; pos - (int16_t)start >= 0; pos--) {
         uint8_t * const pospoint = &buf[pos];
         if ((pospoint[match_maxlen] == needlepoint[match_maxlen])
@@ -554,8 +586,11 @@ static void push_bits(heatshrink_encoder *hse, uint8_t count, uint8_t bits,
 
     /* If adding a whole byte and at the start of a new output byte,
      * just push it through whole and skip the bit IO loop. */
+    /* Safe C: each caller checked there is room, before a call the prover
+       does not see through, and one call pushes at most one byte. */
     if (count == 8 && hse->bit_index == 0x80) {
-        oi->buf[(*oi->output_size)++] = bits;
+        if (oi->output_size < oi->buf_size)
+            oi->buf[oi->output_size++] = bits;
     } else {
         for (int i=count - 1; i>=0; i--) {
             bool bit = bits & (1 << i);
@@ -568,7 +603,8 @@ static void push_bits(heatshrink_encoder *hse, uint8_t count, uint8_t bits,
             if (hse->bit_index == 0x00) {
                 hse->bit_index = 0x80;
                 LOG(" > pushing byte 0x%02x\n", hse->current_byte);
-                oi->buf[(*oi->output_size)++] = hse->current_byte;
+                if (oi->output_size < oi->buf_size)
+                    oi->buf[oi->output_size++] = hse->current_byte;
                 hse->current_byte = 0x00;
             }
         }
@@ -576,8 +612,10 @@ static void push_bits(heatshrink_encoder *hse, uint8_t count, uint8_t bits,
 }
 
 static void push_literal_byte(heatshrink_encoder *hse, output_info *oi) {
-    uint16_t processed_offset = hse->match_scan_index - 1;
-    uint16_t input_offset = get_input_offset(hse) + processed_offset;
+    /* Safe C: was (uint16_t)(match_scan_index - 1) added to the offset, the
+       same value mod 2^16; without the wrap the prover bounds it. */
+    uint16_t input_offset = get_input_offset(hse);
+    input_offset += hse->match_scan_index - 1;
     uint8_t c = hse->buffer[input_offset];
     LOG("-- yielded literal byte 0x%02x ('%c') from +%d\n",
         c, isprint(c) ? c : '.', input_offset);
