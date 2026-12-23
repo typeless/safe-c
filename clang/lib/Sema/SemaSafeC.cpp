@@ -14,7 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SafeCState.h"
-#include "SemaSafeCContracts.h"
+#include "SemaSafeCReport.h"
 #include "SemaSafeCXX.h"
 #include "TreeTransform.h"
 #include "clang/AST/Attr.h"
@@ -134,7 +134,7 @@ struct SafeCDiagInfo {
   const char *Key;
   std::optional<SafeCRule> Rule; // none for a note
   const char *Text;
-  bool InUnsafeToo = false; // also an error inside `__unsafe`
+  bool InUnsafeToo = false;
 };
 
 // New Safe C diagnostics go here. Say why the code is unsafe and what to
@@ -678,7 +678,6 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-note-result", std::nullopt,
      "check it before the access, for example: %0 or have %1 promise a bound "
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
-    // Contracts (SemaSafeCCore.cpp): _Pre, _Post and _Invariant.
     {"contract-cond", SafeCRule::ContractNotReadable,
      "'%0' cannot be in %select{a _Pre|a _Post|an _Invariant|a loop's "
      "_Invariant}1 condition, which compares %select{parameters|parameters "
@@ -2723,13 +2722,10 @@ public:
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
       noteSafeCInvariantBytes(S, VD->getLocation(), VLA->getElementType());
     }
-    // A struct with an invariant exists only with values that satisfy it.
     if (VD->hasLocalStorage() && !isa<ParmVarDecl>(VD) && !VD->getInit())
       if (const RecordDecl *RD = safeCInvariantIn(S.Context, VD->getType()))
         S.SafeCDiag(VD->getLocation(), "invariant-uninit")
             << VD->getName() << S.Context.getCanonicalTagType(RD);
-    // The prover assumes the invariant of every struct it reads, so a read of
-    // the variable in its own initializer would assume it of garbage.
     if (const Expr *Init = VD->getInit();
         Init && safeCInvariantIn(S.Context, VD->getType())) {
       SmallVector<const Stmt *, 16> Work{Init};
@@ -2825,7 +2821,6 @@ public:
         S.SafeCDiag(UO->getOperatorLoc(), "union-alias") << M;
     if (UO->getOpcode() == UO_AddrOf)
       checkNestedCount(UO->getSubExpr(), /*Address=*/true);
-    // A field an invariant names changes only by a checked write.
     if (UO->getOpcode() == UO_AddrOf) {
       const Expr *Target = UO->getSubExpr()->IgnoreParens();
       if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(Target))
@@ -3724,6 +3719,10 @@ static llvm::cl::opt<bool> SafeCRedeclared(
     llvm::cl::init(true));
 
 static void checkDeclAllowed(Sema &S, const Decl *D) {
+  if (S.getLangOpts().SafeC) {
+    if (const auto *VD = dyn_cast<VarDecl>(D))
+      checkSafeCInvariantGlobal(S, VD, /*EndOfTU=*/true);
+  }
   // 'alloc_size' is checked against the body it is written on; a declaration
   // after the definition that adds or changes it would give callers bounds
   // the body never promised (blind round 7).

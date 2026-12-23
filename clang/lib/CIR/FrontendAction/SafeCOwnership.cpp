@@ -3256,6 +3256,16 @@ void FunctionCheck::store(cir::StoreOp Op) {
 
 void FunctionCheck::call(cir::CallOp Op) {
   Value Res = Op->getNumResults() ? Op->getResult(0) : Value();
+  for (Value A : Op.getArgOperands()) {
+    auto Errno =
+        mlir::dyn_cast_or_null<cir::CallOp>(addrRoot(A).getDefiningOp());
+    if (isPtr(A.getType()) && Errno && Errno.getCallee() &&
+        errnoFunction(cName(*Errno.getCallee())))
+      return fail(SafeCRule::NoOwnershipRule,
+                  "errno's address is not passed: Safe C keeps what it knows "
+                  "across a call that sets errno, and a pointer into errno "
+                  "would change it; use 'errno' by name");
+  }
   // A library function that only reads its arguments ('pure' or 'const', or
   // a string builtin such as strcmp) cannot reuse getenv's buffer, so a
   // pointer into it lives on (usability round 2026-11-30: 'v && (strcmp(v,

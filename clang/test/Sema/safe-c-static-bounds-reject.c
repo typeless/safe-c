@@ -7,7 +7,7 @@
 // RUN: sed 's/__bounds_proven//' %s > %t.c
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety \
 // RUN:   -fnullability-safety -fnullability-default=nonnull -include safec.h \
-// RUN:   -triple aarch64-linux-gnu -isystem %S/Inputs %t.c
+// RUN:   -triple aarch64-linux-gnu -I %S -isystem %S/Inputs %t.c
 
 typedef __SIZE_TYPE__ size_t;
 int isalpha(int);
@@ -128,7 +128,7 @@ __bounds_proven int ctype(int c) {
                         expected-note {{pass '(unsigned char)c', or check that it is between -1 and 255 first}}
 }
 
-#include <safe-c-static-bounds-libc.h>
+#include "Inputs/safe-c-static-bounds-libc-types.h"
 __bounds_proven int libc_size(size_t n) {
   char d[16];
   libc_fill(d, 0, n); // expected-error {{Safe C cannot prove the buffer passed to the C library function 'libc_fill' holds as much as the size or count passed with it}} \

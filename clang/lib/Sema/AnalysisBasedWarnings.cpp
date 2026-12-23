@@ -16,6 +16,8 @@
 #include "SafeCState.h"
 #include "SemaLifetimeSafety.h"
 #include "SemaSafeCBounds.h"
+#include "SemaSafeCCore.h"
+#include "SemaSafeCReport.h"
 #include "SemaSafeCXX.h"
 #include "TypeLocBuilder.h"
 #include "clang/AST/Decl.h"
@@ -85,6 +87,11 @@ static llvm::cl::opt<bool> SafeCNoThreadSafety(
     "safe-c-no-thread-safety-analysis", llvm::cl::Hidden,
     llvm::cl::desc("Do not force Clang's thread-safety analysis on under "
                    "-fsafe-c (tests of Safe C's own lock checker)"));
+
+static llvm::cl::opt<bool>
+    SafeCPrintCore("safe-c-print-core", llvm::cl::Hidden, llvm::cl::init(false),
+                   llvm::cl::desc("Safe C: print each body's core language "
+                                  "(safe-c-notes/core-language.md)"));
 
 //===----------------------------------------------------------------------===//
 // Unreachable code analysis.
@@ -4404,10 +4411,6 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     }
   }
 
-  // Safe C static bounds, only in a function whose bounds are proven: every
-  // bounds check there is proven here or is an error. It needs every
-  // expression in the CFG, which the analyses above asked for under -fsafe-c
-  // (thread safety).
   // Safe C++ keeps libc++'s checks (no CodeGen change): the proof is what
   // lets the optimizer remove them. It runs on a CFG with the edges into
   // catch handlers, so a change in a try block reaches a use in a handler.
@@ -4419,16 +4422,36 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     BoundsAC.getCFGBuildOptions().AddEHEdges = true;
     BoundsAC.getCFGBuildOptions().EveryElementInTryThrows = true;
     checkSafeCStaticBounds(S, D, BoundsAC);
-  } else if (S.getLangOpts().SafeC && safec::boundsProven(D)) {
-    if (P.enableThreadSafetyAnalysis || P.enableCheckUnreachable ||
-        P.enableConsumedAnalysis || EnableLifetimeSafetyAnalysis) {
-      checkSafeCStaticBounds(S, D, AC);
-    } else {
-      AnalysisDeclContext BoundsAC(/*AnalysisDeclContextManager=*/nullptr, D);
-      BoundsAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
-      BoundsAC.getCFGBuildOptions().setAllAlwaysAdd();
-      checkSafeCStaticBounds(S, D, BoundsAC);
+  }
+
+  // Safe C static bounds: in a function whose bounds are proven every bounds
+  // check is proven here or is an error. Contracts are proven in every
+  // function, as a function that keeps its run-time checks may call or be
+  // called by one that relies on them. It needs every expression in the CFG,
+  // which the analyses above asked for under -fsafe-c (thread safety).
+  if (S.getLangOpts().SafeC &&
+      !(S.getDiagnostics().hasErrorOccurred() && usesInvalidDecl(D))) {
+    std::optional<AnalysisDeclContext> BoundsAC;
+    if (!P.enableThreadSafetyAnalysis && !P.enableCheckUnreachable &&
+        !P.enableConsumedAnalysis && !EnableLifetimeSafetyAnalysis) {
+      BoundsAC.emplace(/*AnalysisDeclContextManager=*/nullptr, D);
+      BoundsAC->getCFGBuildOptions() = AC.getCFGBuildOptions();
+      BoundsAC->getCFGBuildOptions().setAllAlwaysAdd();
     }
+    AnalysisDeclContext &SafeCAC = BoundsAC ? *BoundsAC : AC;
+    if (const auto *FD = dyn_cast<FunctionDecl>(D))
+      checkSafeCContractBody(S, FD);
+    std::optional<safec::core::Function> Core = lowerSafeCCore(
+        S, D, SafeCAC,
+        safeCOwnershipChecked() ? safec::core::ErrnoAddress::Refused
+                                : safec::core::ErrnoAddress::Accepted);
+    if (SafeCPrintCore && Core)
+      printSafeCCore(*Core, S.getASTContext(), llvm::errs());
+    if (!Core)
+      S.SafeCDiag(D->getBody()->getBeginLoc(), "bounds-no-flow");
+    else if (safec::boundsProven(D) || hasContractCheck(*Core))
+      reportSafeCVerdicts(S, D, SafeCAC.getParentMap(),
+                          proveSafeCCore(*Core, S));
   }
 
   // Safe C++ checks borrows on a CFG of its own with the edges into catch

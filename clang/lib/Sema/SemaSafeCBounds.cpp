@@ -55,7 +55,7 @@
 using namespace clang;
 
 // Forces the CodeGen backstop in tests: proofs are made but not recorded.
-static llvm::cl::opt<bool> SafeCBoundsDropProofs(
+llvm::cl::opt<bool> clang::SafeCBoundsDropProofs(
     "safe-c-bounds-drop-proofs", llvm::cl::Hidden, llvm::cl::init(false),
     llvm::cl::desc("Safe C: do not record proven bounds obligations (tests "
                    "the CodeGen backstop)"));

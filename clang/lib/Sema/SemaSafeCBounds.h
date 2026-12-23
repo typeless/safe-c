@@ -16,10 +16,15 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
+#include "llvm/Support/CommandLine.h"
+
 namespace clang {
 class AnalysisDeclContext;
 class Decl;
 class Sema;
+
+/// Forces the CodeGen backstop in tests: proofs are made but not recorded.
+extern llvm::cl::opt<bool> SafeCBoundsDropProofs;
 
 /// Proves or reports every bounds obligation in one function body, and
 /// records the verdicts in ASTContext::SafeCBoundsVerdicts.
