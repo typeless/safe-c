@@ -76,10 +76,10 @@ class FunctionDecl;
 bool checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F, SourceLocation Loc,
                               llvm::ArrayRef<Expr *> Args);
 
-/// A types file's copy of a library struct ('struct pkt { uint8_t
-/// *__counted_by(size) data; int size; };' after the library's own): when it
-/// differs only in the annotations of its pointers, and not in their size,
-/// those annotations go on the library's fields and true is returned.
+/// A types file's copy of a struct of a library or of the program ('struct pkt
+/// { uint8_t *__counted_by(size) data; int size; };' after the definition):
+/// when it differs only in annotations, and not in a field's size, those
+/// annotations go on the first definition and true is returned.
 class RecordDecl;
 bool mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New);
 
