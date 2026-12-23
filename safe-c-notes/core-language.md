@@ -114,13 +114,21 @@ A sum or difference of two values is a numbered term. A bounds check that the di
 linear proof over those terms, at most 16384 steps per function; past that it is unproven. A value too large for a fact
 (67 bits) is dropped, never rounded.
 
+The proof of a function is a triple `{state} block {state} ! row` for each block. Finding the states, by joins, names and
+widening, is a search, and its result is checked: each block runs once more from its final state, and for each edge the
+state at its end must imply the state of the block it enters, with that block's names replaced by what the edge gives them
+(`Edge`, about 430 lines; `edgeStable` in the Lean judgment). If one edge does not hold, nothing in the function is proven.
+So a fault in the 1300 lines of the search loses proofs and makes no wrong one. A fault in what the search and the check
+share, such as the linear prover, is not caught. The check runs in every build.
+
 A slot whose address escapes loses its facts at each call or store that may reach it. A callee that only reads an argument,
 or that keeps no copy of it, does not make the slot escape.
 
 ## What a proof trusts
 
 1. The lowering, from the CFG and AST to the core.
-2. That the C++ prover's rules match the Lean ones (below).
+2. That the C++ prover's rules for one instruction, for a branch and for an edge match the Lean ones (below). The search
+   for the states is not trusted.
 3. Ownership: no access through a pointer to a dead frame or a freed block. Safe C's ownership rules are meant to keep
    this, so a proof from a build with ownership off is not sound.
 4. `__unsafe` code hands checked code no pointer to a `_Thread_variable`. Checked code cannot make one.
@@ -152,6 +160,7 @@ The theorem is about the rules, not about the C++ code: tests cover that link.
 
 - clang/test/Sema/safe-c-core-*.c: the lowering's output, and accepted and refused programs, each accepted access with a
   one-past twin that is refused.
+- clang/test/Sema/safe-c-core-edges.c: a join made wrong with `-safe-c-bounds-join=false` proves nothing.
 - safe-c-notes/ports/bounds-fuzz.py makes random programs from 'shapes', builds the accepted ones with run-time checks and
   runs them. A check that fires where the prover accepted is a wrong proof. Run it for each change to the prover, and add a
   shape for each hole it did not cover.
