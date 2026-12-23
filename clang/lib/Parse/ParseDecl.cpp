@@ -756,6 +756,10 @@ void Parser::ParseGNUAttributeArgs(
     }
   }
 
+  llvm::SaveAndRestore<bool> PostResult(SafeCContractResult,
+                                        AttrKind == ParsedAttr::AT_SafeCPost);
+  llvm::SaveAndRestore<bool> InvariantCondition(
+      SafeCInvariantCondition, AttrKind == ParsedAttr::AT_SafeCInvariant);
   ParseAttributeArgsCommon(AttrName, AttrNameLoc, Attrs, EndLoc, ScopeName,
                            ScopeLoc, Form);
 }

@@ -11,10 +11,11 @@
 //===----------------------------------------------------------------------===//
 
 #include "DynamicCountPointerAssignmentAnalysis.h"
-#include "TreeTransform.h"
 #include "SafeCState.h"
-#include "SemaSafeCXX.h"
 #include "SemaSafeCBounds.h"
+#include "SemaSafeCContracts.h"
+#include "SemaSafeCXX.h"
+#include "TreeTransform.h"
 #include "clang/AST/APValue.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -794,6 +795,37 @@ static bool checkFunctionConditionAttr(Sema &S, Decl *D, const ParsedAttr &AL,
     return false;
   }
   return true;
+}
+
+/// Safe C's _Pre, _Post and _Invariant: the condition is checked to be one the
+/// prover can read (SemaSafeCCore.cpp) before the attribute is kept.
+static void handleSafeCContractAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
+  // Only Safe C proves a _Pre. A C header may declare one, and checked C++
+  // can't call that function (SemaSafeCXX.cpp).
+  if (const auto *FD = dyn_cast<FunctionDecl>(D);
+      FD && AL.getKind() == ParsedAttr::AT_SafeCPre && S.getLangOpts().SafeCXX &&
+      !FD->isExternC()) {
+    refuseSafeCXXPre(S, FD, AL.getLoc());
+    return;
+  }
+  Expr *Cond = AL.getArgAsExpr(0);
+  SafeCContractKind K =
+      AL.getKind() == ParsedAttr::AT_SafeCPre    ? SafeCContractKind::Pre
+      : AL.getKind() == ParsedAttr::AT_SafeCPost ? SafeCContractKind::Post
+                                                 : SafeCContractKind::Invariant;
+  if (!Cond || !checkSafeCContractAttr(S, D, K, Cond))
+    return;
+  switch (AL.getKind()) {
+  case ParsedAttr::AT_SafeCPre:
+    D->addAttr(::new (S.Context) SafeCPreAttr(S.Context, AL, Cond));
+    break;
+  case ParsedAttr::AT_SafeCPost:
+    D->addAttr(::new (S.Context) SafeCPostAttr(S.Context, AL, Cond));
+    break;
+  default:
+    D->addAttr(::new (S.Context) SafeCInvariantAttr(S.Context, AL, Cond));
+    break;
+  }
 }
 
 static void handleEnableIfAttr(Sema &S, Decl *D, const ParsedAttr &AL) {
@@ -9811,6 +9843,8 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
     // Its shape and its calls: SemaSafeCCallback.cpp.
     case ParsedAttr::AT_Callback:
     case ParsedAttr::AT_SafeCPre:
+    case ParsedAttr::AT_SafeCPost:
+    case ParsedAttr::AT_SafeCInvariant:
       break;
     default:
       // (Type attributes have their own lists, where types are built.)
@@ -10073,25 +10107,17 @@ ProcessDeclAttribute(Sema &S, Decl *D, const ParsedAttr &AL,
   case ParsedAttr::AT_EnableIf:
     handleEnableIfAttr(S, D, AL);
     break;
+  case ParsedAttr::AT_SafeCPre:
+  case ParsedAttr::AT_SafeCPost:
+  case ParsedAttr::AT_SafeCInvariant:
+    handleSafeCContractAttr(S, D, AL);
+    break;
   case ParsedAttr::AT_Error:
     handleErrorAttr(S, D, AL);
     break;
   case ParsedAttr::AT_ExcludeFromExplicitInstantiation:
     handleExcludeFromExplicitInstantiationAttr(S, D, AL);
     break;
-  case ParsedAttr::AT_SafeCPre: {
-    // Only Safe C proves it. A C header may declare it, and checked C++ can't
-    // call that function (SemaSafeCXX.cpp).
-    if (S.getLangOpts().SafeCXX && !cast<FunctionDecl>(D)->isExternC()) {
-      refuseSafeCXXPre(S, cast<FunctionDecl>(D), AL.getLoc());
-      break;
-    }
-    Expr *Cond = AL.getArgAsExpr(0);
-    std::string Key;
-    if (Cond && checkSafeCPre(S, cast<FunctionDecl>(D), Cond, Key))
-      D->addAttr(::new (S.Context) SafeCPreAttr(S.Context, AL, Cond, Key));
-    break;
-  }
   case ParsedAttr::AT_DiagnoseIf:
     handleDiagnoseIfAttr(S, D, AL);
     break;

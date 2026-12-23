@@ -107,7 +107,7 @@ int loop(const int *__counted_by(n) p, int n) {
 }
 
 // A pointer to the function would lose the requirement.
-int (*fp)(const int *__counted_by(n), int n, int) = get; // expected-error {{'get' has a '_Pre', which a call through a pointer would not prove}} expected-error 0+ {{}}
+int (*fp)(const int *__counted_by(n), int n, int) = get; // expected-error {{this function has a _Pre, which a call through the converted pointer would not prove}}
 
 // The condition itself.
 int g;
@@ -115,16 +115,17 @@ void c1(int a, int b) _Pre(a * b < 4);         // expected-error {{'a * b' canno
 void c2(int a) _Pre(a < g);                    // expected-error {{'g' cannot be in a '_Pre'}}
 void c3(int a, int b, int c) _Pre(a + b < c);  // expected-error {{may relate at most two parameters}}
 void c4(int a, int b) _Pre(a < 1 || b < 1);    // expected-error {{cannot be in a '_Pre'}}
-void c5(int *_Nullable p) _Pre(p != 0);        // expected-error {{cannot be in a '_Pre'}}
-void c6(int a) _Pre(1 < 2);                    // expected-error {{cannot be in a '_Pre'}}
+void c5(int *_Nullable p) _Pre(p != 0);        // expected-error {{'p' is not an integer}}
+void c6(int a) _Pre(1 < 2);                    // expected-error {{this comparison names no parameter}}
 void c7(int a) _Pre(a);                        // expected-error {{cannot be in a '_Pre'}}
-extern int c8 _Pre(1 < 4);                     // expected-error {{only applies to functions}}
+extern int c8 _Pre(1 < 4);                     // expected-error {{_Pre and _Post apply to a function or a pointer to a function}}
 
 // Callers before a redeclaration used the first one.
 void r1(int a);
-void r1(int a) _Pre(a < 4); // expected-error {{this '_Pre' differs from the first declaration of 'r1'}}
+void before_r1(void) { r1(9); }
+void r1(int a) _Pre(a < 4); // expected-error {{'r1' gets a contract after it is used or defined}}
 void r2(int a) _Pre(a < 4);
 void r2(int b) _Pre(b <= 3); // the same condition
 void r2(int a);
-void r3(int a) _Pre(a < 4);
-void r3(int a) _Pre(a < 5); // expected-error {{this '_Pre' differs from the first declaration of 'r3'}}
+void r3(int a) _Pre(a < 4); // expected-note {{previous declaration is here}}
+void r3(int a) _Pre(a < 5); // expected-error {{conflicting types for 'r3'}}

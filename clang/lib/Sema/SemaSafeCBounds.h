@@ -17,7 +17,6 @@
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
 #include "clang/Basic/SourceLocation.h"
-#include <string>
 
 namespace clang {
 class AnalysisDeclContext;
@@ -42,15 +41,6 @@ bool safeCCallsPre(const Decl *D);
 
 /// Report a _Pre on a C++ function.
 void refuseSafeCXXPre(Sema &S, const FunctionDecl *FD, SourceLocation Loc);
-
-/// Whether the prover can read Cond, a _Pre written on FD: comparisons joined
-/// by '&&' of sums and differences of integer parameters and constants.
-/// Reports it if not. Key gets the condition in a canonical form.
-bool checkSafeCPre(Sema &S, const FunctionDecl *FD, const Expr *Cond,
-                   std::string &Key);
-
-/// A redeclaration repeats the _Pre of the first declaration, or has none.
-void checkSafeCPreRedecl(Sema &S, const FunctionDecl *FD);
 } // namespace clang
 
 #endif

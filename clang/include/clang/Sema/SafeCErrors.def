@@ -131,5 +131,13 @@ SC(51, UndefinedBehavior, UndefinedArithmetic,
 SC(52, UndefinedBehavior, MissingReturn,
    "a function can end without returning a value, or returns when it said "
    "it wouldn't")
+SC(53, Bounds, ContractNotProven,
+   "a condition that a '_Pre', '_Post' or '_Invariant' states isn't proven, or "
+   "could stop holding")
+SC(54, Bounds, ContractNotReadable,
+   "a '_Pre', '_Post' or '_Invariant' isn't written in a form the compiler can "
+   "check")
+SC(55, MutableAliasing, RestrictOverlap,
+   "pointers that must not overlap might")
 
 #undef SC

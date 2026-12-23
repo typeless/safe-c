@@ -5,6 +5,9 @@
 // cast to a larger pointee; void * only from null or a fresh allocation.
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h -verify -verify-ignore-unexpected=note %s
+// RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety \
+// RUN:   -fnullability-default=nonnull -include safec.h -verify -verify-ignore-unexpected=note \
+// RUN:   -Wno-incompatible-pointer-types -DIMPLICIT %s
 // RUN: %clang_cc1 -fsyntax-only -include safec.h -verify=plain -Wno-incompatible-pointer-types \
 // RUN:   -Wno-incompatible-function-pointer-types %s
 // plain-no-diagnostics
@@ -57,3 +60,41 @@ void widen(char *p) {
   long *l = (long *)p; // expected-error {{can treat memory as the wrong type}} expected-error {{needs stricter alignment}}
   (void)l;
 }
+
+struct opaque;
+void widen_opaque(struct opaque *o, int *p) {
+  long *l = (long *)o; // expected-error {{'struct opaque' is not complete here}}
+  struct opaque *q = (struct opaque *)p; // expected-error {{'struct opaque' is not complete here}}
+  void *__single v = o; // expected-error {{'struct opaque' is not complete here}}
+  (void)l; (void)q; (void)v;
+}
+// The block's size is checked against no struct size, and its zeros against
+// no invariant.
+void fresh_opaque(long *_Nullable l) {
+  struct opaque *_Nullable __single a = malloc(8); // expected-error 1+ {{'struct opaque' is not complete here}}
+  struct opaque *_Nullable __single b = realloc(0, 8); // expected-error 1+ {{'struct opaque' is not complete here}}
+  struct opaque *_Nullable __single c = realloc(l, 8); // expected-error 1+ {{'struct opaque' is not complete here}}
+  (void)a; (void)b; (void)c;
+}
+struct opaque *__single narrow_opaque(struct opaque *__sized_by(8) p) {
+  return p; // expected-error 1+ {{'struct opaque' is not complete here}}
+}
+enum later;
+void widen_enum(char *c) {
+  enum later *e = (enum later *)c; // expected-error {{'enum later' is not complete here}}
+  enum later *_Nullable __single f = malloc(1); // expected-error 1+ {{'enum later' is not complete here}}
+  (void)e; (void)f;
+}
+enum later { LATER = 0x4141414141414141LL };
+enum small : int;
+void same_size_enum(int *i) {
+  enum small *e = (enum small *)i; // ok: its size is known
+  (void)e;
+}
+#ifdef IMPLICIT
+void implicit_opaque(struct opaque *o, int *p) {
+  long *__single l = o; // expected-error {{'struct opaque' is not complete here}}
+  struct opaque *q = p; // expected-error {{'struct opaque' is not complete here}}
+  (void)l; (void)q;
+}
+#endif
