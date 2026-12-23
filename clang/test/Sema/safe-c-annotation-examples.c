@@ -28,6 +28,7 @@ struct shape { int kind; union _Tagged_by(kind) { double radius _When(0); double
 struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits _Guarded_by(stats_lock);
 void bump(void) _Requires(&stats_lock);
 const char *dl_last_error(void) _Until_next_call;
+static _Thread_local int last_error _Thread_variable;
 struct pool; void *_Nullable _In_pool _Zeroed pool_calloc(struct pool *p, size_t n) __attribute__((malloc, alloc_size(2)));
 struct pool; struct sess; struct conn { struct pool *_Owned _Nullable pool; struct sess *_Nullable _In_pool_of(pool) data; }; void add(struct pool *p, struct sess *_In_pool_of(p) s);
 struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);

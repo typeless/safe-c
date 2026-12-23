@@ -1,6 +1,9 @@
-// '_Thread_variable' in a types file says that a variable, or the one whose
-// address a function returns, is each thread's own and is used only by name,
-// as errno is. No pointer reaches it, so '_Writes' does not list it.
+// '_Thread_variable' says that a variable is each thread's own and is used
+// only by name, as errno is; in a types file, also that a function returns
+// the address of one. No pointer reaches it, so '_Writes' does not list it. A
+// program puts it on the first declaration of its own 'static _Thread_local'
+// number or struct: another file could declare one that is not static without
+// the mark, and pass its address to a function here.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/named.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/address.c
@@ -8,6 +11,9 @@
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/alone.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/late.c
 // RUN: %clang -fsafe-c -isystem %t/sys -I %t/types -fsyntax-only -Xclang -verify %t/misspelled.c
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/own.c
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/own_address.c
+// RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/own_invariant.c
 
 //--- sys/codec.h
 extern int *codec_error_address(void);
@@ -101,9 +107,9 @@ extern _Thread_local int alone _Thread_variable; // expected-error {{no such hea
 #pragma once
 #include <bad.h>
 #pragma clang safe_c types
-extern _Thread_local int bad_table[4] _Thread_variable; // expected-error {{'_Thread_variable' goes on a number, or on a function that returns a pointer to one}}
-typedef int bad_number _Thread_variable; // expected-error {{'_Thread_variable' goes on a number, or on a function that returns a pointer to one}}
-int bad_count(void) _Thread_variable; // expected-error {{'_Thread_variable' goes on a number, or on a function that returns a pointer to one}}
+extern _Thread_local int bad_table[4] _Thread_variable; // expected-error {{'_Thread_variable' goes on a number or a struct, or on a function that returns a pointer to a number}}
+typedef int bad_number _Thread_variable; // expected-error {{'_Thread_variable' goes on a number or a struct, or on a function that returns a pointer to a number}}
+int bad_count(void) _Thread_variable; // expected-error {{'_Thread_variable' goes on a number or a struct, or on a function that returns a pointer to a number}}
 
 //--- sys/bad.h
 extern _Thread_local int bad_table[4];
@@ -112,5 +118,62 @@ int bad_count(void);
 //--- declared.c
 // expected-note@* {{above stopped the ownership check}}
 #include "bad_types.h"
-_Thread_local int mine _Thread_variable; // expected-error {{put it in a types file}}
+static _Thread_local int mine;
+static _Thread_local int mine _Thread_variable; // expected-error {{the first declaration of 'mine' says '_Thread_variable'}}
+static int shared _Thread_variable; // expected-error {{goes on a 'static _Thread_local' variable: 'shared' would}}
+_Thread_local int visible _Thread_variable; // expected-error {{goes on a 'static _Thread_local' variable: 'visible' would}}
+extern _Thread_local int declared _Thread_variable; // expected-error {{goes on a 'static _Thread_local' variable: 'declared' would}}
+static _Thread_local int table[4] _Thread_variable; // expected-error {{goes on a number or a struct}}
 int *mine_address(void) _Thread_variable; // expected-error {{put it in a types file}}
+
+//--- own.c
+// expected-no-diagnostics
+struct failure {
+  const char *_Static _Nullable reason;
+  struct { int line, column; } at;
+};
+static _Thread_local struct failure last _Thread_variable;
+static _Thread_local struct failure last;
+static _Thread_local unsigned depth _Thread_variable;
+int fail(const char *_Static reason, int line) _Writes() {
+  last.reason = reason;
+  last.at.line = line;
+  last.at.column++;
+  depth += 1;
+  return 0;
+}
+void forget(void) _Writes() { last = (struct failure){0}; }
+const char *_Static _Nullable reason(void) { return last.reason; }
+int first_letter(void) {
+  const char *_Static _Nullable why = last.reason;
+  return why ? why[0] : 0;
+}
+int line(void) { return last.at.line + (int)depth; }
+
+//--- own_invariant.c
+// expected-note@* 0+{{above stopped the ownership check}}
+struct kept { int n; } _Invariant(0 <= n);
+struct outer { int k; struct kept in[2]; };
+static _Thread_local struct kept direct _Thread_variable; // expected-error {{the '_Invariant' of 'struct kept'}}
+static _Thread_local struct outer nested _Thread_variable; // expected-error {{the '_Invariant' of 'struct kept'}}
+
+//--- own_address.c
+// expected-note@* {{above stopped the ownership check}}
+struct failure {
+  int line;
+  char text[8];
+};
+static _Thread_local struct failure last _Thread_variable;
+int use(int *p);
+int address_of_field(void) {
+  return use(&last.line); // expected-error {{'last' is a '_Thread_variable', used only by name}}
+}
+char element(int i) {
+  return last.text[i & 7]; // expected-error {{'last' is a '_Thread_variable', used only by name}}
+}
+int through_pointer(void) {
+  struct failure *p = &last; // expected-error {{'last' is a '_Thread_variable', used only by name}}
+  return p->line;
+}
+void listed(void) _Writes(&last.line); // expected-error {{any call may change a '_Thread_variable', so _Writes does not list one}}
+int required(int n) _Pre(n < last.line); // expected-error {{cannot be in a '_Pre'}}

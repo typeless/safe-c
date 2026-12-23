@@ -196,4 +196,9 @@ union holds {
 // _Terminated names a pointer to bytes.
 int wide_terminated(int *__counted_by(n) b, size_t n) _Pre(_Terminated(b)); // expected-error {{_Terminated takes a parameter or 'return' that points to bytes}} \
     // expected-error {{'_Terminated(b)' cannot be in a '_Pre': it compares integer parameters and constants, added or subtracted, joined by '&&'}}
+static _Thread_local char shared_text[16];
+int global_terminated(void) _Post(_Terminated(shared_text)) { // expected-error {{'shared_text' cannot be in a '_Post'}}
+  shared_text[15] = 0;
+  return 0; // expected-error {{Safe C cannot prove '_Terminated(0)' at this return}}
+}
 #endif

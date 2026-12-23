@@ -423,8 +423,18 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "name: a call may change it without saying so, so no pointer to it is "
      "made"},
     {"thread-variable-place", SafeCRule::TrustedPromise,
-     "'_Thread_variable' goes on a number, or on a function that returns a "
-     "pointer to one"},
+     "'_Thread_variable' goes on a number or a struct, or on a function that "
+     "returns a pointer to a number"},
+    {"thread-variable-invariant", SafeCRule::TrustedPromise,
+     "the '_Invariant' of %0 cannot be kept in a '_Thread_variable': nothing "
+     "is known of its value between two uses"},
+    {"thread-variable-own", SafeCRule::TrustedPromise,
+     "'_Thread_variable' goes on a 'static _Thread_local' variable: %0 would "
+     "be shared by threads, or another file could declare it without the mark "
+     "and make a pointer to it"},
+    {"thread-variable-first", SafeCRule::TrustedPromise,
+     "the first declaration of %0 says '_Thread_variable', so that every use "
+     "after it knows a call may change it"},
     {"types-file", SafeCRule::TrustedPromise,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
@@ -707,6 +717,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%select{_Writes takes a pointer: a parameter, a global pointer or array, "
      "or '&' of a global variable or its field|_WritesZero takes pointer "
      "parameters}0"},
+    {"contract-writes-thread", SafeCRule::ContractNotReadable,
+     "any call may change a '_Thread_variable', so _Writes does not list one"},
     {"contract-writes-body", SafeCRule::ContractNotProven,
      "%0 may store through memory its _Writes does not list"},
     {"contract-writes-zero", SafeCRule::ContractNotProven,
@@ -3900,25 +3912,35 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       S.SafeCDiag(FD->getLocation(), "types-file")
           << ("this declaration of '" + FD->getName() + "'").str();
   }
+  auto MarksThreadVariable = [](const Decl *R) {
+    return llvm::any_of(
+        R->specific_attrs<AnnotateAttr>(), [](const AnnotateAttr *A) {
+          return !A->isInherited() &&
+                 A->getAnnotation() == "safec_thread_variable";
+        });
+  };
   if (const auto *VD = dyn_cast<NamedDecl>(D);
-      VD && !VD->isInvalidDecl() &&
-      llvm::any_of(VD->specific_attrs<AnnotateAttr>(),
-                   [](const AnnotateAttr *A) {
-                     return !A->isInherited() &&
-                            A->getAnnotation() == "safec_thread_variable";
-                   })) {
+      VD && !VD->isInvalidDecl() && MarksThreadVariable(VD)) {
     const auto *FD = dyn_cast<FunctionDecl>(VD);
     const auto *Var = dyn_cast<VarDecl>(VD);
     const QualType T = FD ? FD->getReturnType()->getPointeeType()
                        : Var && Var->hasGlobalStorage() ? Var->getType()
                                                         : QualType();
-    if (T.isNull() || !T->isRealType())
+    const bool InProgram =
+        !S.getSourceManager().isInSystemHeader(VD->getLocation()) &&
+        !S.getPreprocessor().isSafeCTypesFile(VD->getLocation());
+    if (T.isNull() || !(T->isRealType() || (Var && T->isStructureType())))
       S.SafeCDiag(VD->getLocation(), "thread-variable-place");
-    else if (!S.getSourceManager().isInSystemHeader(VD->getLocation()) &&
-             !S.getPreprocessor().isSafeCTypesFile(VD->getLocation()))
+    else if (InProgram && Var &&
+             (Var->getTLSKind() == VarDecl::TLS_None ||
+              Var->isExternallyVisible()))
+      S.SafeCDiag(VD->getLocation(), "thread-variable-own") << VD;
+    else if (InProgram && Var && !MarksThreadVariable(Var->getFirstDecl()))
+      S.SafeCDiag(VD->getLocation(), "thread-variable-first") << VD;
+    else if (InProgram && FD)
       S.SafeCDiag(VD->getLocation(), "types-file")
           << ("'_Thread_variable' on '" + VD->getName() + "'").str();
-    else if (llvm::none_of(VD->redecls(), [&](const Decl *R) {
+    else if (!InProgram && llvm::none_of(VD->redecls(), [&](const Decl *R) {
                return safec::isLibraryDeclaration(S.Context,
                                                   cast<ValueDecl>(R));
              }))
@@ -3928,6 +3950,9 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
     // The header's declaration says how much these access; one written by hand
+    else if (const RecordDecl *Kept = safeCInvariantIn(S.Context, T))
+      S.SafeCDiag(VD->getLocation(), "thread-variable-invariant")
+          << S.Context.getCanonicalTagType(Kept);
     // says whatever it likes.
     static const llvm::StringSet<> Memory = {
         "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy",

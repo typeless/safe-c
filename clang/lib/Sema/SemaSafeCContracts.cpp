@@ -56,16 +56,17 @@ struct Proto {
 
 enum class CErr {
   None,
-  Form,       ///< not allowed in a condition
-  Shape,      ///< more than two values, or one twice
-  Type,       ///< not an integer
-  BitField,   ///< an invariant's field that is a bit-field
-  Volatile,   ///< an invariant's field that is volatile or atomic
-  Foreign,    ///< a field of another struct, a parameter of another function
-  Big,        ///< a constant beyond what facts hold
-  Writes,     ///< not something a _Writes may name
-  WritesZero, ///< not a parameter, in a _WritesZero
-  Unused,     ///< a comparison with no parameter, 'return' or field
+  Form,         ///< not allowed in a condition
+  Shape,        ///< more than two values, or one twice
+  Type,         ///< not an integer
+  BitField,     ///< an invariant's field that is a bit-field
+  Volatile,     ///< an invariant's field that is volatile or atomic
+  Foreign,      ///< a field of another struct, a parameter of another function
+  Big,          ///< a constant beyond what facts hold
+  Writes,       ///< not something a _Writes may name
+  WritesZero,   ///< not a parameter, in a _WritesZero
+  WritesThread, ///< a '_Thread_variable', in a _Writes
+  Unused,       ///< a comparison with no parameter, 'return' or field
   Flexible,
   EachNotConst,
 };
@@ -262,6 +263,8 @@ public:
         continue;
       }
       if (auto Object = Zero ? std::nullopt : safec::globalObject(Arg)) {
+        if (safec::threadVariable(Object->Root))
+          return fail(Arg, CErr::WritesThread);
         WritesGlobals.push_back(
             {Object->Root, std::move(Object->Path), /*Pointee=*/false});
         continue;
@@ -840,6 +843,9 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
       S.SafeCDiag(Bad->getExprLoc(), "contract-writes")
           << int(R.Err == CErr::WritesZero);
       break;
+    case CErr::WritesThread:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-writes-thread");
+      break;
     case CErr::Unused:
       S.SafeCDiag(Bad->getExprLoc(), "contract-unused") << Which;
       break;
@@ -1070,6 +1076,11 @@ const Expr *clang::safeCAsWritten(const Expr *E) {
 
 const DeclRefExpr *clang::safeCThreadVariable(const Expr *L) {
   L = safeCAsWritten(L);
+  while (const auto *ME = dyn_cast<MemberExpr>(L)) {
+    if (ME->isArrow())
+      return nullptr;
+    L = safeCAsWritten(ME->getBase());
+  }
   if (const auto *UO = dyn_cast<UnaryOperator>(L);
       UO && UO->getOpcode() == UO_Deref)
     if (const auto *CE = dyn_cast<CallExpr>(safeCAsWritten(UO->getSubExpr())))

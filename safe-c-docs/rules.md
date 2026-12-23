@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (180; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (184; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -202,6 +202,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `contract-unused` | this comparison names no %select{parameter\|parameter or 'return'\|field\|local or parameter}0, so it says nothing about %select{a call\|a call\|the struct\|the loop}0 |
 | `contract-writes` | %select{_Writes takes a pointer: a parameter, a global pointer or array, or '&' of a global variable or its field\|_WritesZero takes pointer parameters}0 |
 | `contract-writes-body` | %0 may store through memory its _Writes does not list |
+| `contract-writes-thread` | any call may change a '_Thread_variable', so _Writes does not list one |
 | `contract-writes-zero` | %0 stores a value other than 0 through '%1', which _WritesZero lists |
 | `count-address` | %0 is the count of another field, and a write through its address would not be checked; use a local variable and assign '%0' from it |
 | `count-behind` | a count behind a pointer can be changed through another name; pass the count by value and return the new one |
@@ -298,7 +299,10 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `take-shared-count` | the count of %0 is also the count of another pointer, which '_Take' would change; give each its own count |
 | `terminator-step` | this may overwrite the terminator of a string; assign a character instead |
 | `thread-variable-address` | %0 %select{is\|gives the address of}1 a '_Thread_variable', used only by name: a call may change it without saying so, so no pointer to it is made |
-| `thread-variable-place` | '_Thread_variable' goes on a number, or on a function that returns a pointer to one |
+| `thread-variable-first` | the first declaration of %0 says '_Thread_variable', so that every use after it knows a call may change it |
+| `thread-variable-invariant` | the '_Invariant' of %0 cannot be kept in a '_Thread_variable': nothing is known of its value between two uses |
+| `thread-variable-own` | '_Thread_variable' goes on a 'static _Thread_local' variable: %0 would be shared by threads, or another file could declare it without the mark and make a pointer to it |
+| `thread-variable-place` | '_Thread_variable' goes on a number or a struct, or on a function that returns a pointer to a number |
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
 | `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
 | `types-file-alone` | a types file adds contracts to a system or legacy header's declarations; no such header declares %0 before here |
