@@ -498,8 +498,9 @@ void Preprocessor::HandlePragmaSystemHeader(Token &SysHeaderTok,
   // Safe C exempts system headers from its checks, so a user file must not be
   // able to declare itself one.
   if ((getLangOpts().SafeC || getLangOpts().SafeCXX) && !SafeCLegacy &&
-      !SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
-          SourceMgr.getLocForStartOfFile(TheLexer->getFileID())))) {
+      (!SrcMgr::isSystem(SourceMgr.getFileCharacteristic(
+           SourceMgr.getLocForStartOfFile(TheLexer->getFileID()))) ||
+       !SourceMgr.isInSystemHeader(SysHeaderTok.getLocation()))) {
     Diag(SysHeaderTok, diag::err_safe_c_self_declared_system_header) << 0;
     return;
   }
@@ -2093,16 +2094,30 @@ struct PragmaSafeCHandler : public PragmaHandler {
     // The main file included by itself is still the main file (memory round
     // 10): compare the file, not the FileID.
     SourceManager &SM = PP.getSourceManager();
-    OptionalFileEntryRef Here = SM.getFileEntryRefForID(SM.getFileID(Tok.getLocation()));
+    const FileID HereID = SM.getFileID(SM.getExpansionLoc(Tok.getLocation()));
+    OptionalFileEntryRef Here = SM.getFileEntryRefForID(HereID);
     bool Main = PP.isInPrimaryFile() ||
                 (Here && Here == SM.getFileEntryRefForID(SM.getMainFileID()));
     // "types": the header's declarations of library functions and structs are
     // contracts Safe C believes (types.md); its own code is still checked.
     if (Mode->isStr("types")) {
-      if (Main)
+      if (Main) {
         PP.Diag(Tok.getLocation(), diag::err_pp_safe_c_types_in_main_file);
-      else
-        PP.markSafeCTypesFile(PP.getSourceManager().getFileID(Tok.getLocation()));
+        return;
+      }
+      PP.markSafeCTypesFile(HereID);
+      if (Here &&
+          SrcMgr::isSystem(PP.getHeaderSearchInfo().getFileDirFlavor(*Here)))
+        return;
+      PresumedLoc PLoc = SM.getPresumedLoc(Tok.getLocation());
+      if (PLoc.isInvalid())
+        return;
+      if (PPCallbacks *Callbacks = PP.getPPCallbacks())
+        Callbacks->FileChanged(Tok.getLocation(),
+                               PPCallbacks::SystemHeaderPragma, SrcMgr::C_User);
+      SM.AddLineNote(Tok.getLocation(), PLoc.getLine() + 1,
+                     SM.getLineTableFilenameID(PLoc.getFilename()),
+                     /*IsEntry=*/false, /*IsExit=*/false, SrcMgr::C_User);
       return;
     }
     if (Main) {

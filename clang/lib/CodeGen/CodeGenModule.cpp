@@ -29,8 +29,6 @@
 #include "CoverageMappingGen.h"
 #include "QualTypeMapper.h"
 #include "TargetInfo.h"
-#include "clang/AST/SafeCTypes.h"
-#include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/CharUnits.h"
@@ -41,7 +39,9 @@
 #include "clang/AST/HLSLResource.h"
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
+#include "clang/Analysis/Analyses/LifetimeSafety/LifetimeAnnotations.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/CodeGenOptions.h"
 #include "clang/Basic/Diagnostic.h"
@@ -68,6 +68,7 @@
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Mangler.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ProfileSummary.h"
 #include "llvm/ProfileData/InstrProfReader.h"
@@ -78,8 +79,8 @@
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TimeProfiler.h"
-#include "llvm/Support/xxhash.h"
 #include "llvm/Support/VirtualFileSystem.h"
+#include "llvm/Support/xxhash.h"
 #include "llvm/TargetParser/AArch64TargetParser.h"
 #include "llvm/TargetParser/RISCVISAInfo.h"
 #include "llvm/TargetParser/Triple.h"
@@ -1399,6 +1400,86 @@ static void emitSafeCOpaqueStructCheck(CodeGenModule &CGM,
   CGM.AddGlobalCtor(Ctor, /*Priority=*/0);
 }
 
+namespace {
+struct SafeCLibraryViewSymbol {
+  llvm::StringRef Name;
+  const ValueDecl *Decl;
+  bool Defines;
+};
+} // namespace
+
+/// Safe C: a file that uses a symbol through a library declaration proved
+/// its uses with the library's facts, which no Safe C definition was checked
+/// against. Each such use and each Safe C definition emit a symbol named for
+/// the linker name that users share and a definition cannot share: ELF, a
+/// COMDAT member against a plain definition; Mach-O, a weak byte against an
+/// absolute address that the users' PC-relative references cannot reach,
+/// written as assembly so no code model or LTO step changes them.
+static void
+emitSafeCLibraryViewCheck(CodeGenModule &CGM,
+                          llvm::ArrayRef<SafeCLibraryViewSymbol> Symbols) {
+  const llvm::Triple &T = CGM.getTriple();
+  const bool MachO =
+      T.isOSBinFormatMachO() && (T.getArch() == llvm::Triple::aarch64 ||
+                                 T.getArch() == llvm::Triple::x86_64);
+  if (!T.isOSBinFormatELF() && !MachO)
+    return;
+  llvm::Module &M = CGM.getModule();
+  llvm::StringMap<SafeCLibraryViewSymbol> Seen;
+  std::string Asm, Reach;
+  for (const SafeCLibraryViewSymbol &S : Symbols) {
+    llvm::SmallString<64> Linked;
+    llvm::Mangler::getNameWithPrefix(Linked, S.Name, M.getDataLayout());
+    const std::string Label =
+        llvm::all_of(Linked,
+                     [](char C) {
+                       return llvm::isAlnum(C) || C == '_' || C == '.' ||
+                              C == '$';
+                     })
+            ? ("__safec_defined_in_safe_c_and_used_as_library." + Linked).str()
+            : "__safec_defined_in_safe_c_and_used_as_library_hex." +
+                  llvm::toHex(Linked, /*LowerCase=*/true);
+    auto [It, New] = Seen.try_emplace(Label, S);
+    if (!New) {
+      if (It->second.Defines != S.Defines) {
+        const ValueDecl *Def = S.Defines ? S.Decl : It->second.Decl;
+        CGM.Error(Def->getLocation(),
+                  ("'" + Def->getName() +
+                   "' is defined in this file and used through a library "
+                   "declaration")
+                      .str());
+      }
+      continue;
+    }
+    if (MachO && S.Defines) {
+      std::string Sym = "_" + Label;
+      Asm += ".globl " + Sym + "\n.equiv " + Sym + ", 0x7fff00000000\n";
+      continue;
+    }
+    auto *G = new llvm::GlobalVariable(
+        M, CGM.Int8Ty, /*isConstant=*/true,
+        !MachO ? llvm::GlobalValue::ExternalLinkage
+               : llvm::GlobalValue::LinkOnceODRLinkage,
+        llvm::ConstantInt::get(CGM.Int8Ty, S.Defines), Label);
+    if (!MachO) {
+      G->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      if (!S.Defines)
+        G->setComdat(M.getOrInsertComdat(Label));
+      continue;
+    }
+    G->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    CGM.addUsedGlobal(G);
+    Reach += T.isAArch64() ? "adrp x16, _" + Label + "@PAGE\n"
+                           : "leaq _" + Label + "(%rip), %rax\n";
+  }
+  if (!Reach.empty())
+    Asm += ".section __TEXT,__safec_lv,regular,pure_instructions+"
+           "no_dead_strip\n" +
+           Reach + ".text\n";
+  if (!Asm.empty())
+    M.appendModuleInlineAsm(Asm);
+}
+
 /// Safe C: C links by name, so two files can declare one symbol with
 /// different types (int t[1] in one, extern int t[1000] in another) and every
 /// check in both is fooled. A file that defines an external symbol emits a
@@ -1418,6 +1499,7 @@ void CodeGenModule::emitSafeCTypeSignatures() {
         .str();
   };
   llvm::SmallVector<llvm::GlobalValue *, 8> Refs;
+  llvm::SmallVector<SafeCLibraryViewSymbol, 8> LibraryView;
   auto *NodeTy = llvm::StructType::get(getLLVMContext(), {Int8PtrTy, Int8Ty});
   auto TagOfName = [](StringRef Name, StringRef Tag) {
     return ("__safec_tagof." + Name + "." + Tag).str();
@@ -1435,6 +1517,14 @@ void CodeGenModule::emitSafeCTypeSignatures() {
     if (const auto *Var = dyn_cast<VarDecl>(VD); Var && !Var->hasGlobalStorage())
       continue;
     llvm::GlobalValue *GV = GetGlobalValue(Name);
+    const bool Defines = GV && !GV->isDeclarationForLinker();
+    if (Defines
+            ? !GV->hasLocalLinkage() && !SM.isInSystemHeader(VD->getLocation())
+            : VD->isUsed() && llvm::any_of(VD->redecls(), [&](const Decl *R) {
+                return safec::isLibraryDeclaration(getContext(),
+                                                   cast<ValueDecl>(R));
+              }))
+      LibraryView.push_back({Name, VD, Defines});
     if (!GV || Name.starts_with("__safec_type_differs"))
       continue;
     const auto *Canon = cast<ValueDecl>(VD->getCanonicalDecl());
@@ -1579,6 +1669,7 @@ void CodeGenModule::emitSafeCTypeSignatures() {
     }
   }
   emitSafeCOpaqueStructCheck(*this, NodeTy, Connected);
+  emitSafeCLibraryViewCheck(*this, LibraryView);
   // A declaration cannot be kept alive directly; an internal pointer to it
   // can, and makes the linker resolve it.
   for (llvm::GlobalValue *R : Refs) {
@@ -7560,7 +7651,8 @@ CodeGenModule::getLLVMLinkageForDeclarator(const DeclaratorDecl *D,
   // linkage.
   if (!getLangOpts().CPlusPlus && isa<VarDecl>(D) &&
       !CodeGenUtils::isVarDeclStrongDefinition(Context, cast<VarDecl>(D),
-                                               CodeGenOpts.NoCommon))
+                                               CodeGenOpts.NoCommon ||
+                                                   getLangOpts().SafeC))
     return llvm::GlobalVariable::CommonLinkage;
 
   // selectany symbols are externally visible, so use weak instead of
