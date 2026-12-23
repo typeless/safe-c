@@ -18,7 +18,7 @@ void use(int);
 void reach(struct point *__bidi_indexable _Nullable *_Nonnull pp);
 
 // CHECK-LABEL: core entry
-// CHECK: assume bounds_or_null(%0, 8) single
+// CHECK: assume when nonnull(%0): bounds(%0, 8) single
 int entry(struct point *_Nullable p) {
   if (p)
     return p->y;
@@ -91,7 +91,7 @@ int shape_ne(void) {
 
 // CHECK-LABEL: core shape_not
 // CHECK: [[P:%[0-9]+]] = call find_point()
-// CHECK-NEXT: assume bounds_or_null([[P]], 8) single
+// CHECK-NEXT: assume when nonnull([[P]]): bounds([[P]], 8) single
 // CHECK-NOT: cond_br ne int
 // CHECK: cond_br eq struct point *{{.*}}, 0, bb
 // CHECK-LABEL: core shape_bare
@@ -133,7 +133,7 @@ struct cell { int v[4]; };
 
 // CHECK-LABEL: core allocated
 // CHECK-NOT: unknown<BoundsSafetyPointerPromotionExpr>
-// CHECK: assume bounds_or_null(%{{[0-9]+}}, %{{[0-9]+}}) count
+// CHECK: assume when nonnull(%{{[0-9]+}}): bounds(%{{[0-9]+}}, %{{[0-9]+}}) count
 // CHECK-NOT: unknown<BoundsSafetyPointerPromotionExpr>
 // CHECK: ret
 int allocated(void) {
@@ -188,7 +188,7 @@ int table[100];
 
 // CHECK-LABEL: core count_or_null_unranged
 // CHECK-NOT: , 0 count
-// CHECK: assume bounds_or_null(
+// CHECK: assume when nonnull(
 int count_or_null_unranged(int *_Nullable __counted_by_or_null(n) p, int n) {
   int *__bidi_indexable q = p;
   (void)q;
@@ -204,7 +204,7 @@ void release(struct tnode *_Owned _Nullable n);
 
 // CHECK-LABEL: core taken_field
 // CHECK: [[TAKEN:%[0-9]+]] = load struct tnode *__single _Nullable
-// CHECK: assume bounds_or_null([[TAKEN]], 16) single
+// CHECK: assume when nonnull([[TAKEN]]): bounds([[TAKEN]], 16) single
 int taken_field(struct tlist *l) {
   struct tnode *_Owned _Nullable n = _Take(l->head);
   if (!n)
@@ -255,7 +255,7 @@ int replaced_in_loop(int n) {
 
 // CHECK-LABEL: core element_load
 // CHECK: [[ELEMENT:%[0-9]+]] = load struct point *__single _Nullable %
-// CHECK-NEXT: assume bounds_or_null([[ELEMENT]], 8) single
+// CHECK-NEXT: assume when nonnull([[ELEMENT]]): bounds([[ELEMENT]], 8) single
 int element_load(struct point *_Nullable a[2]) {
   struct point *_Nullable b = a[1];
   if (b)
@@ -274,7 +274,7 @@ int pointee_load(struct point *_Nonnull *_Nonnull pp) {
 char *_Nullable __sized_by_or_null(n) huge(unsigned long n);
 
 // CHECK-LABEL: core larger_than_any_object
-// CHECK-NOT: bounds_or_null(
+// CHECK-NOT: when nonnull(
 // CHECK: ret %
 int larger_than_any_object(void) {
   char *_Nullable p = huge(((unsigned long)1 << 63) + 4);
@@ -295,7 +295,7 @@ int entry_larger_than_any_object(char *__sized_by(((unsigned long)1 << 63) + 4) 
 __attribute__((alloc_size(1, 2))) void *_Nullable two_part(unsigned long n, unsigned long size);
 
 // CHECK-LABEL: core product_larger_than_any_object
-// CHECK-NOT: bounds_or_null(
+// CHECK-NOT: when nonnull(
 // CHECK: ret %
 int product_larger_than_any_object(void) {
   int *_Nullable p = two_part((unsigned long)1 << 60, 4);

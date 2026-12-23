@@ -212,8 +212,8 @@ void fill(int *__counted_by(n) b, int n);
 
 // CHECK-LABEL: core call_counted
 // CHECK-NOT: unknown
-// CHECK: check bounds_or_null([[A:%[0-9]+]], 0) bounds-check 'fill(a, 4)'
-// CHECK-NEXT: check bounds_or_null([[A]], 0) bounds-check 'fill(a, 4)'
+// CHECK: check when nonnull([[A:%[0-9]+]]): bounds([[A]], 0) bounds-check 'fill(a, 4)'
+// CHECK-NEXT: check when nonnull([[A]]): bounds([[A]], 0) bounds-check 'fill(a, 4)'
 // CHECK-NEXT: [[N:%[0-9]+]] = mul __size_t 4, 4
 // CHECK-NEXT: check room([[A]], [[N]]) bounds-check 'fill(a, 4)'
 // CHECK-NEXT: check le int 0, 4 bounds-check 'fill(a, 4)'

@@ -122,7 +122,7 @@ static const char *__null_terminated const table[2] = {"a", "bc"};
 
 // CORE-LABEL: core element_length
 // CORE: [[E:%[0-9]+]] = load const char *__single __terminated_by(0)
-// CORE-NEXT: assume bounds_or_null([[E]], 1) single
+// CORE-NEXT: assume when nonnull([[E]]): bounds([[E]], 1) single
 // CORE-NEXT: assume bounds([[E]], 0) string-length
 // CORE-NEXT: {{%[0-9]+}} = length [[E]]
 size_t element_length(unsigned i) {
