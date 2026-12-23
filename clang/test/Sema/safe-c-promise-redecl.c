@@ -3,7 +3,7 @@
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -include safec.h -verify %s
 
 void die(int c);
-_Noreturn void die(int c); // expected-error {{'die' gains a promise (noreturn, pure, const, malloc, nonnull, alignment)}}
+_Noreturn void die(int c); // expected-error {{'die' gains a promise (noreturn, pure, const, malloc, nonnull, alignment, restrict)}}
 
 int rd(int *p);
 int rd(int *p) __attribute__((nonnull)); // expected-error {{'rd' gains a promise}}

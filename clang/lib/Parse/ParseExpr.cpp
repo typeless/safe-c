@@ -1123,6 +1123,22 @@ Parser::ParseCastExpression(CastParseKind ParseKind, bool isAddressOfOperand,
     Res = Actions.ActOnGNUNullExpr(ConsumeToken());
     break;
 
+  case tok::kw_return: {
+    // Safe C: 'return' in a '_Post' condition is the function's result. It
+    // stands for an integer placeholder; Sema checks the result is one.
+    if (!SafeCContractResult)
+      goto ExpectedExpression;
+    SourceLocation Loc = ConsumeToken();
+    ASTContext &C = Actions.getASTContext();
+    auto *VD =
+        VarDecl::Create(C, C.getTranslationUnitDecl(), Loc, Loc,
+                        &C.Idents.get("__safec_return"), C.LongLongTy,
+                        C.getTrivialTypeSourceInfo(C.LongLongTy, Loc), SC_None);
+    VD->setImplicit();
+    Res = Actions.BuildDeclRefExpr(VD, C.LongLongTy, VK_LValue, Loc);
+    break;
+  }
+
   case tok::plusplus:      // unary-expression: '++' unary-expression [C99]
   case tok::minusminus: {  // unary-expression: '--' unary-expression [C99]
     if (NotPrimaryExpression)
@@ -1785,6 +1801,7 @@ Parser::ParsePostfixExpressionSuffix(ExprResult LHS) {
       SourceLocation ColonLocFirst, ColonLocSecond;
       ExprVector ArgExprs;
       bool HasError = false;
+      bool EachElement = false;
       PreferredType.enterSubscript(Actions, Tok.getLocation(), LHS.get());
 
       // We try to parse a list of indexes in all language mode first
@@ -1798,6 +1815,16 @@ Parser::ParsePostfixExpressionSuffix(ExprResult LHS) {
           if (getLangOpts().CPlusPlus11 && Tok.is(tok::l_brace)) {
             Diag(Tok, diag::compat_cxx11_generalized_initializer_lists);
             Idx = ParseBraceInitializer();
+          } else if (SafeCInvariantCondition && Tok.is(tok::r_square)) {
+            ASTContext &C = Actions.getASTContext();
+            SourceLocation EachLoc = Tok.getLocation();
+            auto *Each = VarDecl::Create(
+                C, C.getTranslationUnitDecl(), EachLoc, EachLoc,
+                &C.Idents.get("__safec_each"), C.IntTy,
+                C.getTrivialTypeSourceInfo(C.IntTy, EachLoc), SC_None);
+            Each->setImplicit();
+            Idx = Actions.BuildDeclRefExpr(Each, C.IntTy, VK_LValue, EachLoc);
+            EachElement = true;
           } else {
             Idx = ParseExpression(); // May be a comma expression
           }
@@ -1867,6 +1894,28 @@ Parser::ParsePostfixExpressionSuffix(ExprResult LHS) {
                 LHS.get(), Loc, ArgExprs.empty() ? nullptr : ArgExprs[0],
                 ColonLocFirst, ColonLocSecond, Length.get(), Stride.get(),
                 RLoc);
+          }
+        } else if (const ArrayType *AT =
+                       EachElement ? Actions.getASTContext().getAsArrayType(
+                                         LHS.get()->getType())
+                                   : nullptr) {
+          if (AT->getElementType()->isIntegralOrEnumerationType()) {
+            ASTContext &C = Actions.getASTContext();
+            Expr *Decayed = ImplicitCastExpr::Create(
+                C, C.getArrayDecayedType(LHS.get()->getType()),
+                CK_ArrayToPointerDecay, LHS.get(), nullptr, VK_PRValue,
+                FPOptionsOverride());
+            LHS = new (C)
+                ArraySubscriptExpr(Decayed, ArgExprs[0], AT->getElementType(),
+                                   VK_LValue, OK_Ordinary, RLoc);
+          } else {
+            const SourceManager &SM = PP.getSourceManager();
+            CharSourceRange Written = Lexer::makeFileCharRange(
+                CharSourceRange::getTokenRange(LHS.get()->getBeginLoc(), RLoc),
+                SM, getLangOpts());
+            Actions.SafeCDiag(LHS.get()->getExprLoc(), "contract-type")
+                << Lexer::getSourceText(Written, SM, getLangOpts());
+            LHS = ExprError();
           }
         } else {
           LHS = Actions.ActOnArraySubscriptExpr(getCurScope(), LHS.get(), Loc,

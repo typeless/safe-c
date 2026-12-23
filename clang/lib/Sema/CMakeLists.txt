@@ -49,6 +49,7 @@ add_clang_library(clangSema
   SemaSafeCAsm.cpp
   SemaSafeCBounds.cpp
   SemaSafeCCallback.cpp
+  SemaSafeCContracts.cpp
   SemaSafeCXX.cpp
   SemaSafeCXXMove.cpp
   SemaSafeCTags.cpp

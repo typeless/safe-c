@@ -34,7 +34,7 @@ void split(struct buf *b, int *__counted_by(n) q, size_t n) {
 // CHECK: cir.ptr_stride
 // CHECK-NOT: cir.trap
 // CHECK: cir.return
-int at(int *__counted_by(n) p, size_t n, size_t i) {
+int at(int *__counted_by(n) p, size_t n, size_t i) _Pre(i < n && i < 4) {
   int local[4] = {1, 2, 3, 4};
   return p[i] + local[i];
 }

@@ -1553,10 +1553,6 @@ void CodeGenModule::emitSafeCTypeSignatures() {
     std::string Promise = safec::signature(Canon);
     if (const auto *Var = dyn_cast<VarDecl>(Canon); Var && Var->getTLSKind())
       Promise += "|tls";
-    // A caller in another file proved the condition its declaration states.
-    if (const auto *FD = dyn_cast<FunctionDecl>(Canon))
-      for (const auto *Pre : FD->specific_attrs<SafeCPreAttr>())
-        Promise += ("|pre:" + Pre->getKey()).str();
     if (!GV->isDeclaration()) {
       if (!GV->hasExternalLinkage())
         continue;

@@ -63,6 +63,14 @@ void checkSafeCCallbacks(Sema &S);
 /// the end of the translation unit instead of as bytes.
 bool isSafeCCallbackUserArg(const CallExpr *Call, unsigned Arg);
 
+/// Sema for __builtin_safec_terminated(p), the _Terminated contract atom: p
+/// is a pointer to bytes. Returns true on error.
+bool checkSafeCTerminatedBuiltin(Sema &S, CallExpr *TheCall);
+/// Sema for __builtin_safec_writes(p, ...) and __builtin_safec_writes_zero(p,
+/// ...), the _Writes and _WritesZero contract atoms: each p is a pointer.
+/// Returns true on error.
+bool checkSafeCWritesBuiltin(Sema &S, CallExpr *TheCall);
+
 /// A library function with no safe use: an error that says what to use.
 class FunctionDecl;
 bool checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F, SourceLocation Loc,
@@ -189,6 +197,12 @@ public:
     SourceRange Range;
   };
   llvm::SmallVector<CallbackCast, 2> CallbackCasts;
+
+  /// Functions used in code Safe C checks, by their canonical declaration: a
+  /// use outside system headers, or inside a function defined outside them. A
+  /// contract added after such a use is late, one added after a use in a
+  /// system header's own code is not.
+  llvm::DenseSet<const FunctionDecl *> CheckedUses;
 };
 
 class AnnotateAttr;

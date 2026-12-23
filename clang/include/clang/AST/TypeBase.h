@@ -5539,9 +5539,23 @@ public:
     /// A CFI "salt" that differentiates functions with the same prototype.
     StringRef CFISalt;
 
-    operator bool() const { return !CFISalt.empty(); }
+    /// Safe C contract conditions written for this function type.
+    ArrayRef<const Expr *> SafeCPre, SafeCPost;
 
-    void Profile(llvm::FoldingSetNodeID &ID) const { ID.AddString(CFISalt); }
+    operator bool() const {
+      return !CFISalt.empty() || !SafeCPre.empty() || !SafeCPost.empty();
+    }
+
+    bool hasSafeCContract() const {
+      return !SafeCPre.empty() || !SafeCPost.empty();
+    }
+
+    void Profile(llvm::FoldingSetNodeID &ID) const;
+
+    /// The contract in a form that is the same in every translation unit:
+    /// parameters by position, enumerators and sizeof by value, other
+    /// declarations by name.
+    std::string safeCContractKey() const;
   };
 
   /// The AArch64 SME ACLE (Arm C/C++ Language Extensions) define a number

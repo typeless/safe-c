@@ -3935,6 +3935,11 @@ private:
   /// argument list.
   bool GreaterThanIsOperator;
 
+  /// Safe C: inside the condition of '_Post', where 'return' names the
+  /// function's result.
+  bool SafeCContractResult = false;
+  bool SafeCInvariantCondition = false;
+
   // C++ type trait keywords that can be reverted to identifiers and still be
   // used as type traits.
   llvm::SmallDenseMap<IdentifierInfo *, tok::TokenKind> RevertibleTypeTraits;

@@ -39,9 +39,14 @@ struct _Capability("mutex") mtx { int state; }; struct mtx stats_lock; int hits 
 struct cache { int *_Owned _Nullable hits _Pt_guarded_by(stats_lock); };
 void bump(void) _Requires(&stats_lock);
 const char *dl_last_error(void) _Until_next_call;
+__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);
+size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);
+void clear(int *__counted_by(n) p, int n) _Writes(p);
+void wipe(char *__counted_by(n) p, int n) _WritesZero(p);
+int name(char *__counted_by(n) p, int n) _Post(return == 0 || _Terminated(p));
+struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);
 int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }
 void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }
 __unsafe _No_bounds_checks static void zero(int *__counted_by(n) p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 0; }
 __bounds_proven static int total(const int *__counted_by(n) a, size_t n) { int s = 0; for (size_t i = 0; i < n; i++) s += a[i]; return s; }
-__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);
 __bounds_unproven static int at(const int *__counted_by(n) a, size_t n, size_t i) { return a[i]; }
