@@ -53,12 +53,23 @@ memory, and the prover keeps no fact about the variable: each read of it is a ne
 load through a new call's result). The C prover names no such variable (the C++ one does); errno is one because its types file says so. The
 mark comes before the first use of the name.
 
-With no `_Writes`, a call may write any memory a pointer can reach. Which facts a call or store ends follows from its row:
+The effects of a call are its row, and a store has one too:
 
-- `call ... writes args()`, an empty list, ends no fact.
-- `call ... writes args(T)` and a store of a `T` end the facts on places a `T` may hold: an `int` write leaves a pointer
-  field, and a pointer write leaves an `int`. A write of `void` or of an incomplete struct may change anything.
-- `call ... writes object p` writes the whole object at `p`: a union member's store, an array too large to list.
+```
+row ::= { eff, ... }                  only these effects
+      | any | any except p, ...       any memory a pointer can reach, with no store through these arguments
+eff ::= target p : T [zeros]          what p points to, written as a T, or as nothing but zeros
+      | object p | escaped-object p   the whole object at p: a union member's store, an array too large to list; or
+                                      only if some memory may hold its address
+```
+
+A call with no `_Writes` has the row `any`, except its arguments that are pointers to const. `store T p, v` writes the bytes
+of one `T` at `p`, and nothing but zeros where `v` is 0.
+
+One rule says what stays true after a row: a fact holds unless some effect may change the memory it reads. An effect may
+not change a slot whose address does not escape, a place its type cannot hold (an `int` write leaves a pointer field, and
+a store of a pointer leaves an `int`), or, for a string's 0, anything when it writes only zeros. A write of `void` or of
+an incomplete struct may change anything. The empty row ends no fact.
 
 ## The core language
 
@@ -74,7 +85,7 @@ result. A pointer carries its bounds.
 | `load`, `store` | one scalar |
 | `havoc` | a value nothing is known of: a volatile or atomic read, a read of a variable marked `_Thread_variable`, an uninitialized local, a read unsequenced with a store to its place |
 | `length p` | the length of the string at `p` |
-| `call f(args) writes ...` | a call and what it writes |
+| `call f(args) ! row` | a call and its effects |
 | `assume cond source` | a fact, and why it is believed |
 | `check cond kind expr` | an obligation |
 | `br`, `cond_br`, `ret` | control flow; a `switch` is a `cond_br` per case |
@@ -124,11 +135,12 @@ safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
 | BoundsCore.lean | syntax, semantics, the judgment, one switch per rule |
 | BoundsCoreSound.lean | `bounds_sound`: an accepted program reaches no failing check |
 | BoundsCoreHoles.lean | for each switch, a program that goes wrong with it off |
+| BoundsCoreRows.lean | effect rows, the frame rule, and the triple `{A} code {B} ! row` |
 | BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
 
-The model has one integer width, fixed-size slots and no types on memory. So variable length arrays, `or`, `xor`, `lower`,
-`upper`, pointer differences, indirect calls and the typed write rows are outside it. The theorem is
-about the rules, not about the C++ code: tests cover that link.
+The model has one integer width, fixed-size slots and no types on memory; in the frame rule, which types a cell may hold is a
+parameter. So variable length arrays, `or`, `xor`, `lower`, `upper`, pointer differences and indirect calls are outside it.
+The theorem is about the rules, not about the C++ code: tests cover that link.
 
 ## Tests
 
