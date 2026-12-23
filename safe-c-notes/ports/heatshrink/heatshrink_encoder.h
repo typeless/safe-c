@@ -76,7 +76,15 @@ typedef struct {
     /* input buffer and / sliding window for expansion */
     uint8_t buffer[2 << HEATSHRINK_ENCODER_WINDOW_BITS(_)];
 #endif
-} heatshrink_encoder;
+}
+#if !HEATSHRINK_DYNAMIC_ALLOC
+/* Safe C: the input bytes are buffer[window .. window + input_size), the
+   ones searched so far end at window + match_scan_index. 256 is the window,
+   1 << HEATSHRINK_STATIC_WINDOW_BITS (a contract takes no shift); the
+   stores that keep this are proved against it. */
+_Invariant(match_scan_index <= input_size && input_size <= 256)
+#endif
+heatshrink_encoder;
 
 #if HEATSHRINK_DYNAMIC_ALLOC
 /* Allocate a new encoder struct and its buffers.

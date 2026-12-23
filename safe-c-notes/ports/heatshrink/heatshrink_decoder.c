@@ -37,8 +37,8 @@ static const char *state_names[] = {
 typedef struct _View {
     uint8_t *__counted_by(buf_size) buf; /* output buffer */
     size_t buf_size;            /* buffer size */
-    size_t *output_size;        /* bytes pushed to buffer, so far */
-} output_info;
+    size_t output_size;         /* bytes pushed to buffer, so far */
+} _Invariant(output_size <= buf_size) output_info;
 
 #define NO_BITS ((uint16_t)-1)
 
@@ -83,8 +83,8 @@ void heatshrink_decoder_reset(heatshrink_decoder *hsd) {
     size_t input_sz = HEATSHRINK_DECODER_INPUT_BUFFER_SIZE(hsd);
     memset(hsd->buffers, 0, buf_sz + input_sz);
     hsd->state = HSDS_TAG_BIT;
+    hsd->input_index = 0;   /* Safe C: before input_size, for the invariant */
     hsd->input_size = 0;
-    hsd->input_index = 0;
     hsd->bit_index = 0x00;
     hsd->current_byte = 0x00;
     hsd->output_count = 0;
@@ -105,12 +105,15 @@ HSD_sink_res heatshrink_decoder_sink(heatshrink_decoder *hsd,
         return HSDR_SINK_FULL;
     }
 
-    /* (A count that goes with a pointer changes only with it: a new name.) */
-    size_t n = rem < size ? rem : size;
-    LOG("-- sinking %zd bytes\n", n);
     /* copy into input buffer (at head of buffers) */
-    memcpy(&hsd->buffers[hsd->input_size], in_buf, n);
-    hsd->input_size += n;
+    /* Safe C: was memcpy of min(rem, size) bytes and input_size += n. Byte
+       by byte, each step checks the room it uses: 'input_size + n <= 32'
+       relates three values, more than the prover tracks. */
+    size_t n = 0;
+    while (n < size && hsd->input_size < HEATSHRINK_DECODER_INPUT_BUFFER_SIZE(hsd)) {
+        hsd->buffers[hsd->input_size++] = in_buf[n++];
+    }
+    LOG("-- sinking %zd bytes\n", n);
     *input_size = n;
     return HSDR_SINK_OK;
 }
@@ -141,10 +144,7 @@ HSD_poll_res heatshrink_decoder_poll(heatshrink_decoder *hsd,
     }
     *output_size = 0;
 
-    output_info oi;
-    oi.buf = out_buf;
-    oi.buf_size = out_buf_size;
-    oi.output_size = output_size;
+    output_info oi = {.buf = out_buf, .buf_size = out_buf_size, .output_size = 0};
 
     while (1) {
         LOG("-- poll, state is %d (%s), input_size %d\n",
@@ -175,11 +175,12 @@ HSD_poll_res heatshrink_decoder_poll(heatshrink_decoder *hsd,
         default:
             return HSDR_POLL_ERROR_UNKNOWN;
         }
+        *output_size = oi.output_size;
         
         /* If the current state cannot advance, check if input or output
          * buffer are exhausted. */
         if (hsd->state == in_state) {
-            if (*output_size == out_buf_size) { return HSDR_POLL_MORE; }
+            if (oi.output_size == out_buf_size) { return HSDR_POLL_MORE; }
             return HSDR_POLL_EMPTY;
         }
     }
@@ -204,7 +205,7 @@ static HSD_state st_yield_literal(heatshrink_decoder *hsd,
     /* Emit a repeated section from the window buffer, and add it (again)
      * to the window buffer. (Note that the repetition can include
      * itself.)*/
-    if (*oi->output_size < oi->buf_size) {
+    if (oi->output_size < oi->buf_size) {
         uint16_t byte = get_bits(hsd, 8);
         if (byte == NO_BITS) { return HSDS_YIELD_LITERAL; } /* out of input */
         uint8_t *buf = &hsd->buffers[HEATSHRINK_DECODER_INPUT_BUFFER_SIZE(hsd)];
@@ -263,7 +264,7 @@ static HSD_state st_backref_count_lsb(heatshrink_decoder *hsd) {
 
 static HSD_state st_yield_backref(heatshrink_decoder *hsd,
         output_info *oi) {
-    size_t count = oi->buf_size - *oi->output_size;
+    size_t count = oi->buf_size - oi->output_size;
     if (count > 0) {
         size_t i = 0;
         if (hsd->output_count < count) count = hsd->output_count;
@@ -303,7 +304,9 @@ static uint16_t get_bits(heatshrink_decoder *hsd, uint8_t count) {
 
     for (i = 0; i < count; i++) {
         if (hsd->bit_index == 0x00) {
-            if (hsd->input_size == 0) {
+            /* Safe C: was input_size == 0; the index reaches the size only
+               when both are reset to 0 below, so the same test. */
+            if (hsd->input_index == hsd->input_size) {
                 LOG("  -- out of bits, suspending w/ accumulator of %u (0x%02x)\n",
                     accumulator, accumulator);
                 return NO_BITS;
@@ -364,6 +367,9 @@ HSD_finish_res heatshrink_decoder_finish(heatshrink_decoder *hsd) {
 
 static void push_byte(heatshrink_decoder *hsd, output_info *oi, uint8_t byte) {
     LOG(" -- pushing byte: 0x%02x ('%c')\n", byte, isprint(byte) ? byte : '.');
-    oi->buf[(*oi->output_size)++] = byte;
+    /* Safe C: each caller checked there is room, before a call the prover
+       does not see through. */
+    if (oi->output_size < oi->buf_size)
+        oi->buf[oi->output_size++] = byte;
     (void)hsd;
 }

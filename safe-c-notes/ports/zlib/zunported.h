@@ -5,8 +5,9 @@
    compiled as Safe C, with the same type. These were not, so they are
    declared here first, in a header marked legacy: Safe C trusts them as
    declared. Callers are still held to the declarations: a buffer passed to
-   adler32() or crc32() must hold len bytes. zlib.h and zutil.h declare them
-   again, with the same types. */
+   adler32() or crc32() must hold len bytes. zutil.h gives zcalloc and zcfree
+   their contracts; under Safe C, zlib.h leaves out its own declarations of
+   the others. */
 #ifndef ZUNPORTED_H
 #define ZUNPORTED_H
 #pragma clang safe_c legacy
