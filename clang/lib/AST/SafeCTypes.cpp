@@ -911,7 +911,6 @@ bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
   if (const auto *AT = Ctx.getAsArrayType(T))
     return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
   if (const auto *RD = T->getAsRecordDecl()) {
-    // Not every byte pattern satisfies an invariant.
     const RecordDecl *Def = RD->getDefinition();
     if (!Def || Def->hasAttr<SafeCInvariantAttr>())
       return false;

@@ -150,7 +150,6 @@ public:
       return readTerminated(CE);
     if (!BO || !BO->isComparisonOp())
       return fail(E, CErr::Form);
-    // A = LHS - RHS.
     Lin A;
     int64_t KA = 0;
     EachUses.clear();
@@ -160,7 +159,6 @@ public:
       return fail(BO, CErr::Unused);
     CCmp C;
     C.Src = BO;
-    // Sign * A <= Bound.
     auto Make = [&](int64_t Sign, int64_t Bound, bool NE) {
       llvm::SmallVector<std::pair<CLeaf, int64_t>, 4> Sum;
       for (auto &Part : A) {
@@ -534,8 +532,8 @@ void safec::libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
   if (std::holds_alternative<SafeCLibraryByte>(*Fact)) {
     CLeaf R{CLeaf::Result, 0, nullptr};
     CCmp Lo, Hi;
-    Lo.Atoms.push_back({CLeaf(), R, 1, false});   // return >= -1
-    Hi.Atoms.push_back({R, CLeaf(), 255, false}); // return <= 255
+    Lo.Atoms.push_back({CLeaf(), R, 1, false});
+    Hi.Atoms.push_back({R, CLeaf(), 255, false});
     C.Post.push_back(Lo);
     C.Post.push_back(Hi);
     return;
@@ -543,9 +541,9 @@ void safec::libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
   const auto &F = std::get<SafeCLibraryCount>(*Fact);
   CLeaf R{CLeaf::Result, 0, nullptr}, N{CLeaf::Param, F.Count, nullptr};
   CCmp Cmp;
-  Cmp.Atoms.push_back({R, N, 0, false}); // return <= count
+  Cmp.Atoms.push_back({R, N, 0, false});
   if (F.MinusOne)
-    Cmp.Atoms.push_back({CLeaf(), R, 1, false}); // return >= -1
+    Cmp.Atoms.push_back({CLeaf(), R, 1, false});
   C.Post.push_back(Cmp);
 }
 
@@ -674,8 +672,6 @@ const Expr *safec::readLValue(const Expr *E) {
 
 std::string safec::spelled(const ASTContext &Ctx, const Expr *E) {
   const SourceManager &SM = Ctx.getSourceManager();
-  // A count field named by an attribute is an implicit member access with
-  // no location of its own: spell it from its base.
   if (const auto *ME = dyn_cast<MemberExpr>(E->IgnoreParenImpCasts());
       ME && ME->getMemberLoc().isInvalid())
     return spelled(Ctx, ME->getBase()) + (ME->isArrow() ? "->" : ".") +
@@ -765,7 +761,6 @@ safec::checkFor(const ASTContext &Ctx, const CCmp &Cmp, unsigned Atom,
                : "(" + T + ")";
   };
   std::string C = std::to_string(A.C), MinusC = std::to_string(-A.C);
-  // X - Y <= C fails: X - Y > C. (X - Y != C fails: X - Y == C.)
   if (A.Y.K == CLeaf::None)
     return Side(A.X) + (A.NE ? " == " : " > ") + C;
   if (A.X.K == CLeaf::None)
@@ -784,8 +779,6 @@ static std::string srcText(Sema &S, const Expr *E) {
   const SourceManager &SM = S.getSourceManager();
   SourceRange R = E->getSourceRange();
   if (R.isValid()) {
-    // Inside a macro argument (a contract in _Pre(...)) the argument's own
-    // text, not the whole expansion.
     CharSourceRange CR = Lexer::makeFileCharRange(
         CharSourceRange::getTokenRange(R), SM, S.getLangOpts());
     if (CR.isInvalid())
@@ -868,8 +861,6 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
     }
   }
   if (const auto *FD = dyn_cast_if_present<FunctionDecl>(D)) {
-    // Only Safe C code calls a function, and only directly: main is called
-    // by the system.
     if (K == SafeCContractKind::Pre && FD->isMain()) {
       S.SafeCDiag(Cond->getExprLoc(), "contract-main");
       return false;
@@ -913,7 +904,6 @@ const RecordDecl *clang::safeCInvariantZeroFails(const ASTContext &Ctx,
   RD = RD ? RD->getDefinition() : nullptr;
   if (!RD || !safeCInvariantIn(Ctx, T))
     return nullptr;
-  // A union starts as its first member, zero.
   if (RD->hasAttr<SafeCInvariantAttr>() && !zeroSatisfies(invariantOf(Ctx, RD)))
     return RD;
   for (const FieldDecl *F : RD->fields()) {
@@ -951,14 +941,13 @@ clang::safeCLibraryPost(const ASTContext &Ctx, const FunctionDecl *FD) {
   struct Fact {
     const char *Name;
     unsigned NParams, Count;
-    bool MinusOne; // the result is -1 on error, never below
+    bool MinusOne;
   };
   static const Fact Facts[] = {
       {"read", 3, 2, true},     {"pread", 4, 2, true},  {"recv", 4, 2, true},
       {"recvfrom", 6, 2, true}, {"fread", 4, 2, false}, {"fwrite", 4, 2, false},
       {"strnlen", 2, 1, false},
   };
-  // A byte read as unsigned char, or EOF (-1 in each of those libcs).
   static const std::pair<const char *, unsigned> Bytes[] = {
       {"getc", 1},
       {"fgetc", 1},

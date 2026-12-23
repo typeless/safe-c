@@ -2921,7 +2921,7 @@ CFGBlock *CFGBuilder::VisitCallExpr(CallExpr *C, AddStmtChoice asc) {
 
     if (FD->isNoReturn() || C->isBuiltinAssumeFalse(*Context))
       NoReturn = true;
-    else if (FD->isAnalyzerNoReturn())
+    else if (FD->isAnalyzerNoReturn() && !Context->getLangOpts().SafeC)
       AnalyzerNoReturn = true;
     if (FD->hasAttr<NoThrowAttr>())
       AddEHEdge = false;
@@ -2929,6 +2929,8 @@ CFGBlock *CFGBuilder::VisitCallExpr(CallExpr *C, AddStmtChoice asc) {
     // arguments so that DiagRuntimeBehavior can drop warnings in branches of
     // them that fold away.
     if (isBuiltinAssumeWithSideEffects(FD->getASTContext(), C) ||
+        (Context->getLangOpts().SafeC &&
+         C->isUnevaluatedBuiltinCall(*Context)) ||
         FD->getBuiltinID() == Builtin::BI__builtin_object_size ||
         FD->getBuiltinID() == Builtin::BI__builtin_dynamic_object_size)
       OmitArguments = true;

@@ -28,8 +28,6 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ParentMap.h"
-#include "clang/AST/RecursiveASTVisitor.h"
-#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtVisitor.h"
 #include "clang/Analysis/AnalysisDeclContext.h"
 #include "clang/Analysis/CFG.h"
@@ -57,7 +55,7 @@
 using namespace clang;
 
 // Forces the CodeGen backstop in tests: proofs are made but not recorded.
-static llvm::cl::opt<bool> SafeCBoundsDropProofs(
+llvm::cl::opt<bool> clang::SafeCBoundsDropProofs(
     "safe-c-bounds-drop-proofs", llvm::cl::Hidden, llvm::cl::init(false),
     llvm::cl::desc("Safe C: do not record proven bounds obligations (tests "
                    "the CodeGen backstop)"));
@@ -305,16 +303,13 @@ static void widen(State &New, const State &Old) {
 //===--- Library facts
 //------------------------------------------------------===//
 //
-// A _Pre, and what Safe C knows of some C library results: comparisons read
-// over mathematical integers ('off + 4 <= n' means it with off and n as plain
-// numbers) into atoms 'X - Y <= C' or 'X - Y != C', each X and Y a parameter,
-// the result or nothing (0). A caller proves exactly the atoms of a _Pre, and
-// the callee assumes exactly them.
+// What Safe C knows of some C library results, as comparisons read over
+// mathematical integers into atoms 'X - Y <= C' or 'X - Y != C', each X and
+// Y a parameter, the result or nothing (0).
 
 struct CLeaf {
   enum Kind : uint8_t { None, Param, Result } K = None;
   unsigned Idx = 0;
-  bool operator==(const CLeaf &O) const { return K == O.K && Idx == O.Idx; }
 };
 
 /// X - Y <= C, or X - Y != C.
@@ -324,203 +319,11 @@ struct CAtom {
   bool NE = false;
 };
 
-/// One comparison as written (null for a library fact) and what it says.
+/// One comparison: what it says, as atoms.
 struct CCmp {
-  const BinaryOperator *Src = nullptr;
   llvm::SmallVector<CAtom, 2> Atoms;
 };
 using CCond = llvm::SmallVector<CCmp, 2>;
-
-enum class CErr {
-  None,
-  Form,  // not allowed in a condition
-  Shape, // more than two values, or one twice
-};
-
-class CondReader {
-  const ASTContext &Ctx;
-  const FunctionDecl *Owner;
-
-public:
-  const Expr *Bad = nullptr;
-  CErr Err = CErr::None;
-  CondReader(const ASTContext &Ctx, const FunctionDecl *Owner)
-      : Ctx(Ctx), Owner(Owner) {}
-
-  bool read(const Expr *E, CCond &Out) {
-    E = E->IgnoreParenImpCasts();
-    const auto *BO = dyn_cast<BinaryOperator>(E);
-    if (BO && BO->getOpcode() == BO_LAnd)
-      return read(BO->getLHS(), Out) && read(BO->getRHS(), Out);
-    if (!BO || !BO->isComparisonOp())
-      return fail(E, CErr::Form);
-    // A = LHS - RHS.
-    Lin A;
-    int64_t KA = 0;
-    if (!lin(BO->getLHS(), 1, A, KA) || !lin(BO->getRHS(), -1, A, KA))
-      return false;
-    if (A.empty())
-      return fail(BO, CErr::Form);
-    CCmp C;
-    C.Src = BO;
-    // Sign * A <= Bound.
-    auto Make = [&](int64_t Sign, int64_t Bound, bool NE) {
-      llvm::SmallVector<std::pair<CLeaf, int64_t>, 4> Sum;
-      for (auto &[Lf, Co] : A) {
-        const CLeaf &L = Lf;
-        auto It = llvm::find_if(Sum, [&L](auto &P) { return P.first == L; });
-        if (It == Sum.end())
-          Sum.push_back({L, Sign * Co});
-        else
-          It->second += Sign * Co;
-      }
-      CAtom At;
-      At.NE = NE;
-      for (auto &[L, Co] : Sum) {
-        if (Co == 0)
-          continue;
-        if (Co == 1 && At.X.K == CLeaf::None)
-          At.X = L;
-        else if (Co == -1 && At.Y.K == CLeaf::None)
-          At.Y = L;
-        else
-          return fail(BO, CErr::Shape);
-      }
-      if (At.X.K == CLeaf::None && At.Y.K == CLeaf::None)
-        return fail(BO, CErr::Form);
-      if (addOv(Bound, -Sign * KA, At.C))
-        return fail(BO, CErr::Form);
-      C.Atoms.push_back(At);
-      return true;
-    };
-    bool Ok = true;
-    switch (BO->getOpcode()) {
-    case BO_LT:
-      Ok = Make(1, -1, false);
-      break;
-    case BO_LE:
-      Ok = Make(1, 0, false);
-      break;
-    case BO_GT:
-      Ok = Make(-1, -1, false);
-      break;
-    case BO_GE:
-      Ok = Make(-1, 0, false);
-      break;
-    case BO_EQ:
-      Ok = Make(1, 0, false) && Make(-1, 0, false);
-      break;
-    default:
-      Ok = Make(1, 0, true);
-      break;
-    }
-    if (Ok)
-      Out.push_back(std::move(C));
-    return Ok;
-  }
-
-  /// What E names, if it is a leaf.
-  std::optional<CLeaf> leaf(const Expr *E) {
-    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
-    if (!DRE)
-      return std::nullopt;
-    const auto *P = dyn_cast<ParmVarDecl>(DRE->getDecl());
-    if (!P || P->getFunctionScopeIndex() >= Owner->getNumParams() ||
-        Owner->getParamDecl(P->getFunctionScopeIndex()) != P ||
-        !P->getType()->isIntegralOrEnumerationType() ||
-        P->getType().isVolatileQualified()) {
-      fail(E, CErr::Form);
-      return std::nullopt;
-    }
-    CLeaf L;
-    L.K = CLeaf::Param;
-    L.Idx = P->getFunctionScopeIndex();
-    return L;
-  }
-
-private:
-  using Lin = llvm::SmallVector<std::pair<CLeaf, int64_t>, 4>;
-
-  bool fail(const Expr *E, CErr R) {
-    if (Err == CErr::None) {
-      Bad = E;
-      Err = R;
-    }
-    return false;
-  }
-
-  bool lin(const Expr *E, int64_t Sign, Lin &L, int64_t &KA) {
-    E = E->IgnoreParens();
-    if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
-      switch (ICE->getCastKind()) {
-      case CK_IntegralCast:
-      case CK_LValueToRValue:
-      case CK_NoOp:
-      case CK_IntegralToBoolean:
-        return lin(ICE->getSubExpr(), Sign, L, KA);
-      default:
-        return fail(E, CErr::Form);
-      }
-    }
-    if (const auto *BO = dyn_cast<BinaryOperator>(E);
-        BO && (BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub))
-      return lin(BO->getLHS(), Sign, L, KA) &&
-             lin(BO->getRHS(), BO->getOpcode() == BO_Add ? Sign : -Sign, L, KA);
-    if (const auto *UO = dyn_cast<UnaryOperator>(E);
-        UO && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Plus))
-      return lin(UO->getSubExpr(), UO->getOpcode() == UO_Minus ? -Sign : Sign,
-                 L, KA);
-    const auto *DRE = dyn_cast<DeclRefExpr>(E);
-    if (isa<IntegerLiteral, CharacterLiteral, UnaryExprOrTypeTraitExpr>(E) ||
-        (DRE && isa<EnumConstantDecl>(DRE->getDecl()))) {
-      Expr::EvalResult R;
-      if (E->isValueDependent() || !E->EvaluateAsInt(R, Ctx))
-        return fail(E, CErr::Form);
-      llvm::APSInt V = R.Val.getInt();
-      if (V.isSigned() ? V.getSignificantBits() > 61 : V.getActiveBits() > 60)
-        return fail(E, CErr::Form);
-      if (addOv(KA, Sign * V.getExtValue(), KA))
-        return fail(E, CErr::Form);
-      return true;
-    }
-    if (auto Lf = leaf(E)) {
-      L.push_back({*Lf, Sign});
-      return true;
-    }
-    return fail(E, CErr::Form);
-  }
-};
-
-/// The declaration that states the _Pre of a function, or null.
-static const FunctionDecl *preDecl(const FunctionDecl *FD) {
-  if (FD)
-    for (const FunctionDecl *R : FD->redecls())
-      if (R->hasAttr<SafeCPreAttr>())
-        return R;
-  return nullptr;
-}
-
-/// The _Pre of a function. One that does not read was reported where it was
-/// written, and its attribute dropped.
-static CCond preOf(const ASTContext &Ctx, const FunctionDecl *FD) {
-  CCond C;
-  if (const FunctionDecl *Stated = preDecl(FD))
-    for (const auto *A : Stated->specific_attrs<SafeCPreAttr>())
-      CondReader(Ctx, Stated).read(A->getCond(), C);
-  return C;
-}
-static bool hasPre(const FunctionDecl *FD) { return preDecl(FD); }
-
-/// Every call in a body to a function with a _Pre, wherever it is written (a
-/// variable array's size inside a cast, say).
-struct PreCalls : RecursiveASTVisitor<PreCalls> {
-  llvm::SmallVector<const CallExpr *, 4> Calls;
-  bool VisitCallExpr(CallExpr *CE) {
-    if (hasPre(CE->getDirectCallee()))
-      Calls.push_back(CE);
-    return true;
-  }
-};
 
 /// Results of C library functions (static-bounds.md, "Library facts"); true
 /// for glibc, musl, picolibc and Apple's libc.
@@ -586,7 +389,6 @@ enum class OblKind {
   TermStep,
   TermAssign,
   TermFromIndexable,
-  Pre, // a call to a function with a _Pre
   // Safe C++: the checks hardened libc++ makes (and the ones CodeGen makes on
   // a const table or argv), which the optimizer removes once they are proven.
   CxxIndex,    // 'v[i]', 'table[i]', 'argv[i]': i < size
@@ -1181,8 +983,6 @@ struct Failure {
   bool LowerFails = false, UpperFails = false;
   PtrVal P;
   const Expr *Index = nullptr;
-  /// The comparison of a _Pre that failed, and its atom.
-  unsigned Cmp = 0, Atom = 0;
 };
 
 static bool isLibcDecl(const SourceManager &SM, const FunctionDecl *FD);
@@ -1489,15 +1289,11 @@ class Analyzer {
   llvm::DenseMap<const CallExpr *, VarId> CallResults;
   llvm::DenseMap<std::pair<const CallExpr *, unsigned>, VarId> CallArgs;
 
-  /// Only the calls that must prove a _Pre: the function's own bounds are
-  /// checked at run time.
-  bool PreOnly = false;
-
 public:
   Analyzer(Sema &S, const Decl *D, CFG *G)
       : S(S), Ctx(S.getASTContext()), D(D), G(G) {}
 
-  void run(bool OnlyPre);
+  void run();
 
 private:
   //===--- Variables
@@ -1886,87 +1682,6 @@ private:
     for (const CCmp &Cmp : C)
       for (const CAtom &A : Cmp.Atoms)
         assumeAtom(A, F);
-  }
-
-  /// An argument's value when the callee starts. The facts here are those
-  /// after every argument was evaluated, and C does not say in which order,
-  /// so an argument that another could have changed has no known value.
-  Term argTerm(const CallExpr *CE, unsigned I) {
-    if (I >= CE->getNumArgs())
-      return {};
-    const Expr *Arg = CE->getArg(I);
-    Expr::EvalResult R;
-    if (Arg->EvaluateAsInt(R, Ctx))
-      return evalInt(Arg);
-    const Expr *Bare = peel(Arg);
-    const auto *UO = dyn_cast<UnaryOperator>(Bare);
-    bool Inc = UO && UO->isIncrementDecrementOp();
-    if (Inc)
-      Bare = peel(UO->getSubExpr());
-    const auto *DRE = dyn_cast<DeclRefExpr>(Bare);
-    const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
-    // A call cannot change a local whose address was never taken.
-    bool Local =
-        VD && VD->hasLocalStorage() && !Col.AddressTaken.count(VD);
-    if (Inc ? !Local : writes(Arg, /*Calls=*/true))
-      return {};
-    for (const Expr *Other : CE->arguments())
-      if (Other != Arg && writes(Other, /*Calls=*/!Local))
-        return {};
-    return evalInt(Arg);
-  }
-  /// E without the nodes bounds safety wraps an argument in.
-  static const Expr *peel(const Expr *E) {
-    while (true) {
-      E = E->IgnoreParenImpCasts();
-      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
-          OVE && OVE->getSourceExpr())
-        E = OVE->getSourceExpr();
-      else if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
-        E = MSE->getWrappedExpr();
-      else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
-        E = BCE->getGuardedExpr();
-      else
-        return E;
-    }
-  }
-  /// E assigns to something itself, or (Calls) calls a function that may.
-  static bool writes(const Stmt *E, bool Calls) {
-    if (!E)
-      return false;
-    if (isa<StmtExpr>(E) || (Calls && isa<CallExpr, AtomicExpr>(E)))
-      return true;
-    if (const auto *BO = dyn_cast<BinaryOperator>(E);
-        BO && BO->isAssignmentOp())
-      return true;
-    if (const auto *UO = dyn_cast<UnaryOperator>(E);
-        UO && UO->isIncrementDecrementOp())
-      return true;
-    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
-        OVE && writes(OVE->getSourceExpr(), Calls))
-      return true;
-    return llvm::any_of(E->children(),
-                        [&](const Stmt *C) { return writes(C, Calls); });
-  }
-  bool provePre(const CallExpr *CE, Failure &F) {
-    CCond C = preOf(Ctx, CE->getDirectCallee());
-    auto Val = [&](const CLeaf &L) {
-      return L.K == CLeaf::None ? Term::cst(0) : argTerm(CE, L.Idx);
-    };
-    for (unsigned I = 0; I < C.size(); ++I)
-      for (unsigned J = 0; J < C[I].Atoms.size(); ++J) {
-        const CAtom &A = C[I].Atoms[J];
-        Term X = Val(A.X), Y = Val(A.Y);
-        bool Ok = X.Known && Y.Known &&
-                  (A.NE ? proveLE(X, Y, A.C - 1) || proveLE(Y, X, -A.C - 1)
-                        : proveLE(X, Y, A.C));
-        if (!Ok) {
-          F.Cmp = I;
-          F.Atom = J;
-          return false;
-        }
-      }
-    return true;
   }
 
   static std::string fieldKey(const FieldDecl *FD) {
@@ -4548,8 +4263,6 @@ private:
     }
     case OblKind::TermFromIndexable:
       return literalHoldsTerminator(cast<TerminatedByFromIndexableExpr>(E));
-    case OblKind::Pre:
-      return provePre(cast<CallExpr>(E), F);
     case OblKind::TermStep:
       return proveTermStep(E);
     case OblKind::CxxIndex:
@@ -4662,14 +4375,6 @@ private:
     for (const ParmVarDecl *P : getParams())
       if (auto X = intVar(P))
         addRange(*X, P->getType());
-    // Every caller proved the _Pre.
-    if (const auto *FD = dyn_cast<FunctionDecl>(D); FD && !CXX)
-      assumeCond(preOf(Ctx, FD), [&](const CLeaf &L) -> Term {
-        if (L.K != CLeaf::Param || L.Idx >= getParams().size())
-          return {};
-        auto X = intVar(getParams()[L.Idx]);
-        return X ? Term::var(*X) : Term();
-      });
     if (CXX)
       for (const ParmVarDecl *P : getParams())
         if (cxxTracked(P))
@@ -4684,12 +4389,10 @@ private:
   }
 
   void report(const Obligation &O, const Failure &F);
-  void reportPre(const CallExpr *CE, const Failure &F);
   void record();
 };
 
-void Analyzer::run(bool OnlyPre) {
-  PreOnly = OnlyPre;
+void Analyzer::run() {
   CXX = S.getLangOpts().SafeCXX && !S.getLangOpts().SafeC;
   ParentMap PM(D->getBody());
   Col.CXX = CXX;
@@ -4699,14 +4402,6 @@ void Analyzer::run(bool OnlyPre) {
   findFreshVars(D->getBody());
   findArms(D->getBody());
   findEscapes(D->getBody(), nullptr);
-  if (PreOnly)
-    Col.Obls.clear();
-  if (!CXX) {
-    PreCalls PC;
-    PC.TraverseStmt(D->getBody());
-    for (const CallExpr *CE : PC.Calls)
-      Col.Obls.push_back({CE, OblKind::Pre});
-  }
   if (Col.Obls.empty())
     return;
   for (unsigned I = 0; I < Col.Obls.size(); ++I) {
@@ -4852,15 +4547,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
       const Expr *Idx = ASE->getIdx()->IgnoreParenImpCasts();
       const auto *DRE = dyn_cast<DeclRefExpr>(Idx);
       if (DRE && isa<ParmVarDecl>(DRE->getDecl())) {
-        // A _Pre can state it when the count is a constant or a parameter.
-        const auto *FD = dyn_cast<FunctionDecl>(D);
-        if (FD && !FD->isMain() &&
-            (Num || llvm::any_of(getParams(), [&](const ParmVarDecl *P) {
-               return P->getIdentifier() && P->getName() == N;
-             })))
-          Note("bounds-note-param-pre") << I << Check << Cond;
-        else
-          Note("bounds-note-param") << I << Check << Base;
+        Note("bounds-note-param") << I << Check << Base;
         return;
       }
       Note("bounds-note-check") << Check;
@@ -4931,49 +4618,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
   case OblKind::TermFromIndexable:
     S.SafeCDiag(Loc, "bounds-term-from");
     return;
-  case OblKind::Pre:
-    return reportPre(cast<CallExpr>(E), F);
   }
-}
-
-/// The comparison that failed, with the arguments for the parameters.
-void Analyzer::reportPre(const CallExpr *CE, const Failure &F) {
-  const FunctionDecl *FD = CE->getDirectCallee();
-  CCond C = preOf(Ctx, FD);
-  if (F.Cmp >= C.size())
-    return;
-  auto Simple = [](StringRef T) {
-    return T.find_first_of(" +*/%<>=!&|^?:,") == StringRef::npos ||
-           (T.contains("->") && !T.contains(' '));
-  };
-  std::function<std::string(const Expr *, bool)> Go = [&](const Expr *E,
-                                                          bool Negate) {
-    E = E->IgnoreParenImpCasts();
-    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
-      BinaryOperatorKind Op = BO->getOpcode();
-      if (Negate)
-        Op = BinaryOperator::negateComparisonOp(Op);
-      return Go(BO->getLHS(), false) + " " +
-             BinaryOperator::getOpcodeStr(Op).str() + " " +
-             Go(BO->getRHS(), false);
-    }
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-      if (const auto *P = dyn_cast<ParmVarDecl>(DRE->getDecl());
-          P && P->getFunctionScopeIndex() < CE->getNumArgs()) {
-        std::string T =
-            text(CE->getArg(P->getFunctionScopeIndex())->IgnoreImpCasts());
-        return Simple(T) ? T : "(" + T + ")";
-      }
-    return text(E);
-  };
-  const BinaryOperator *Src = C[F.Cmp].Src;
-  S.SafeCDiag(CE->getExprLoc(), "pre-unproven") << Go(Src, false) << FD;
-  S.SafeCDiag(Src->getExprLoc(), "pre-note");
-  // With arithmetic in it, the comparison as an 'if' could wrap.
-  if (isa<DeclRefExpr, IntegerLiteral>(Src->getLHS()->IgnoreParenImpCasts()) &&
-      isa<DeclRefExpr, IntegerLiteral>(Src->getRHS()->IgnoreParenImpCasts()))
-    S.SafeCDiag(CE->getExprLoc(), "bounds-note-check")
-        << ("if (" + Go(Src, true) + ") return -1;");
 }
 
 void Analyzer::record() {
@@ -4984,14 +4629,6 @@ void Analyzer::record() {
     if (!Done.insert(O.E).second)
       continue;
     auto It = Verdict.find(O.E);
-    // CodeGen makes no check for a _Pre: a call that does not prove it is an
-    // error, and in __unsafe code the caller answers for it.
-    if (O.Kind == OblKind::Pre) {
-      if ((It == Verdict.end() || !It->second) &&
-          !SM.isInSystemHeader(O.E->getExprLoc()))
-        reportPre(cast<CallExpr>(O.E), Failures.lookup(O.E));
-      continue;
-    }
     if (It != Verdict.end() && It->second) {
       if (!SafeCBoundsDropProofs)
         Ctx.SafeCBoundsVerdicts[O.E] = ASTContext::SafeCBoundsVerdict::Proven;
@@ -5013,13 +4650,5 @@ void clang::checkSafeCStaticBounds(Sema &S, const Decl *D,
   if (!D->getBody())
     return;
   // Without a CFG nothing is proven: every obligation is reported.
-  Analyzer(S, D, AC.getCFG()).run(/*OnlyPre=*/S.getLangOpts().SafeC &&
-                                  !safec::boundsProven(D));
-}
-
-bool clang::safeCCallsPre(const Decl *D) {
-  PreCalls PC;
-  if (D->getBody())
-    PC.TraverseStmt(D->getBody());
-  return !PC.Calls.empty();
+  Analyzer(S, D, AC.getCFG()).run();
 }

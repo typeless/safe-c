@@ -2334,6 +2334,12 @@ public:
   /// it; no if it is in __unsafe code; for a check the prover never saw, an
   /// error (a compiler bug) and yes.
   bool safeCSkipBoundsCheck();
+  /// In a function whose bounds are proven, with the null check on, whether the
+  /// access \p E, a subscript of a pointer with bounds that the prover proved,
+  /// tests the pointer's lower bound for null instead of the element's address:
+  /// a lower bound that is not null, with the element inside the bounds, makes
+  /// an address that is not null.
+  bool safeCNullTestsLowerBound(const ArraySubscriptExpr *E);
 
 private:
   /// Terminate funclets keyed by parent funclet pad.
