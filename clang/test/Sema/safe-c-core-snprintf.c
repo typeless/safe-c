@@ -27,6 +27,15 @@ int open_written(int k) {
   return remove(tmp);
 }
 
+void unknown(void);
+int remove_after_call(int k) {
+  char tmp[16];
+  if (snprintf(tmp, sizeof tmp, "%d", k) < 0)
+    return -1;
+  unknown();
+  return remove(tmp);
+}
+
 int open_unguarded(int k) {
   char tmp[16];
   snprintf(tmp, sizeof tmp, "%d", k);
