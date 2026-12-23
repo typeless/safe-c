@@ -23,6 +23,7 @@
 namespace clang {
 
 class AnalysisDeclContext;
+class CallExpr;
 class Decl;
 class Expr;
 class FieldDecl;
@@ -145,6 +146,10 @@ struct NullabilitySafetyOptions {
   /// region (recorded by Sema; the pragma state is gone by the time the TU is
   /// analyzed). May be null.
   const llvm::SmallPtrSetImpl<const Decl *> *AssumeNonnullDefs = nullptr;
+  /// -fsafe-c: whether a location is inside an __unsafe region (recorded by
+  /// Sema). Its casts can hide what an argument points to, so a call there is
+  /// not read by the types of the arguments its _Writes names. May be null.
+  llvm::function_ref<bool(SourceLocation)> InUnsafeRegion;
 
   static NullabilitySafetyOptions fromLangOptions(const LangOptions &LO);
 };
@@ -166,6 +171,31 @@ bool hasExplicitNullabilityAnnotations(const Decl *D);
 /// annotated API is checked in its unannotated callers.
 bool isNullabilitySafetyOptedIn(const Decl *D,
                                 const NullabilitySafetyOptions &Options);
+
+/// Whether \p Ty is explicitly _Nonnull.
+bool isNonnullType(QualType Ty);
+
+/// Whether the nonnull default holds the callers of \p Callee to pass a
+/// non-null pointer for its unannotated parameter \p Index: the default is
+/// nonnull, \p Callee is not a lambda's call operator and neither it nor its
+/// canonical declaration is in a system header, the parameter has no null
+/// default argument, and the definition, if this TU has it, does not test the
+/// parameter against null. \p Summaries may be null.
+bool paramNonnullByDefault(const FunctionDecl *Callee, unsigned Index,
+                           const NullabilitySafetyOptions &Options,
+                           const NullabilitySafetySummaries *Summaries);
+
+/// Whether the unannotated pointer type \p Ty of the return or field \p D
+/// means _Nonnull: the default is nonnull, \p D is outside system headers and
+/// is not a lambda's call operator. Locals carry no declared nullability.
+bool unannotatedMeansNonnull(QualType Ty, const Decl *D,
+                             const NullabilitySafetyOptions &Options);
+
+/// Whether \p CE calls a C library function that returns null on failure or
+/// not-found (malloc, fopen, getenv, strchr, ...) and \p Options holds such
+/// results nullable, whatever their declarations say.
+bool libcReturnsNullable(const CallExpr *CE,
+                         const NullabilitySafetyOptions &Options);
 
 const Decl *getNullabilitySafetyDefinition(const Decl *D);
 

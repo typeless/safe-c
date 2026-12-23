@@ -230,7 +230,7 @@ __bounds_proven void buf_put_after_call(struct tbuf *b, char c) {
   if (!b->p || b->len >= b->cap)
     return;
   touch_tbuf(b);
-  b->p[b->len] = c; // expected-error {{Safe C cannot prove 'b->len < b->cap' for 'b->p[b->len]'}} expected-note {{}}
+  b->p[b->len] = c; // expected-error {{Safe C cannot prove 'b->len < b->cap' for 'b->p[b->len]'}} expected-note {{}} expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
 }
 
 // A size_t store may write a size_t field.
