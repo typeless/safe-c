@@ -126,6 +126,13 @@ Functions:
           Kind: counted_by
           Level: 0
           BoundedBy: "$1"
+  - Name: strftime
+    Parameters:
+      - Position: 0
+        BoundsSafety:
+          Kind: counted_by
+          Level: 0
+          BoundedBy: "$1"
   - Name: fread
     Parameters:
       - Position: 0

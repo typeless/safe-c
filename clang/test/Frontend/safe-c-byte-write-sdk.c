@@ -26,7 +26,7 @@ void f(struct H *h, struct H *other, struct Bytes *b, long *raw, int fd) {
   bcopy(raw, h, sizeof *h);         // expected-error {{copying 'long' into 'struct H'}}
   (void)read(fd, h, sizeof *h);     // expected-error {{reading bytes into 'struct H', which holds pointers}}
 #ifdef __APPLE__
-  arc4random_buf(h, sizeof *h);     // expected-error {{reading bytes into 'struct H', which holds pointers}}
+  arc4random_buf(h, sizeof *h);     // expected-error {{lets 'arc4random_buf' write any bytes into it, which can forge a pointer}}
 #endif
   my_free(other); // freed, not written: no byte-write error
   free(h);

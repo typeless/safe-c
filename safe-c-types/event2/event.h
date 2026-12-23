@@ -8,6 +8,7 @@
 // until the event is freed, which no annotation here can tie to the event.
 // event_base_loopexit is left out too: :838 does not say whether tv is
 // copied or kept.
+#pragma once
 #include_next <event2/event.h>
 #pragma clang safe_c types
 

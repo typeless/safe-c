@@ -3,6 +3,7 @@
    and leaves ic null. Line numbers are FFmpeg 9.0's libavformat/avformat.h. */
 /* The types files avformat.h reaches are included first, from here (see
    libavcodec/avcodec.h for why). */
+#pragma once
 #include <libavcodec/avcodec.h>
 #include <libavcodec/packet.h>
 #include <libavutil/frame.h>

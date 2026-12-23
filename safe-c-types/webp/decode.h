@@ -5,6 +5,7 @@
    variants (they return their output_buffer argument, not a borrow of the
    first pointer), WebPDecodeYUV (u and v are borrows of the Y buffer that
    WebPFree must not be given), and the advanced WebPDecoderConfig API. */
+#pragma once
 #include <webp/types.h>
 #include_next <webp/decode.h>
 #pragma clang safe_c types

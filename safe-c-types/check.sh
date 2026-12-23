@@ -26,7 +26,7 @@ for f in "$H"/tests/*.c; do
     F=$(pkg-config --cflags $P | sed 's/-I/-isystem /g'); L=$(pkg-config --libs $P)
   fi
   n=$((n + 1)); exe=$T/$(basename "$f" .c)
-  if ! "$CC" -fsafe-c $SDK -I "$H" $F "$f" $L -o "$exe" 2>"$exe.build"; then
+  if ! "$CC" -fsafe-c -fsafe-c-bounds=runtime $SDK -I "$H" $F "$f" $L -o "$exe" 2>"$exe.build"; then
     echo "FAIL $(basename "$f"): does not build"; sed 's/^/  /' "$exe.build" | head -5; bad=1; continue
   fi
   "$exe" >"$exe.out" 2>"$exe.err"; st=$?
@@ -35,6 +35,10 @@ for f in "$H"/tests/*.c; do
   else
     [ $st = 0 ] || { echo "FAIL $(basename "$f"): exit $st"; cat "$exe.err" | head -3; bad=1; }
   fi
+done
+for h in $(find "$H" -name '*.h' | sort); do
+  grep -qE '^#pragma once|^#ifndef SAFEC_TYPES_' "$h" ||
+    { echo "FAIL ${h#$H/}: no '#pragma once' or SAFEC_TYPES_ guard, so a second include restates it"; bad=1; }
 done
 # A glob that matches nothing would check nothing.
 [ $n -ge 3 ] || { echo "only $n programs found (zlib alone has 3)"; bad=1; }

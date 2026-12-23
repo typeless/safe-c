@@ -444,6 +444,24 @@ set(llvm_libc_wrapper_files
   llvm_libc_wrappers/time.h
 )
 
+set(safe_c_libc_files
+  safe-c-libc/_ctermid.h
+  safe-c-libc/_ctype.h
+  safe-c-libc/_strings.h
+  safe-c-libc/ctype.h
+  safe-c-libc/errno.h
+  safe-c-libc/safe-c-free.h
+  safe-c-libc/stdio.h
+  safe-c-libc/stdlib.h
+  safe-c-libc/string.h
+  safe-c-libc/strings.h
+  safe-c-libc/time.h
+  )
+
+set(safe_c_libc_sys_files
+  safe-c-libc/sys/errno.h
+  )
+
 set(zos_wrapper_files
   zos_wrappers/builtins.h
   zos_wrappers/grp.h
@@ -507,7 +525,8 @@ foreach( f ${files} ${cuda_wrapper_files} ${cuda_wrapper_bits_files}
            ${cuda_wrapper_utility_files} ${ppc_wrapper_files} ${openmp_wrapper_files}
            ${zos_wrapper_files} ${hlsl_files} ${llvm_libc_wrapper_files}
            ${llvm_offload_wrapper_files} ${gpu_hip_wrapper_files}
-           ${swift_bridging_files})
+           ${swift_bridging_files} ${safe_c_libc_files}
+           ${safe_c_libc_sys_files})
   copy_header_to_output_dir(${CMAKE_CURRENT_SOURCE_DIR} ${f})
 endforeach( f )
 
@@ -688,6 +707,16 @@ install(
 install(
   FILES ${llvm_libc_wrapper_files}
   DESTINATION ${header_install_dir}/llvm_libc_wrappers
+  COMPONENT clang-resource-headers)
+
+install(
+  FILES ${safe_c_libc_files}
+  DESTINATION ${header_install_dir}/safe-c-libc
+  COMPONENT clang-resource-headers)
+
+install(
+  FILES ${safe_c_libc_sys_files}
+  DESTINATION ${header_install_dir}/safe-c-libc/sys
   COMPONENT clang-resource-headers)
 
 install(

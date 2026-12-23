@@ -1,5 +1,6 @@
 /* FFmpeg's packets: made by av_packet_alloc, freed by av_packet_free(&p),
    which leaves p null. */
+#pragma once
 #include_next <libavcodec/packet.h>
 #pragma clang safe_c types
 

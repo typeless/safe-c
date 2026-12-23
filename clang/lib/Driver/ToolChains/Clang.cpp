@@ -1038,6 +1038,17 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
     }
   }
 
+  if (Args.hasFlag(options::OPT_fsafe_c, options::OPT_fno_safe_c, false)) {
+    // Every Safe C annotation comes from safec.h (which pulls in ptrcheck.h);
+    // Safe C code should not need to include it.
+    // By full path: -include searches the current directory first, so a
+    // project's own (vendored or unrelated) safec.h would be used instead.
+    SmallString<128> SafeCHeader(D.ResourceDir);
+    llvm::sys::path::append(SafeCHeader, "include", "safec.h");
+    CmdArgs.push_back("-include");
+    CmdArgs.push_back(Args.MakeArgString(SafeCHeader));
+  }
+
   bool RenderedImplicitInclude = false;
   for (const Arg *A : Args.filtered(options::OPT_clang_i_Group)) {
     if (A->getOption().matches(options::OPT_include) &&
@@ -1152,6 +1163,12 @@ void Clang::AddPreprocessingOptions(Compilation &C, const JobAction &JA,
   // CPATH - included following the user specified includes (but prior to
   // builtin and standard includes).
   addDirectoryList(Args, CmdArgs, "-I", "CPATH");
+  if (Args.hasFlag(options::OPT_fsafe_c, options::OPT_fno_safe_c, false)) {
+    SmallString<128> SafeCLibcTypes(D.ResourceDir);
+    llvm::sys::path::append(SafeCLibcTypes, "include", "safe-c-libc");
+    CmdArgs.push_back("-I");
+    CmdArgs.push_back(Args.MakeArgString(SafeCLibcTypes));
+  }
   // C_INCLUDE_PATH - system includes enabled when compiling C.
   addDirectoryList(Args, CmdArgs, "-c-isystem", "C_INCLUDE_PATH");
   // CPLUS_INCLUDE_PATH - system includes enabled when compiling C++.
@@ -8675,14 +8692,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &Job,
 
   if (SafeC) {
     CmdArgs.push_back("-fsafe-c");
-    // Every Safe C annotation comes from safec.h (which pulls in ptrcheck.h);
-    // Safe C code should not need to include it.
-    // By full path: -include searches the current directory first, so a
-    // project's own (vendored or unrelated) safec.h would be used instead.
-    SmallString<128> SafeCHeader(D.ResourceDir);
-    llvm::sys::path::append(SafeCHeader, "include", "safec.h");
-    CmdArgs.push_back("-include");
-    CmdArgs.push_back(Args.MakeArgString(SafeCHeader));
+    Args.AddLastArg(CmdArgs, options::OPT_fsafe_c_bounds_EQ);
     // libc's _FORTIFY_SOURCE macros replace memcpy and friends with
     // __builtin___*_chk calls, which skip the bounds-annotated prototypes:
     // Safe C's own check would never run, only libc's (when fortify is on).
