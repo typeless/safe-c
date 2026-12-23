@@ -65,7 +65,13 @@ typedef struct {
     uint8_t buffers[(1 << HEATSHRINK_DECODER_WINDOW_BITS(_))
         + HEATSHRINK_DECODER_INPUT_BUFFER_SIZE(_)];
 #endif
-} heatshrink_decoder;
+}
+#if !HEATSHRINK_DYNAMIC_ALLOC
+/* Safe C: the input bytes are buffers[input_index..input_size). */
+_Invariant(input_index <= input_size &&
+           input_size <= HEATSHRINK_STATIC_INPUT_BUFFER_SIZE)
+#endif
+heatshrink_decoder;
 
 #if HEATSHRINK_DYNAMIC_ALLOC
 /* Allocate a decoder with an input buffer of INPUT_BUFFER_SIZE bytes,

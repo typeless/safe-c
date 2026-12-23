@@ -21,6 +21,14 @@ ulimit -s 65520
 "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
+# heatshrink and minmea build with proven bounds (no checks at run time);
+# each run.sh tests that build against the original.
+for f in heatshrink_decoder heatshrink_encoder; do
+  "$safec" -fsafe-c -fsafe-c-bounds=proven -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -I"$here/heatshrink" "$here/heatshrink/$f.c" || { echo "$f.c: static bounds errors"; fail=1; }
+done
+r=$(SAFEC="$safec" bash "$here/heatshrink/run.sh" 100 2>&1) && echo "$r" || { echo "heatshrink: FAILED $r"; fail=1; }
+"$safec" -fsafe-c -fsafe-c-bounds=proven -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -I"$here/minmea" "$here/minmea/minmea.c" || { echo "minmea.c: static bounds errors"; fail=1; }
+r=$(SAFEC="$safec" bash "$here/minmea/run.sh" 2000 2>&1) && echo "$r" || { echo "minmea: FAILED $r"; fail=1; }
 for t in "$here"/../../safe-c-std/tests/*.c "$here"/../../safe-c-std/programs/*.c; do
   "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$t" || { echo "$t: ownership errors"; fail=1; }
 done
@@ -100,8 +108,15 @@ for spec in "${configs[@]}"; do
   run "$name" "$cc" $(ls "$port"/tests/*.c | grep -vE 'utils_tests|json_patch|unity_setup')
   port=$here/jsmn; label=jsmn; lib=
   run "$name" "${cc/-mllvm -safe-c-ownership=false /}" "$port"/test/tests.c # ownership on
-  # test.c reads lz4.c and lz4.h from its own directory
+  # test.c reads lz4.c and lz4.h from its own directory. Under Safe C, lz4.c
+  # is built with proven bounds: an access it cannot prove fails the build.
   port=$here/lz4; label=lz4; lib=$port/lz4.c
+  if [ "$name" = safec ]; then
+    lib=$out/lz4-static.o
+    # shellcheck disable=SC2086
+    $cc -fsafe-c-bounds=proven -c -o "$lib" "$port/lz4.c" 2>"$out/lz4-static.log" ||
+      { echo "  FAIL lz4 static build: $out/lz4-static.log"; fail=1; }
+  fi
   run "$name" "$cc" "$port"/test.c
   run_inih "$name" "${cc/-mllvm -safe-c-ownership=false /}" # ownership on
   # tests.c runs every suite in one program and exits 1 if any check failed. The
