@@ -12,6 +12,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -176,8 +177,15 @@ static bool stepInto(QualType &T, bool *ByValue = nullptr) {
   return true;
 }
 
+static std::string typeName(QualType T) {
+  PrintingPolicy Policy{LangOptions()};
+  Policy.AnonymousTagNameStyle =
+      llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
+  return T.getCanonicalType().getAsString(Policy);
+}
+
 void Signature::addType(QualType T) {
-  Out += T.getCanonicalType().getAsString() + promise(Ctx, T);
+  Out += typeName(T) + promise(Ctx, T);
   if (auto N = T->getNullability())
     Out += "|null" + std::to_string(int(*N));
   if (!Opaque)
@@ -664,6 +672,63 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
   return FA == A->field_end() && FB == B->field_end();
 }
 
+bool isWrittenByLibrary(const ASTContext &Ctx, const ValueDecl *D) {
+  return Ctx.getSourceManager().isInSystemHeader(D->getLocation()) ||
+         llvm::any_of(
+             D->specific_attrs<AnnotateAttr>(), [](const AnnotateAttr *A) {
+               return !A->isInherited() && A->getAnnotation() == "safec_types";
+             });
+}
+
+bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D) {
+  if (D->isImplicit()) {
+    const auto *FD = dyn_cast<FunctionDecl>(D);
+    return FD && FD->getBuiltinID() &&
+           Ctx.BuiltinInfo.isPredefinedLibFunction(FD->getBuiltinID());
+  }
+  return isWrittenByLibrary(Ctx, D);
+}
+
+bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD) {
+  return FD && llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+           return isLibraryDeclaration(Ctx, R);
+         });
+}
+
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
+  // A terminated array is not any bytes: one of them is the terminator.
+  if (T->getAs<ValueTerminatedType>())
+    return false;
+  T = Ctx.getCanonicalType(T).getUnqualifiedType();
+  // Types whose values are fewer than their bytes, as 'bool'.
+  if (const auto *ED = T->getAsEnumDecl())
+    return !T->isIncompleteType() &&
+           isPlainData(Ctx, ED->getIntegerType(), VoidIsPlain);
+  if (const auto *BT = T->getAs<BitIntType>())
+    if (BT->getNumBits() % 8)
+      return false;
+  if (const auto *AT = T->getAs<AtomicType>())
+    return isPlainData(Ctx, AT->getValueType(), VoidIsPlain);
+  if (T->isVoidType())
+    return VoidIsPlain;
+  if (T->isPointerType() || T->isBlockPointerType() ||
+      T->isObjCObjectPointerType() || T->isFunctionType() || T->isBooleanType())
+    return false;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
+  if (const auto *RD = T->getAsRecordDecl()) {
+    const RecordDecl *Def = RD->getDefinition();
+    if (!Def)
+      return false;
+    for (const FieldDecl *F : Def->fields())
+      if (!isPlainData(Ctx, F->getType(), VoidIsPlain))
+        return false;
+    return true;
+  }
+  // Integers, enums, floating point, complex and vector values.
+  return true;
+}
+
 llvm::StringRef libName(llvm::StringRef N) {
   if (N.consume_front("__builtin_"))
     N.consume_front("___");
@@ -774,8 +839,7 @@ bool returnsOwner(const FunctionDecl *F) {
         return true;
   }
   // The table is for the C library only: a program's own 'malloc' is its own.
-  SourceManager &SM = F->getASTContext().getSourceManager();
-  if (!F->getBuiltinID() && !SM.isInSystemHeader(F->getLocation()))
+  if (!F->getBuiltinID() && !isLibraryFunction(F->getASTContext(), F))
     return false;
   Lib K = libraryContract(F->getName());
   return K == Lib::Owner || K == Lib::ZeroedOwner || K == Lib::Reallocs;

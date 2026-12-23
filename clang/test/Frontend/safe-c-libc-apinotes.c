@@ -8,10 +8,13 @@
 
 //--- include/stdio.h
 typedef struct __file FILE;
+extern FILE *stdout;
+extern FILE *stderr;
 typedef unsigned long size_t;
+typedef long fpos_t;
 char *fgets(char *, int, FILE *);
 size_t fread(void *, size_t, size_t, FILE *);
-int fgetpos(FILE *, long *);
+int fgetpos(FILE *, fpos_t *);
 
 //--- t.c
 #include <stdio.h>
