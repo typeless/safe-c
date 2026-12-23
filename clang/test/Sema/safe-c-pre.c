@@ -57,7 +57,8 @@ unsigned near_max(const unsigned char *__counted_by(n) p, unsigned long n,
                   unsigned long off) {
   if (off + 4 > n) // wraps when off is near the largest value
     return 0;
-  return rd32(p, n, off); // expected-error {{cannot prove 'off + 4 <= n', which 'rd32' requires of every caller}}
+  return rd32(p, n, off); // expected-error {{cannot prove 'off + 4 <= n', which 'rd32' requires of every caller}} \
+                          // expected-note {{for example: if (n < 4 || off > n - 4) return -1;}}
 }
 // The value checked is not the value passed.
 int stale(const int *__counted_by(n) p, int n, int i) {

@@ -2692,6 +2692,20 @@ void CodeGenFunction::EmitVariablyModifiedType(QualType type) {
                 SEType->isSignedIntegerType()
                     ? Builder.CreateICmpSGT(size, Zero)
                     : Builder.CreateICmpUGT(size, Zero);
+            if (getLangOpts().SafeC) {
+              QualType Element = vat->getElementType();
+              const uint64_t ElementBytes =
+                  getContext().getAsVariableArrayType(Element)
+                      ? 1
+                      : getContext().getTypeSizeInChars(Element).getQuantity();
+              const uint64_t Most =
+                  (uint64_t(1) << 61) / std::max<uint64_t>(ElementBytes, 1);
+              if (llvm::isUIntN(size->getType()->getIntegerBitWidth(), Most))
+                CheckCondition = Builder.CreateAnd(
+                    CheckCondition,
+                    Builder.CreateICmpULE(
+                        size, llvm::ConstantInt::get(size->getType(), Most)));
+            }
             llvm::Constant *StaticArgs[] = {
                 EmitCheckSourceLocation(sizeExpr->getBeginLoc()),
                 EmitCheckTypeDescriptor(SEType)};

@@ -4187,7 +4187,6 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
         case Builtin::BIcalloc:
         case Builtin::BI__builtin_malloc:
         case Builtin::BI__builtin_calloc:
-          // Zeroed (Safe C zeroes malloc's memory too).
           if (!RefusedIncomplete(D))
             checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
           return;
@@ -4231,7 +4230,6 @@ void Sema::checkSafeCVoidPointerConversion(const Expr *Src, QualType DestTy,
               SafeCDiag(CE->getExprLoc(), "alloc-pointers") << FD << D;
               noteSafeCInvariantBytes(*this, CE->getExprLoc(), D);
             } else {
-              // Safe C's own alloc_size functions return zeroed memory.
               checkSafeCInvariantZero(*this, CE->getExprLoc(), D);
             }
             return;
