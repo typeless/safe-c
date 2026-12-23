@@ -4088,6 +4088,10 @@ static void NullabilitySafetyTUAnalysis(Sema &S, TranslationUnitDecl *TU,
   NullabilitySafetyOptions Options =
       NullabilitySafetyOptions::fromLangOptions(S.getLangOpts());
   Options.AssumeNonnullDefs = &S.NullabilitySafetyAssumeNonnullDefs;
+  auto InUnsafeRegion = [&S](SourceLocation Loc) {
+    return S.isInSafeCUnsafeRegion(Loc);
+  };
+  Options.InUnsafeRegion = InUnsafeRegion;
   runNullabilitySafetyOnTU(TU, Reporter, Options, [&](const Decl *Def) {
     if (OnlyCleanBodies && !S.safeC().flowChecked(S, Def))
       return false;

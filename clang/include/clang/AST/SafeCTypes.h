@@ -218,7 +218,7 @@ struct GlobalObject {
 /// The object E is the address of, as '&count' or '&state.inner.n'.
 std::optional<GlobalObject> globalObject(const Expr *E);
 /// What a call writes through an argument written as \p AsWritten: the pointee
-/// or element type, or null when it is const or the argument is neither a
+/// or element type, without 'const', or null when the argument is neither a
 /// pointer nor an array. The address of a field inside a struct with an
 /// _Invariant gives that struct, whose invariant the write must keep.
 QualType writtenPointee(const Expr *AsWritten);

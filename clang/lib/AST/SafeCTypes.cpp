@@ -841,8 +841,7 @@ QualType writtenPointee(const Expr *E) {
       : AsWritten->isArrayType()
           ? QualType(AsWritten->getPointeeOrArrayElementType(), 0)
           : QualType();
-  if (Pointee.isNull() || Pointee.isConstQualified())
-    return QualType();
+  Pointee.removeLocalConst();
   return Pointee;
 }
 
