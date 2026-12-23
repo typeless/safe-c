@@ -776,26 +776,31 @@ bool isWritesAtom(const Expr *E) {
           Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero);
 }
 
-Writes writes(const FunctionProtoType *FPT) {
-  Writes W = Writes::Unknown;
-  if (!FPT)
-    return W;
-  std::function<void(const Expr *)> Read = [&](const Expr *E) {
+/// Calls Read with each _Writes of FPT's contract.
+static void forEachWrites(const FunctionProtoType *FPT,
+                          llvm::function_ref<void(const CallExpr *)> Read) {
+  std::function<void(const Expr *)> Split = [&](const Expr *E) {
     E = E->IgnoreParens();
     if (const auto *BO = dyn_cast<BinaryOperator>(E);
         BO && BO->getOpcode() == BO_LAnd) {
-      Read(BO->getLHS());
-      Read(BO->getRHS());
-      return;
+      Split(BO->getLHS());
+      Split(BO->getRHS());
+    } else if (isWritesAtom(E)) {
+      Read(cast<CallExpr>(E));
     }
-    if (!isWritesAtom(E))
-      return;
-    W = cast<CallExpr>(E)->getNumArgs() || W == Writes::Args ? Writes::Args
-                                                             : Writes::Nothing;
   };
-  for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
-    Read(C);
-  return W;
+  if (FPT)
+    for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+      Split(C);
+}
+
+bool writesNothing(const FunctionProtoType *FPT) {
+  bool Has = false, Names = false;
+  forEachWrites(FPT, [&](const CallExpr *Writes) {
+    Has = true;
+    Names |= Writes->getNumArgs() != 0;
+  });
+  return Has && !Names;
 }
 
 std::optional<GlobalObject> globalObject(const Expr *E) {
@@ -846,29 +851,20 @@ QualType writtenPointee(const Expr *E) {
   return Pointee;
 }
 
-std::optional<llvm::SmallVector<const Expr *, 2>>
-writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
-                 ASTContext &Ctx) {
-  std::optional<llvm::SmallVector<const Expr *, 2>> Named;
-  bool Readable = true;
-  std::function<void(const Expr *)> Split = [&](const Expr *E) {
-    E = E->IgnoreParens();
-    if (const auto *BO = dyn_cast<BinaryOperator>(E);
-        BO && BO->getOpcode() == BO_LAnd) {
-      Split(BO->getLHS());
-      Split(BO->getRHS());
-      return;
-    }
-    if (!isWritesAtom(E))
-      return;
-    if (!Named)
-      Named.emplace();
-    for (const Expr *P : cast<CallExpr>(E)->arguments()) {
+std::optional<llvm::SmallVector<CallEffect, 2>>
+callEffects(const CallExpr *CE, const FunctionProtoType *FPT, ASTContext &Ctx) {
+  llvm::SmallVector<CallEffect, 2> Effects;
+  bool Has = false, Readable = true;
+  forEachWrites(FPT, [&](const CallExpr *Writes) {
+    Has = true;
+    const bool Zeros =
+        Writes->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
+    for (const Expr *P : Writes->arguments()) {
       const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
       if (const auto *Global =
               DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
           (Global && Global->hasGlobalStorage()) || globalObject(P)) {
-        Named->push_back(P);
+        Effects.push_back({P, std::nullopt, Zeros});
         continue;
       }
       const auto *PVD = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
@@ -876,17 +872,15 @@ writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
         Readable = false;
         return;
       }
-      const Expr *Arg = CE->getArg(PVD->getFunctionScopeIndex());
+      const unsigned I = PVD->getFunctionScopeIndex();
+      const Expr *Arg = CE->getArg(I);
       if (!Arg->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull))
-        Named->push_back(Arg);
+        Effects.push_back({Arg, I, Zeros});
     }
-  };
-  if (FPT)
-    for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
-      Split(C);
-  if (!Readable)
+  });
+  if (!Has || !Readable)
     return std::nullopt;
-  return Named;
+  return Effects;
 }
 
 bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {

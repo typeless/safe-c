@@ -1030,18 +1030,24 @@ private:
     return op(Arith::Add, Ctx.getPointerType(L.Type.getUnqualifiedType()),
               std::move(Base), sizeConstant(L.Offset), Src);
   }
+  /// The row of a construct that only writes the object at A.
+  static EffectRow writesObject(Operand A, ObjectWrite When) {
+    return OnlyEffects{{WritesObject{std::move(A), When}},
+                       AssumeSource::LibraryFact};
+  }
   /// The object of type T at Dst gets the scalar objects of the one at Src.
   void copyLeaves(Operand Dst, Operand Src, QualType T, const Stmt *Construct,
                   QualType Within) {
     llvm::SmallVector<Leaf, 8> Ls;
     if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
-      CallWrites Writes = WritesAny{};
+      EffectRow Row = AnyEffect{};
       if (!S.isInSafeCUnsafeRegion(Construct->getBeginLoc()))
-        Writes = WritesArgs{{T}, AssumeSource::LibraryFact};
+        Row = OnlyEffects{{WritesTarget{Dst, T, /*Zeros=*/false}},
+                          AssumeSource::LibraryFact};
       emit(Call{newReg(src(Construct)),
                 Unknown{Construct},
                 {Dst, Src},
-                std::move(Writes)});
+                std::move(Row)});
       return;
     }
     for (const Leaf &L : Ls) {
@@ -1057,7 +1063,7 @@ private:
       emit(Call{newReg(src(Construct)),
                 Unknown{Construct},
                 {},
-                WritesObject{A, ObjectWrite::Always}});
+                writesObject(A, ObjectWrite::Always)});
       return;
     }
     for (const Leaf &L : Ls) {
@@ -1070,7 +1076,7 @@ private:
     llvm::SmallVector<Leaf, 8> Ls;
     if (!leaves(T, 0, UnionLeaves::Refused, Ls)) {
       emit(Call{
-          newReg(Src), Unknown{Src}, {}, WritesObject{A, ObjectWrite::Always}});
+          newReg(Src), Unknown{Src}, {}, writesObject(A, ObjectWrite::Always)});
       return;
     }
     for (const Leaf &L : Ls) {
@@ -1299,7 +1305,7 @@ private:
       emit(Call{newReg(src(ILE)),
                 Unknown{ILE},
                 {},
-                WritesObject{A, ObjectWrite::IfEscaped}});
+                writesObject(A, ObjectWrite::IfEscaped)});
     if (Static || !safeCInvariantIn(Ctx, ILE->getType()))
       return;
     auto ZeroBreaks = [&](QualType ET) {
@@ -1336,7 +1342,7 @@ private:
       emit(Call{R,
                 Unknown{Init},
                 {std::move(V)},
-                WritesObject{Base, ObjectWrite::Always}});
+                writesObject(Base, ObjectWrite::Always)});
       return;
     }
     lowerInto(fieldAddress(Base, FD, src(Init)), FD->getType(), Init, Static);
@@ -1702,7 +1708,10 @@ private:
                Bytes && E->getType()->isSinglePointerType())
         N = sizeConstant(Bytes);
       Reg R = newReg(src(E));
-      emit(Call{R, Unknown{E}, {std::move(P)}, WritesNothing{}});
+      emit(Call{R,
+                Unknown{E},
+                {std::move(P)},
+                OnlyEffects{{}, AssumeSource::Unsafe}});
       if (N)
         emit(Assume{InBounds{R, std::move(*N)}, AssumeSource::Unsafe});
       return R;
@@ -1736,8 +1745,8 @@ private:
       emit(Call{R,
                 Unknown{E},
                 std::move(Args),
-                WritesArgs{{}, AssumeSource::StringLength},
-                {ArgUse{ArgStores::None, ArgAddress::Returned}}});
+                OnlyEffects{{}, AssumeSource::StringLength},
+                {ArgAddress::Returned}});
       return R;
     }
     if (const auto *BE = dyn_cast<BlockExpr>(E)) {
@@ -3148,41 +3157,20 @@ private:
         Builtin == Builtin::BI__builtin_alloca_with_align ||
         Builtin == Builtin::BI__builtin_alloca_with_align_uninitialized;
     Reg R = newReg(src(CE));
-    CallWrites Writes = WritesAny{};
-    AssumeSource Believed = FD && safec::isWrittenByLibrary(Ctx, FD)
-                                ? AssumeSource::LibraryFact
-                                : AssumeSource::PostAfterCall;
-    if (OnStack) {
-      Writes = WritesNothing{};
-    } else if (safec::writes(FPT) == safec::Writes::Nothing) {
-      Writes = WritesArgs{{}, Believed};
-    } else if (FPT && !S.isInSafeCUnsafeRegion(CE->getBeginLoc())) {
-      std::optional<llvm::SmallVector<const Expr *, 2>> Named =
-          safec::writtenArguments(CE, FPT, Ctx);
-      if (Named) {
-        WritesArgs Written{{}, Believed};
-        for (const Expr *Arg : *Named) {
-          if (const auto *DRE = dyn_cast<DeclRefExpr>(safeCAsWritten(Arg)))
-            Written.NamesGlobal |=
-                isa<VarDecl>(DRE->getDecl()) &&
-                cast<VarDecl>(DRE->getDecl())->hasGlobalStorage();
-          Written.NamesGlobal |= safec::globalObject(Arg) &&
-                                 !llvm::is_contained(CE->arguments(), Arg);
-          QualType Pointee = safec::writtenPointee(safeCAsWritten(Arg));
-          Written.Types.push_back(Pointee.isNull() ? Ctx.VoidTy : Pointee);
-        }
-        Writes = std::move(Written);
-      }
-    }
-    llvm::SmallVector<ArgUse, 4> Uses = argumentUses(CE, FPT);
+    EffectRow Row = OnStack ? OnlyEffects{{}, AssumeSource::LibraryFact}
+                            : effectRow(CE, FPT, Args);
+    llvm::SmallVector<ArgAddress, 4> Kept = argumentsKept(CE, FPT);
     if (FD) {
-      emit(Call{R, Direct{FD}, Args, std::move(Writes), std::move(Uses)});
+      emit(Call{R, Direct{FD}, Args, std::move(Row), std::move(Kept)});
     } else {
-      Uses.insert(Uses.begin(), ArgUse{});
+      if (auto *Any = std::get_if<AnyEffect>(&Row))
+        for (unsigned &I : Any->Except)
+          ++I;
+      Kept.insert(Kept.begin(), ArgAddress::Kept);
       llvm::SmallVector<Operand, 4> WithPointer{*Pointer};
       WithPointer.append(Args.begin(), Args.end());
       emit(Call{R, Indirect{CE->getCallee()->getType()}, std::move(WithPointer),
-                std::move(Writes), std::move(Uses)});
+                std::move(Row), std::move(Kept)});
     }
     assumeTypeRange(R, CE->getType());
     if (OnStack)
@@ -3208,22 +3196,62 @@ private:
     return R;
   }
 
-  /// How CE uses each argument, from its parameters' types and its _Writes.
+  /// The prototype CE's arguments are converted to.
+  static const FunctionProtoType *prototypeOf(const CallExpr *CE,
+                                              const FunctionProtoType *FPT) {
+    return FPT ? FPT
+               : CE->getCallee()
+                     ->getType()
+                     ->getPointeeOrArrayElementType()
+                     ->getAs<FunctionProtoType>();
+  }
+
+  /// The effects of CE as its _Writes says, or any where it has none, but no
+  /// store goes through a parameter that points to const. In an __unsafe region
+  /// the type of an argument does not say what is written.
+  EffectRow effectRow(const CallExpr *CE, const FunctionProtoType *FPT,
+                      llvm::ArrayRef<Operand> Args) {
+    const bool Unsafe = S.isInSafeCUnsafeRegion(CE->getBeginLoc());
+    const std::optional<llvm::SmallVector<safec::CallEffect, 2>> Named =
+        safec::callEffects(CE, FPT, Ctx);
+    if (Named && (!Unsafe || Named->empty())) {
+      const FunctionDecl *FD = CE->getDirectCallee();
+      OnlyEffects Row{{},
+                      FD && safec::isWrittenByLibrary(Ctx, FD)
+                          ? AssumeSource::LibraryFact
+                          : AssumeSource::PostAfterCall};
+      for (const safec::CallEffect &E : *Named) {
+        const QualType Pointee =
+            safec::writtenPointee(safeCAsWritten(E.Pointer));
+        const QualType T = Pointee.isNull() ? Ctx.VoidTy : Pointee;
+        if (E.Argument)
+          Row.Effects.push_back(WritesTarget{Args[*E.Argument], T, E.Zeros});
+        else
+          Row.Effects.push_back(WritesTarget{E.Pointer, T, E.Zeros});
+      }
+      return Row;
+    }
+    AnyEffect Any;
+    if (const FunctionProtoType *Proto = prototypeOf(CE, FPT); Proto && !Unsafe)
+      for (unsigned I = 0; I < Args.size() && I < Proto->getNumParams(); ++I)
+        if (const QualType PT = Proto->getParamType(I);
+            PT->isPointerType() && PT->getPointeeType().isConstQualified())
+          Any.Except.push_back(I);
+    return Any;
+  }
+
+  /// How CE keeps the address in each argument, from its parameters' types.
   /// An address outlives the call only in memory that can hold it: the result,
   /// what a pointer argument reaches, or a global or a pointer field, where
   /// Safe C's ownership rules refuse a borrow. No later store goes through an
   /// address a parameter took as a pointer to const.
-  llvm::SmallVector<ArgUse, 4> argumentUses(const CallExpr *CE,
-                                            const FunctionProtoType *FPT) {
-    llvm::SmallVector<ArgUse, 4> Uses(CE->getNumArgs());
+  llvm::SmallVector<ArgAddress, 4> argumentsKept(const CallExpr *CE,
+                                                 const FunctionProtoType *FPT) {
+    llvm::SmallVector<ArgAddress, 4> Kept(CE->getNumArgs(), ArgAddress::Kept);
     if (S.isInSafeCUnsafeRegion(CE->getBeginLoc()))
-      return Uses;
+      return Kept;
     const FunctionDecl *FD = CE->getDirectCallee();
-    const auto *Proto = FPT ? FPT
-                            : CE->getCallee()
-                                  ->getType()
-                                  ->getPointeeOrArrayElementType()
-                                  ->getAs<FunctionProtoType>();
+    const FunctionProtoType *Proto = prototypeOf(CE, FPT);
     const QualType RT = CE->getType();
     const bool PlainResult = RT->isVoidType() || safec::isPlainData(Ctx, RT);
     const bool ConstResult =
@@ -3236,12 +3264,7 @@ private:
           return !T->isPointerType() ||
                  safec::isPlainData(Ctx, T->getPointeeType());
         });
-    llvm::SmallVector<const CallExpr *, 2> Rows;
-    if (FPT)
-      for (const Expr *A : atomsOf(FPT->getExtraAttributeInfo().SafeCPost))
-        if (safec::isWritesAtom(A))
-          Rows.push_back(cast<CallExpr>(A));
-    for (unsigned I = 0; Proto && I < Uses.size() && I < Proto->getNumParams();
+    for (unsigned I = 0; Proto && I < Kept.size() && I < Proto->getNumParams();
          ++I) {
       const QualType PT = Proto->getParamType(I);
       if (!PT->isPointerType())
@@ -3250,27 +3273,12 @@ private:
                              FD->getParamDecl(I)->hasAttr<NoEscapeAttr>()) ||
                             Proto->getExtParameterInfo(I).isNoEscape();
       if ((Noescape && (RT->isVoidType() || RT->isArithmeticType())) || Borrows)
-        Uses[I].Address = ArgAddress::Dropped;
+        Kept[I] = ArgAddress::Dropped;
       else if (PT->getPointeeType().isConstQualified() &&
                (PlainResult || ConstResult))
-        Uses[I].Address = ArgAddress::ReadOnly;
-      if (!Rows.empty() || PT->getPointeeType().isConstQualified())
-        Uses[I].Stores = ArgStores::None;
+        Kept[I] = ArgAddress::ReadOnly;
     }
-    for (const CallExpr *Row : Rows)
-      for (const Expr *Named : Row->arguments()) {
-        const auto *DRE = dyn_cast<DeclRefExpr>(Named->IgnoreParenImpCasts());
-        const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
-        if (!P || P->getFunctionScopeIndex() >= Uses.size())
-          continue;
-        ArgStores &Stores = Uses[P->getFunctionScopeIndex()].Stores;
-        const ArgStores Said =
-            Row->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero
-                ? ArgStores::Zeros
-                : ArgStores::Any;
-        Stores = std::max(Stores, Said);
-      }
-    return Uses;
+    return Kept;
   }
 
   /// The local char array a call of snprintf writes, when its size argument
@@ -3809,19 +3817,35 @@ private:
       operand(I.Args[K]);
     }
     OS << ")";
-    if (const auto *A = std::get_if<WritesArgs>(&I.Writes)) {
-      OS << " writes args(";
-      for (unsigned K = 0; K < A->Types.size(); ++K)
-        OS << (K ? ", " : "") << A->Types[K].getAsString();
-      OS << ") " << kind(A->Why);
+    OS << " ! ";
+    if (const auto *Any = std::get_if<AnyEffect>(&I.Row)) {
+      OS << "any";
+      for (unsigned K : Any->Except) {
+        OS << (K == Any->Except.front() ? " except " : ", ");
+        operand(I.Args[K]);
+      }
+      return;
     }
-    if (std::holds_alternative<WritesNothing>(I.Writes))
-      OS << " writes nothing";
-    if (const auto *O = std::get_if<WritesObject>(&I.Writes)) {
-      OS << (O->When == ObjectWrite::Always ? " writes object "
-                                            : " writes escaped-object ");
-      operand(O->Address);
+    const OnlyEffects &Only = std::get<OnlyEffects>(I.Row);
+    OS << "{";
+    for (const Effect &E : Only.Effects) {
+      if (&E != &Only.Effects.front())
+        OS << ", ";
+      if (const auto *O = std::get_if<WritesObject>(&E)) {
+        OS << (O->When == ObjectWrite::Always ? "object " : "escaped-object ");
+        operand(O->Address);
+        continue;
+      }
+      const WritesTarget &T = std::get<WritesTarget>(E);
+      OS << "target ";
+      if (const auto *P = std::get_if<Operand>(&T.Pointer))
+        operand(*P);
+      else
+        std::get<const Expr *>(T.Pointer)->printPretty(OS, nullptr,
+                                                       Ctx.getPrintingPolicy());
+      OS << " : " << T.Type.getAsString() << (T.Zeros ? " zeros" : "");
     }
+    OS << "} " << kind(Only.Why);
   }
   void inst(const Assume &I) {
     OS << "assume ";
@@ -4116,24 +4140,42 @@ struct ZeroPlace {
 /// A place whose held value the prover keeps (F5's memory part).
 using Place = std::variant<Cell, FieldPlace, LengthPlace, ZeroPlace>;
 
-/// The places a store or call may write (D4): the bytes of a cell, those of a
-/// slot, or any memory but a slot's whose address neither escapes nor is
-/// listed. A write to a slot whose address escapes may be to any place that is
-/// not a cell of another slot.
-struct CellWrite {
+/// Where an effect may write, as the state before its instruction says: the
+/// bytes from a cell's start up to End, those from a field place's start up to
+/// End, one whole slot, what an argument points to (the slots its address
+/// derives from; none where they are not known), a global, or any memory but a
+/// slot whose address neither escapes nor is listed. An effect on a slot whose
+/// address escapes may change any place that is not a cell of another slot.
+struct CellBytes {
   Cell At;
-  int64_t End = 0;
+  int64_t End;
 };
-struct SlotWrite {
+struct FieldBytes {
+  FieldPlace At;
+  int64_t End;
+};
+struct WholeSlot {
   unsigned Slot;
 };
-struct AnyWrite {
+struct Target {
+  llvm::ArrayRef<unsigned> Slots;
+};
+struct GlobalTarget {};
+struct Anywhere {
   llvm::SmallVector<unsigned, 1> Slots;
 };
-struct ArgsWrite {
-  llvm::ArrayRef<QualType> Types;
+/// An effect as the state reads it. A store writes a Type, a scalar, within an
+/// object of type Within, null where that is not known; what a call writes
+/// through a pointer is an object of type Within. Origin names what the address
+/// of a store in bounds counts from.
+struct Reach {
+  std::variant<CellBytes, FieldBytes, WholeSlot, Target, GlobalTarget, Anywhere>
+      Where;
+  QualType Type;
+  QualType Within;
+  bool Zeros = false;
+  std::optional<unsigned> Origin;
 };
-using MayWrite = std::variant<CellWrite, SlotWrite, AnyWrite, ArgsWrite>;
 
 /// Where an address register points, as a constant offset in bytes from a
 /// place's root: a slot's start, or a pointer variable that no slot's
@@ -4709,8 +4751,10 @@ private:
     } else if (const auto *X = std::get_if<Call>(&I)) {
       for (const Operand &A : X->Args)
         U.push_back(&A);
-      if (const auto *O = std::get_if<WritesObject>(&X->Writes))
-        U.push_back(&O->Address);
+      if (const auto *Only = std::get_if<OnlyEffects>(&X->Row))
+        for (const Effect &E : Only->Effects)
+          if (const auto *O = std::get_if<WritesObject>(&E))
+            U.push_back(&O->Address);
     } else if (const auto *X = std::get_if<Assume>(&I)) {
       CondUses(CondUses, X->Fact);
     } else if (const auto *X = std::get_if<Check>(&I)) {
@@ -4778,8 +4822,8 @@ private:
             Changed |= Join(X->Result.Id, X->Pointer);
             Changed |= StaysIn(X->Result.Id, X->Pointer);
           } else if (const auto *X = std::get_if<Call>(&I)) {
-            for (unsigned K = 0; K < X->Uses.size(); ++K)
-              if (X->Uses[K].Address == ArgAddress::Returned)
+            for (unsigned K = 0; K < X->Kept.size(); ++K)
+              if (X->Kept[K] == ArgAddress::Returned)
                 Changed |= Join(X->Result.Id, X->Args[K]);
           }
         }
@@ -4803,7 +4847,7 @@ private:
         else if (const auto *X = std::get_if<Call>(&I))
           for (unsigned K = 0; K < X->Args.size(); ++K)
             Leaves(X->Args[K],
-                   K < X->Uses.size() ? X->Uses[K].Address : ArgAddress::Kept);
+                   K < X->Kept.size() ? X->Kept[K] : ArgAddress::Kept);
       }
       Here.reset();
       if (const auto *R = std::get_if<Ret>(&B.Term); R && R->Value)
@@ -5790,64 +5834,109 @@ private:
     auto It = SlotOfName.find(Origin);
     return It == SlotOfName.end() ? std::nullopt : std::optional(It->second);
   }
-  void endZeros(const MayWrite &W) {
-    for (auto It = S->CallZeros.begin(); It != S->CallZeros.end();)
-      It = writes(W, ZeroPlace{It->first.Origin}) ? S->CallZeros.erase(It)
-                                                  : std::next(It);
-  }
-  bool writes(const MayWrite &W, const Place &P) const {
-    if (const auto *Z = std::get_if<ZeroPlace>(&P)) {
-      const std::optional<unsigned> Sl = slotNamed(Z->Origin);
-      if (!Sl) {
-        if (const auto *Slot = std::get_if<SlotWrite>(&W))
-          return Escaped[Slot->Slot];
-        if (const auto *CW = std::get_if<CellWrite>(&W))
-          return Escaped[CW->At.Slot];
-        return true;
-      }
-      if (const auto *Slot = std::get_if<SlotWrite>(&W))
-        return Slot->Slot == *Sl;
-      if (const auto *CW = std::get_if<CellWrite>(&W))
-        return CW->At.Slot == *Sl;
-      if (const auto *A = std::get_if<AnyWrite>(&W))
-        return Escaped[*Sl] || llvm::is_contained(A->Slots, *Sl);
-      return std::holds_alternative<ArgsWrite>(W) && Escaped[*Sl];
-    }
-    if (const auto *A = std::get_if<ArgsWrite>(&W)) {
-      if (const auto *C = std::get_if<Cell>(&P))
-        return Escaped[C->Slot];
-      const auto *F = std::get_if<FieldPlace>(&P);
-      if (F && F->Invariant)
-        return llvm::any_of(A->Types, [&](QualType T) {
-          return safec::mayHold(Ctx, T, F->Parent);
-        });
-      if (F && F->Ty->isPointerType())
-        return llvm::any_of(A->Types, [&](QualType T) {
-          return safec::mayWrite(Ctx, T, F->Parent);
-        });
-      return true;
-    }
-    const auto *Slot = std::get_if<SlotWrite>(&W);
-    if (!std::holds_alternative<Cell>(P))
-      return std::holds_alternative<AnyWrite>(W) ||
-             Escaped[Slot ? Slot->Slot : std::get<CellWrite>(W).At.Slot];
-    const Cell &C = std::get<Cell>(P);
-    if (Slot)
-      return C.Slot == Slot->Slot;
-    if (const auto *A = std::get_if<AnyWrite>(&W))
-      return Escaped[C.Slot] || llvm::is_contained(A->Slots, C.Slot);
-    const CellWrite &CW = std::get<CellWrite>(W);
-    if (C.Slot != CW.At.Slot || C.Offset >= CW.End)
+  /// The type written shows that E changes no part of P (the typed write
+  /// premise): a pointer or an invariant's member only where the written object
+  /// may hold it, and no integer by a store of a pointer.
+  bool typeKeeps(const Reach &E, const Place &P) const {
+    const auto *G = std::get_if<FieldPlace>(&P);
+    const auto *Of = std::get_if<Cell>(&P);
+    if (!G && !Of)
       return false;
-    return CW.At.Offset <
-           C.Offset + int64_t(sizeOfFixed(Ctx, QualType(C.Ty, 0)));
+    if (!E.Type.isNull() && E.Type->isPointerType() && !E.Within.isNull() &&
+        !E.Within->isVoidType() &&
+        (G ? G->Ty : Of->Ty)->isIntegralOrEnumerationType())
+      return true;
+    if (!G)
+      return false;
+    if (G->Ty->isPointerType() &&
+        llvm::any_of(std::array{E.Type, E.Within}, [&](QualType T) {
+          return !T.isNull() && !safec::mayWrite(Ctx, T, G->Parent);
+        }))
+      return true;
+    return G->Invariant && !E.Within.isNull() &&
+           !safec::mayHold(Ctx, E.Within, G->Parent);
   }
-  void dropWritten(const MayWrite &W) {
-    for (auto It = S->Cells.begin(); It != S->Cells.end();)
-      if (writes(W, It->first))
-        It = S->Cells.erase(It);
-      else
-        ++It;
+  /// The frame rule for the value a place holds (Lean's Row.keeps_cell and
+  /// Row.keeps_length).
+  bool preserves(const Reach &E, const Place &P) const {
+    auto Overlaps = [&](int64_t From, int64_t End, int64_t At, const Type *Ty) {
+      const int64_t Bytes = sizeOfFixed(Ctx, QualType(Ty, 0));
+      return At < End && (Bytes == 0 || From < At + Bytes);
+    };
+    const auto *Bytes = std::get_if<CellBytes>(&E.Where);
+    const auto *Whole = std::get_if<WholeSlot>(&E.Where);
+    const auto *Fields = std::get_if<FieldBytes>(&E.Where);
+    const auto *Any = std::get_if<Anywhere>(&E.Where);
+    if (const auto *C = std::get_if<Cell>(&P)) {
+      if (Bytes)
+        return C->Slot != Bytes->At.Slot ||
+               !Overlaps(Bytes->At.Offset, Bytes->End, C->Offset, C->Ty);
+      if (Whole)
+        return C->Slot != Whole->Slot;
+      if (!Escaped[C->Slot] &&
+          !(Any && llvm::is_contained(Any->Slots, C->Slot)))
+        return true;
+    } else if (Bytes || Whole) {
+      if (!Escaped[Bytes ? Bytes->At.Slot : Whole->Slot])
+        return true;
+    } else if (const auto *G = std::get_if<FieldPlace>(&P);
+               G && Fields && G->Base == Fields->At.Base) {
+      return !Overlaps(Fields->At.Offset, Fields->End, G->Offset, G->Ty);
+    }
+    return typeKeeps(E, P);
+  }
+  /// The frame rule for a 0 in the object Origin names (Lean's
+  /// Row.keeps_terminated). OnlyPassed says that no pointer to the object
+  /// outlives a call it is passed to.
+  bool preservesZero(const Reach &E, unsigned Origin, bool OnlyPassed) const {
+    if (E.Zeros || (E.Origin && restrictApart(Origin, *E.Origin)))
+      return true;
+    const std::optional<unsigned> Of = slotNamed(Origin);
+    std::optional<unsigned> To;
+    if (const auto *Bytes = std::get_if<CellBytes>(&E.Where))
+      To = Bytes->At.Slot;
+    else if (const auto *Whole = std::get_if<WholeSlot>(&E.Where))
+      To = Whole->Slot;
+    else if (E.Origin)
+      To = slotNamed(*E.Origin);
+    if (To)
+      return Of ? *Of != *To : !Retained[*To];
+    if (std::holds_alternative<GlobalTarget>(E.Where))
+      return Of.has_value();
+    if (const auto *T = std::get_if<Target>(&E.Where); T && !T->Slots.empty())
+      return Of ? !llvm::is_contained(T->Slots, *Of)
+                : llvm::none_of(T->Slots,
+                                [&](unsigned Sl) { return Retained[Sl]; });
+    const auto *Any = std::get_if<Anywhere>(&E.Where);
+    return Of && (!Retained[*Of] || OnlyPassed) &&
+           !(Any && llvm::is_contained(Any->Slots, *Of));
+  }
+  /// Ends every fact on memory that E does not preserve.
+  void apply(const Reach &E) {
+    S->Bytes.clear();
+    for (auto It = S->CallZeros.begin(); It != S->CallZeros.end();)
+      It = preservesZero(E, It->first.Origin,
+                         /*OnlyPassed=*/It->first.Kind != Cmp::Eq)
+               ? std::next(It)
+               : S->CallZeros.erase(It);
+    auto Drop = [&](std::map<Place, Term>::iterator It,
+                    std::map<Place, Term>::iterator End) {
+      while (It != End) {
+        const auto *Z = std::get_if<ZeroPlace>(&It->first);
+        It = (Z ? preservesZero(E, Z->Origin, /*OnlyPassed=*/false)
+                : preserves(E, It->first))
+                 ? std::next(It)
+                 : S->Cells.erase(It);
+      }
+    };
+    if (const auto *Bytes = std::get_if<CellBytes>(&E.Where)) {
+      const Cell First{Bytes->At.Slot, Bytes->At.Offset - WidestHeld, nullptr},
+          Past{Bytes->At.Slot, Bytes->End, nullptr};
+      Drop(S->Cells.lower_bound(First), S->Cells.lower_bound(Past));
+      Drop(S->Cells.lower_bound(fieldsOf(0)), S->Cells.end());
+      return;
+    }
+    Drop(S->Cells.begin(), S->Cells.end());
   }
 
   void inst(const GlobalAddr &I) {
@@ -6567,28 +6656,6 @@ private:
       return std::nullopt;
     return Position{*Ptr, ZeroPlace{*Origin}, std::move(*Offset)};
   }
-  /// Whether I stores nothing but zeros to slot Sl or, for none, to an
-  /// object that is not a slot. Reached says whether an address of the object
-  /// may be in a pointer that is not one of its registers.
-  bool keepsZeros(const Call &I, std::optional<unsigned> Sl,
-                  bool Reached) const {
-    const auto *Named = std::get_if<WritesArgs>(&I.Writes);
-    if (Named ? Named->NamesGlobal && !Sl : Reached)
-      return false;
-    if (Named && Named->Types.empty())
-      return true;
-    return llvm::none_of(
-        llvm::seq<unsigned>(0, I.Args.size()), [&](unsigned K) {
-          const auto *R = std::get_if<Reg>(&I.Args[K]);
-          if (!R || (K < I.Uses.size() && I.Uses[K].Stores != ArgStores::Any))
-            return false;
-          const auto &To = SlotsOf[R->Id];
-          if (To.empty())
-            return Reached;
-          return Sl ? llvm::is_contained(To, *Sl)
-                    : llvm::any_of(To, [&](unsigned T) { return Retained[T]; });
-        });
-  }
   /// The parameter whose value Origin names.
   const ParmVarDecl *parameterNamed(unsigned Origin) const {
     if (Origin == Zero || Origin > F.NumParams)
@@ -6701,32 +6768,77 @@ private:
     auto It = GlobalNames.find(Origin);
     return It != GlobalNames.end() && It->second == GlobalKind::Variable;
   }
-  /// The ZeroPlaces a store leaves that its address alone does not show to be
-  /// apart from it: all where it stores zeros, and else those of another slot
-  /// than the one it stores to, or of a parameter 'restrict' keeps apart.
-  std::vector<std::pair<Place, Term>> zerosAfter(const Store &I) const {
-    std::vector<std::pair<Place, Term>> Kept;
-    for (auto It = S->Cells.lower_bound(ZeroPlace{0}); It != S->Cells.end();
-         ++It)
-      Kept.push_back(*It);
-    const auto *K = std::get_if<llvm::APSInt>(&I.Value);
-    if (Kept.empty() || (K && K->isZero()))
-      return Kept;
+  /// The effect of a store.
+  Reach reachOf(const Store &I) const {
     const uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
-    const std::optional<Term> P = term(I.Address);
-    const std::optional<Position> At = P ? positionOf(*S, *P) : std::nullopt;
-    if (!Bytes || !At || !within(*S, At->Bounds, llvm::APInt(ProofBits, Bytes)))
-      return {};
-    const std::optional<unsigned> To = slotNamed(At->Zero.Origin);
-    llvm::erase_if(Kept, [&](const auto &Entry) {
-      const unsigned Origin = std::get<ZeroPlace>(Entry.first).Origin;
-      const std::optional<unsigned> Of = slotNamed(Origin);
-      if (restrictApart(Origin, At->Zero.Origin))
-        return false;
-      return To == Of ||
-             !((To && Of) || (To && !Escaped[*To]) || (Of && !Escaped[*Of]));
-    });
-    return Kept;
+    const auto *K = std::get_if<llvm::APSInt>(&I.Value);
+    Reach E{Anywhere{}, I.Type, I.Within, /*Zeros=*/K && K->isZero(),
+            std::nullopt};
+    const auto *A = std::get_if<Reg>(&I.Address);
+    if (!A)
+      return E;
+    if (std::optional<Cell> C = cellAt(I.Address, I.Type)) {
+      E.Where = CellBytes{*C, C->Offset + int64_t(Bytes)};
+      return E;
+    }
+    const llvm::APInt Size(ProofBits, Bytes);
+    std::optional<Place> P = placeAt(I.Address, I.Type);
+    if (const auto *F = P && Bytes ? std::get_if<FieldPlace>(&*P) : nullptr) {
+      E.Where = FieldBytes{*F, F->Offset + int64_t(Bytes)};
+    } else {
+      const Value At = value(I.Address);
+      const auto *Ptr = std::get_if<PointerValue>(&At);
+      if (Bytes && Ptr && SlotIn[A->Id] && within(*S, *Ptr, Size))
+        E.Where = WholeSlot{*SlotIn[A->Id]};
+      else
+        E.Where = Anywhere{SlotsOf[A->Id]};
+    }
+    if (!Bytes || E.Zeros ||
+        S->Cells.lower_bound(ZeroPlace{0}) == S->Cells.end())
+      return E;
+    const std::optional<Term> Address = term(I.Address);
+    const std::optional<Position> At =
+        Address ? positionOf(*S, *Address) : std::nullopt;
+    if (At && within(*S, At->Bounds, Size))
+      E.Origin = At->Zero.Origin;
+    return E;
+  }
+  /// The effects of a call. An effect on an object that no memory holds the
+  /// address of, where it asks for one, is none.
+  llvm::SmallVector<Reach, 2> reachesOf(const Call &I) const {
+    if (const auto *Any = std::get_if<AnyEffect>(&I.Row)) {
+      Anywhere Where;
+      for (unsigned K = 0; K < I.Args.size(); ++K)
+        if (const auto *R = std::get_if<Reg>(&I.Args[K]);
+            R && !llvm::is_contained(Any->Except, K))
+          Where.Slots.append(SlotsOf[R->Id].begin(), SlotsOf[R->Id].end());
+      return {Reach{std::move(Where), {}, {}, false, std::nullopt}};
+    }
+    llvm::SmallVector<Reach, 2> Out;
+    for (const Effect &E : std::get<OnlyEffects>(I.Row).Effects) {
+      if (const auto *T = std::get_if<WritesTarget>(&E)) {
+        const auto *P = std::get_if<Operand>(&T->Pointer);
+        const auto *R = P ? std::get_if<Reg>(P) : nullptr;
+        if (!P)
+          Out.push_back({GlobalTarget{}, {}, T->Type, T->Zeros, std::nullopt});
+        else
+          Out.push_back({Target{R ? llvm::ArrayRef(SlotsOf[R->Id])
+                                  : llvm::ArrayRef<unsigned>()},
+                         {},
+                         T->Type,
+                         T->Zeros,
+                         std::nullopt});
+        continue;
+      }
+      const WritesObject &O = std::get<WritesObject>(E);
+      const auto *R = std::get_if<Reg>(&O.Address);
+      const std::optional<unsigned> Sl = R ? SlotIn[R->Id] : std::nullopt;
+      if (!Sl)
+        Out.push_back({Anywhere{}, {}, {}, false, std::nullopt});
+      else if (O.When == ObjectWrite::Always || Escaped[*Sl])
+        Out.push_back({WholeSlot{*Sl}, {}, {}, false, std::nullopt});
+    }
+    return Out;
   }
   /// Ghost is a new count of bytes of one object.
   void defineCount(unsigned Ghost) {
@@ -6865,10 +6977,24 @@ private:
            provesAtMost(*S, Held->second, Size->Base, Size->Shift);
   }
   void inst(const Store &I) {
-    std::vector<std::pair<Place, Term>> Zeros = zerosAfter(I);
-    storeValue(I);
-    for (auto &[P, E] : Zeros)
-      S->Cells.insert_or_assign(P, E);
+    const Reach E = reachOf(I);
+    storedByComparison(I);
+    apply(E);
+    holdsByte(I.Address, I.Type, I.Value);
+    const uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
+    WidestHeld = std::max(WidestHeld, int64_t(Bytes));
+    if (std::optional<Term> V = term(I.Value)) {
+      std::optional<Place> At;
+      if (const auto *C = std::get_if<CellBytes>(&E.Where))
+        At = C->At;
+      else if (const auto *F = std::get_if<FieldBytes>(&E.Where))
+        At = F->At;
+      if (At) {
+        if (const auto *Var = std::get_if<unsigned>(&*V))
+          Tracked.insert(*Var);
+        S->Cells[*At] = *V;
+      }
+    }
     if (auto G = Ghosts.find(&I); G != Ghosts.end())
       holdsZeroAt(I.Address, G->second);
   }
@@ -6895,9 +7021,8 @@ private:
       return std::nullopt;
     return E;
   }
-  void storeValue(const Store &I) {
-    S->Bytes.clear();
-    holdsByte(I.Address, I.Type, I.Value);
+  /// A stored comparison's result gets the facts each of its outcomes gives.
+  void storedByComparison(const Store &I) {
     if (std::optional<Term> V = term(I.Value))
       if (const auto *Var = std::get_if<unsigned>(&*V);
           Var && ComparedBy.count(*Var)) {
@@ -6914,105 +7039,6 @@ private:
         }
         zerosUnless(*Var);
       }
-    const auto *A = std::get_if<Reg>(&I.Address);
-    if (!A) {
-      S->CallZeros.clear();
-      dropWritten(AnyWrite{});
-      return;
-    }
-    std::optional<Cell> C = cellAt(I.Address, I.Type);
-    if (C)
-      endZeros(CellWrite{*C});
-    else
-      S->CallZeros.clear();
-    Value StoredAt = value(I.Address);
-    const auto *Within = std::get_if<PointerValue>(&StoredAt);
-    const bool PointerWrite = I.Type->isPointerType() && !I.Within.isNull() &&
-                              !I.Within->isVoidType();
-    auto KeptWithin = [&](const Place &Q) {
-      const auto *G = std::get_if<FieldPlace>(&Q);
-      const auto *Of = std::get_if<Cell>(&Q);
-      if (PointerWrite && (G || Of) &&
-          (G ? G->Ty : Of->Ty)->isIntegralOrEnumerationType())
-        return true;
-      if (G && G->Ty->isPointerType() &&
-          (!safec::mayWrite(Ctx, I.Type, G->Parent) ||
-           (!I.Within.isNull() && !safec::mayWrite(Ctx, I.Within, G->Parent))))
-        return true;
-      return G && G->Invariant && !I.Within.isNull() &&
-             !safec::mayHold(Ctx, I.Within, G->Parent);
-    };
-    uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
-    WidestHeld = std::max(WidestHeld, int64_t(Bytes));
-    using Held = std::map<Place, Term>::iterator;
-    auto Drop = [&](const MayWrite &Written, Held It, Held End) {
-      while (It != End)
-        if (!KeptWithin(It->first) && writes(Written, It->first))
-          It = S->Cells.erase(It);
-        else
-          ++It;
-    };
-    auto Hold = [&](const Place &At) {
-      if (std::optional<Term> V = term(I.Value)) {
-        if (const auto *Var = std::get_if<unsigned>(&*V))
-          Tracked.insert(*Var);
-        S->Cells[At] = *V;
-      }
-    };
-    if (C) {
-      const int64_t End = C->Offset + int64_t(Bytes);
-      const Cell First{C->Slot, C->Offset - WidestHeld, nullptr},
-          Past{C->Slot, End, nullptr};
-      Drop(CellWrite{*C, End}, S->Cells.lower_bound(First),
-           S->Cells.lower_bound(Past));
-      Drop(CellWrite{*C, End}, S->Cells.lower_bound(fieldsOf(0)),
-           S->Cells.end());
-      Hold(*C);
-      return;
-    }
-    std::optional<Place> P = placeAt(I.Address, I.Type);
-    const auto *F = P ? std::get_if<FieldPlace>(&*P) : nullptr;
-    if (!F || Bytes == 0) {
-      if (Bytes != 0 && Within && SlotIn[A->Id] &&
-          within(*S, *Within, llvm::APInt(ProofBits, Bytes)))
-        Drop(SlotWrite{*SlotIn[A->Id]}, S->Cells.begin(), S->Cells.end());
-      else
-        Drop(AnyWrite{SlotsOf[A->Id]}, S->Cells.begin(), S->Cells.end());
-      return;
-    }
-    const int64_t End = F->Offset + int64_t(Bytes);
-    auto It = S->Cells.begin();
-    while (It != S->Cells.end() && std::holds_alternative<Cell>(It->first)) {
-      const unsigned Slot = std::get<Cell>(It->first).Slot;
-      It = Escaped[Slot]
-               ? S->Cells.erase(It)
-               : S->Cells.lower_bound(Cell{
-                     Slot + 1, std::numeric_limits<int64_t>::min(), nullptr});
-    }
-    auto DropOthers = [&](Held It, Held Last) {
-      while (It != Last) {
-        const bool Kept =
-            std::holds_alternative<FieldPlace>(It->first)
-                ? KeptWithin(It->first)
-                : !std::holds_alternative<LengthPlace>(It->first) &&
-                      !writes(AnyWrite{}, It->first);
-        It = Kept ? std::next(It) : S->Cells.erase(It);
-      }
-    };
-    DropOthers(It, S->Cells.lower_bound(fieldsOf(F->Base)));
-    DropOthers(S->Cells.lower_bound(fieldsOf(F->Base + 1)), S->Cells.end());
-    FieldPlace First = fieldsOf(F->Base), Past = First;
-    First.Offset = F->Offset - WidestHeld;
-    Past.Offset = End;
-    const Held Last = S->Cells.lower_bound(Past);
-    for (It = S->Cells.lower_bound(First); It != Last;) {
-      const FieldPlace &G = std::get<FieldPlace>(It->first);
-      const uint64_t KeptBytes = sizeOfFixed(Ctx, QualType(G.Ty, 0));
-      It = KeptBytes != 0 && G.Offset + int64_t(KeptBytes) <= F->Offset
-               ? std::next(It)
-               : S->Cells.erase(It);
-    }
-    Hold(*F);
   }
   void inst(const Havoc &I) { define(I.Result, {}); }
   void inst(const Length &I) {
@@ -7052,55 +7078,11 @@ private:
       S.reset();
   }
   void inst(const Call &I) {
-    std::vector<std::pair<Place, Term>> Zeros;
-    if (std::holds_alternative<WritesAny>(I.Writes) ||
-        std::holds_alternative<WritesArgs>(I.Writes))
-      for (const auto &[P, E] : S->Cells)
-        if (const auto *Z = std::get_if<ZeroPlace>(&P); Z) {
-          const std::optional<unsigned> Sl = slotNamed(Z->Origin);
-          if (keepsZeros(I, Sl, !Sl || Retained[*Sl]))
-            Zeros.push_back({P, E});
-        }
-    callEffect(I);
-    if (!I.Uses.empty() && I.Uses.front().Address == ArgAddress::Returned)
-      ReturnedFrom.insert_or_assign(I.Result.Id, I.Args.front());
-    for (auto &[P, E] : Zeros)
-      S->Cells.insert_or_assign(P, E);
-  }
-  void callEffect(const Call &I) {
-    if (std::holds_alternative<WritesNothing>(I.Writes)) {
-      define(I.Result, {});
-      return;
-    }
-    S->Bytes.clear();
-    if (const auto *O = std::get_if<WritesObject>(&I.Writes)) {
-      const auto *R = std::get_if<Reg>(&O->Address);
-      const std::optional<unsigned> Sl = R ? SlotIn[R->Id] : std::nullopt;
-      if (!Sl) {
-        S->CallZeros.clear();
-        dropWritten(AnyWrite{});
-      } else if (O->When == ObjectWrite::Always || Escaped[*Sl]) {
-        endZeros(SlotWrite{*Sl});
-        dropWritten(SlotWrite{*Sl});
-      }
-      define(I.Result, {});
-      return;
-    }
-    for (auto It = S->CallZeros.begin(); It != S->CallZeros.end();) {
-      const std::optional<unsigned> Sl = slotNamed(It->first.Origin);
-      It = keepsZeros(I, Sl,
-                      It->first.Kind == Cmp::Eq
-                          ? !Sl || Retained[*Sl]
-                          : std::holds_alternative<WritesAny>(I.Writes))
-               ? std::next(It)
-               : S->CallZeros.erase(It);
-    }
-    const auto *Args = std::get_if<WritesArgs>(&I.Writes);
-    if (!Args)
-      dropWritten(AnyWrite{});
-    else if (!Args->Types.empty())
-      dropWritten(ArgsWrite{Args->Types});
+    for (const Reach &E : reachesOf(I))
+      apply(E);
     define(I.Result, {});
+    if (!I.Kept.empty() && I.Kept.front() == ArgAddress::Returned)
+      ReturnedFrom.insert_or_assign(I.Result.Id, I.Args.front());
   }
   /// A fact other than a comparison that holds here.
   void holds(const Cond &Fact) {

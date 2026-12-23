@@ -19,7 +19,7 @@ struct one {
 };
 
 // CORE-LABEL: core one_word_kept
-// CORE: call abs({{[^)]*}}) writes args() library-fact{{$}}
+// CORE: call abs({{[^)]*}}) ! {} library-fact{{$}}
 int one_word_kept(int *__counted_by(8) a, struct one *p) {
   if (p->v < 0 || p->v >= 8)
     return 0;

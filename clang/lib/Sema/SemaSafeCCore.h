@@ -241,47 +241,51 @@ struct Unknown {
 
 using Callee = std::variant<Direct, Indirect, Unknown>;
 
-/// What a call writes besides the callee's own state: nothing, not even that
-/// state (a forge, which only gives its pointer bounds), any memory, or only
-/// what the arguments its _Writes names point to, as the types written there,
-/// believed for Why.
-struct WritesNothing {};
-struct WritesAny {};
-struct WritesArgs {
-  llvm::SmallVector<QualType, 2> Types;
-  AssumeSource Why;
-  bool NamesGlobal = false;
+/// An effect: what Pointer points to, or the global or its field that Pointer
+/// names, may get a new value, written as a Type, and nothing but zeros where
+/// Zeros says so (Lean's Eff.target).
+struct WritesTarget {
+  std::variant<Operand, const Expr *> Pointer;
+  QualType Type;
+  bool Zeros;
 };
-/// The object at Address, or only if its address escapes. C runs the values of
-/// an initializer list between the stores to the object, and the core runs them
-/// first: a value that calls or writes may change what a store left there.
+/// An effect: the object at Address may change, or only if its address
+/// escapes. C runs the values of an initializer list between the stores to the
+/// object, and the core runs them first: a value that calls or writes may
+/// change what a store left there.
 enum class ObjectWrite { Always, IfEscaped };
 struct WritesObject {
   Operand Address;
   ObjectWrite When;
 };
-using CallWrites =
-    std::variant<WritesAny, WritesNothing, WritesArgs, WritesObject>;
+using Effect = std::variant<WritesTarget, WritesObject>;
 
-/// What a call stores through a pointer argument, and whether a store may go
-/// through the address after the call returns: through any copy of it, only
-/// through the result, or through none, where a pointer to const may still be
-/// a copy (ReadOnly) or no copy is left (Dropped).
-enum class ArgStores { None, Zeros, Any };
-enum class ArgAddress { Kept, Returned, ReadOnly, Dropped };
-struct ArgUse {
-  ArgStores Stores = ArgStores::Any;
-  ArgAddress Address = ArgAddress::Kept;
+/// The effect row of a call, besides the callee's own state (Lean's Row): only
+/// Effects, believed for Why; or any memory a pointer can reach, but no store
+/// goes through the arguments at the indices in Except.
+struct OnlyEffects {
+  llvm::SmallVector<Effect, 2> Effects;
+  AssumeSource Why;
 };
+struct AnyEffect {
+  llvm::SmallVector<unsigned, 2> Except;
+};
+using EffectRow = std::variant<AnyEffect, OnlyEffects>;
 
-/// r := call f(args), each argument used as Uses says, or in any way where
-/// Uses has no entry for it.
+/// Whether a store may go through a pointer argument after the call returns:
+/// through any copy of it, only through the result, or through none, where a
+/// pointer to const may still be a copy (ReadOnly) or no copy is left
+/// (Dropped).
+enum class ArgAddress { Kept, Returned, ReadOnly, Dropped };
+
+/// r := call f(args) ! row. The address each argument holds is kept as Kept
+/// says, or in any way where Kept has no entry for it.
 struct Call {
   Reg Result;
   Callee Target;
   llvm::SmallVector<Operand, 4> Args;
-  CallWrites Writes = WritesAny{};
-  llvm::SmallVector<ArgUse, 4> Uses = {};
+  EffectRow Row = AnyEffect{};
+  llvm::SmallVector<ArgAddress, 4> Kept = {};
 };
 
 /// The condition holds here, believed for Why.

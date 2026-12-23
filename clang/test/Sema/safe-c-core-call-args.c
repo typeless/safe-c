@@ -55,7 +55,7 @@ struct holder {
 };
 
 // CHECK-LABEL: core grow_text
-// CHECK: call memcpy({{.*}}) writes args(char) library-fact
+// CHECK: call memcpy({{.*}}) ! {target {{.*}} : char} library-fact
 int grow_text(struct text *t, size_t n) {
   if (n > 1024 || t->len > 1024)
     return 0;
@@ -199,7 +199,7 @@ void program_fill(char *__counted_by(n) d, size_t n, int *_Nullable seen)
     _Writes(d);
 
 // CHECK-LABEL: core library_writes
-// CHECK: call fill_text({{.*}}) writes args(char) library-fact
+// CHECK: call fill_text({{.*}}) ! {target {{.*}} : char} library-fact
 int library_writes(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small) {
   if (s->len >= 4)
@@ -209,7 +209,7 @@ int library_writes(struct span *s, char *__counted_by(n) d, size_t n,
 }
 
 // CHECK-LABEL: core library_clears
-// CHECK: call clear_tail({{.*}}) writes args(char) library-fact
+// CHECK: call clear_tail({{.*}}) ! {target {{.*}} : char zeros} library-fact
 int library_clears(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small) {
   if (s->len >= 4)
@@ -219,7 +219,7 @@ int library_clears(struct span *s, char *__counted_by(n) d, size_t n,
 }
 
 // CHECK-LABEL: core program_writes
-// CHECK: call program_fill({{.*}}) writes args(char) post-after-call
+// CHECK: call program_fill({{.*}}) ! {target {{.*}} : char} post-after-call
 int program_writes(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small) {
   if (s->len >= 4)
@@ -234,7 +234,7 @@ static void clear_front(char *__counted_by(n) d, size_t n) _WritesZero(d) {
 }
 
 // CHECK-LABEL: core defined_writes
-// CHECK: call clear_front({{.*}}) writes args(char) post-after-call
+// CHECK: call clear_front({{.*}}) ! {target {{.*}} : char zeros} post-after-call
 int defined_writes(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small) {
   if (s->len >= 4)
@@ -251,7 +251,7 @@ static void trusted_fill(char *__counted_by(n) d, size_t n) _Writes(d) {
 }
 
 // CHECK-LABEL: core trusted_writes
-// CHECK: call trusted_fill({{.*}}) writes args(char) post-after-call
+// CHECK: call trusted_fill({{.*}}) ! {target {{.*}} : char} post-after-call
 int trusted_writes(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small) {
   if (s->len >= 4)
@@ -261,7 +261,7 @@ int trusted_writes(struct span *s, char *__counted_by(n) d, size_t n,
 }
 
 // CHECK-LABEL: core pointer_writes
-// CHECK: call indirect<{{.*}}>({{.*}}) writes args(char) post-after-call
+// CHECK: call indirect<{{.*}}>({{.*}}) ! {target {{.*}} : char} post-after-call
 int pointer_writes(struct span *s, char *__counted_by(n) d, size_t n,
                    int *__counted_by(4) small,
                    void (*fill)(char *__counted_by(m) e, size_t m) _Writes(e)) {
@@ -274,7 +274,7 @@ int pointer_writes(struct span *s, char *__counted_by(n) d, size_t n,
 size_t count_up(size_t k) _Writes();
 
 // CHECK-LABEL: core writes_nothing
-// CHECK: call count_up(3) writes args() post-after-call{{$}}
+// CHECK: call count_up(3) ! {} post-after-call{{$}}
 int writes_nothing(struct pair *p, int *__counted_by(4) small) {
   if (p->a < 0 || p->a >= 4)
     return 0;
@@ -283,7 +283,7 @@ int writes_nothing(struct pair *p, int *__counted_by(4) small) {
 }
 
 // CHECK-LABEL: core pointer_writes_nothing
-// CHECK: call indirect<{{.*}}>({{.*}}) writes args() post-after-call{{$}}
+// CHECK: call indirect<{{.*}}>({{.*}}) ! {} post-after-call{{$}}
 int pointer_writes_nothing(struct pair *p, int *__counted_by(4) small,
                            size_t (*count)(size_t k) _Writes()) {
   if (p->a < 0 || p->a >= 4)
@@ -293,7 +293,7 @@ int pointer_writes_nothing(struct pair *p, int *__counted_by(4) small,
 }
 
 // CHECK-LABEL: core pointer_writes_nothing_unsafe
-// CHECK: call indirect<{{.*}}>({{.*}}) writes args() post-after-call{{$}}
+// CHECK: call indirect<{{.*}}>({{.*}}) ! {} post-after-call{{$}}
 int pointer_writes_nothing_unsafe(size_t (*count)(size_t k) _Writes()) {
   __unsafe { count(3); }
   return 0;
@@ -304,7 +304,7 @@ long parse_number(const char *__null_terminated s,
     _Writes(end);
 
 // CHECK-LABEL: core null_end_writes_nothing
-// CHECK: call parse_number({{.*}}, 0) writes args() post-after-call{{$}}
+// CHECK: call parse_number({{.*}}, 0) ! {} post-after-call{{$}}
 int null_end_writes_nothing(struct pair *p, int *__counted_by(4) small,
                             const char *__null_terminated s) {
   if (p->a < 0 || p->a >= 4)

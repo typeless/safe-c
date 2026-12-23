@@ -198,20 +198,24 @@ const FunctionProtoType *contractType(const FunctionDecl *FD);
 /// pointed-to function type's when that carries a contract; null otherwise.
 const FunctionProtoType *contractType(const CallExpr *CE);
 
-/// What a call writes besides the callee's own state, as the _Writes of FPT's
-/// contract says: Unknown, no _Writes (or no FPT); Nothing, one that names
-/// nothing; Args, one that names arguments.
-enum class Writes { Unknown, Nothing, Args };
 /// Whether E is one _Writes(...) of a contract.
 bool isWritesAtom(const Expr *E);
-Writes writes(const FunctionProtoType *FPT);
-/// The arguments of CE that the _Writes of FPT's contract names, null pointer
-/// constants left out, and the globals it names, as the contract writes them:
-/// nullopt when there is no _Writes, or when one names something other than a
+/// Whether FPT's contract has a _Writes, and none that names anything.
+bool writesNothing(const FunctionProtoType *FPT);
+/// One effect of a call: it may write what Pointer points to, with nothing but
+/// zeros where Zeros says so. Pointer is the call's argument at the index
+/// Argument, or a global or a globalObject its contract names.
+struct CallEffect {
+  const Expr *Pointer;
+  std::optional<unsigned> Argument;
+  bool Zeros;
+};
+/// The effects of CE besides those on the callee's own state, as the _Writes of
+/// FPT's contract say, null pointer constants left out: nullopt, any effect,
+/// when there is no _Writes, or when one names something other than a
 /// parameter, a global or a globalObject.
-std::optional<llvm::SmallVector<const Expr *, 2>>
-writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
-                 ASTContext &Ctx);
+std::optional<llvm::SmallVector<CallEffect, 2>>
+callEffects(const CallExpr *CE, const FunctionProtoType *FPT, ASTContext &Ctx);
 /// A global variable, or a field inside it: Path from the variable's own field
 /// to the innermost one, no field of a union.
 struct GlobalObject {

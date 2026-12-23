@@ -21,7 +21,7 @@ struct vec {
 } _Invariant(len <= cap);
 
 // CHECK-LABEL: core replace
-// CHECK: call free({{%[0-9]+}}) writes args() library-fact{{$}}
+// CHECK: call free({{%[0-9]+}}) ! {} library-fact{{$}}
 int replace(struct vec *v, int *_Owned _Nullable __counted_by(cap) fresh,
             size_t cap) {
   v->len = 0;
@@ -44,7 +44,7 @@ int narrow_fields(struct pool *p, int *_Owned _Nullable __counted_by(cap) fresh,
 }
 
 // CHECK-LABEL: core program_free
-// CHECK: call my_free({{%[0-9]+}}){{$}}
+// CHECK: call my_free({{%[0-9]+}}) ! any{{$}}
 int program_free(struct vec *v, int *_Owned _Nullable __counted_by(cap) fresh,
                  size_t cap) {
   v->len = 0;
@@ -85,7 +85,7 @@ int one_word_param(int *__counted_by(8) a, struct one *p,
 }
 
 // CHECK-LABEL: core grow
-// CHECK: call calloc({{%[0-9]+}}, 4) writes args() library-fact{{$}}
+// CHECK: call calloc({{%[0-9]+}}, 4) ! {} library-fact{{$}}
 int grow(struct vec *v) {
   if (v->len > 1000)
     return 0;
@@ -116,7 +116,7 @@ int grow_unbounded(struct vec *v) {
 }
 
 // CHECK-LABEL: core across_abs
-// CHECK: call abs({{%[0-9]+}}) writes args() library-fact{{$}}
+// CHECK: call abs({{%[0-9]+}}) ! {} library-fact{{$}}
 int across_abs(struct pair *s, int *__counted_by(8) a, int c) {
   if (c < -100 || c > 100)
     return 0;
