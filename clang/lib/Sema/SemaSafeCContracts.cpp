@@ -1079,6 +1079,16 @@ const Expr *clang::safeCAsWritten(const Expr *E) {
   }
 }
 
+const DeclRefExpr *clang::safeCThreadVariable(const Expr *L) {
+  L = safeCAsWritten(L);
+  if (const auto *UO = dyn_cast<UnaryOperator>(L);
+      UO && UO->getOpcode() == UO_Deref)
+    if (const auto *CE = dyn_cast<CallExpr>(safeCAsWritten(UO->getSubExpr())))
+      L = CE->getCallee()->IgnoreParenImpCasts();
+  const auto *DRE = dyn_cast<DeclRefExpr>(L);
+  return DRE && safec::threadVariable(DRE->getDecl()) ? DRE : nullptr;
+}
+
 bool clang::safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD) {
   return llvm::any_of(invariantOf(Ctx, FD->getParent()), [&](const CCmp &C) {
     return llvm::any_of(
@@ -1309,7 +1319,8 @@ static void checkWrites(Sema &S, const FunctionDecl *FD) {
            R->EvaluateAsInt(Value, Ctx) && Value.Val.getInt() == 0;
   };
   auto Store = [&](const Expr *L, const Expr *R, bool Plain) {
-    Write(L, writtenAsLValue(L), Plain && IsZero(R), /*StepsPointer=*/!Plain);
+    if (!safeCThreadVariable(L))
+      Write(L, writtenAsLValue(L), Plain && IsZero(R), /*StepsPointer=*/!Plain);
   };
   std::function<void(const Stmt *)> Walk = [&](const Stmt *S0) {
     if (!S0 || Bad || NonZero)
