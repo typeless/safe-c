@@ -2,6 +2,7 @@
 // writes within, the struct whose member its lvalue names or else the
 // lvalue's type, may hold the field's struct; in an __unsafe region it keeps
 // none.
+// A pointer stored into a local struct keeps the struct's numbers.
 // RUN: not %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=proven -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h %s 2>&1 | FileCheck %s \
 // RUN:   --check-prefix=COMPARE --implicit-check-not=error:
@@ -105,5 +106,32 @@ int element_invariant(struct jpeg *x, struct jpeg *y, unsigned j,
     return 0;
   y->order[j] = 3;
   return two[x->order[j]];
+}
+// COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
+
+struct table {
+  int n;
+  const char *_Static items[4];
+};
+
+int pointer_into_local(int *__counted_by(8) a, int i) {
+  struct table t = {3, {"a", "b", "c", "d"}};
+  if (i < 0 || i >= 4)
+    return 0;
+  t.items[i] = "e";
+  return a[t.n];
+}
+
+struct counts {
+  int n;
+  int items[4];
+};
+
+int number_into_local(int *__counted_by(8) a, int i) {
+  struct counts t = {3, {1, 2, 3, 4}};
+  if (i < 0 || i >= 4)
+    return 0;
+  t.items[i] = 7;
+  return a[t.n];
 }
 // COMPARE: [[@LINE-2]]:10: error: Safe C cannot prove
