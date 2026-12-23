@@ -41,6 +41,7 @@ import SafeC.BoundsCoreKeep
 import SafeC.BoundsCoreCheck
 import SafeC.BoundsCoreTerminated
 import SafeC.BoundsCoreCells
+import SafeC.BoundsCoreRows
 import SafeC.BoundsCoreMul
 import SafeC.BoundsCoreFacts
 import SafeC.TermStep

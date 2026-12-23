@@ -102,7 +102,7 @@ union U {
 // CHECK-LABEL: core union_parameter
 // CHECK: bb0:
 // CHECK-NEXT: [[A:%[0-9]+]] = slot 0
-// CHECK-NEXT: = call unknown<ParmVarDecl>() writes object [[A]]
+// CHECK-NEXT: = call unknown<ParmVarDecl>() ! {object [[A]]}
 int union_parameter(union U u) { return u.i; }
 
 // CHECK-LABEL: core union_copy

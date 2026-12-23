@@ -101,7 +101,7 @@ int tails(void) {
 // CHECK-LABEL: core union_member
 // CHECK: slot [[U:[0-9]+]] u : union un 8 bytes
 // CHECK: [[U0:%[0-9]+]] = slot [[U]]
-// CHECK-NEXT: = call unknown<DeclStmt>() writes object [[U0]]
+// CHECK-NEXT: = call unknown<DeclStmt>() ! {object [[U0]]}
 // CHECK-NEXT: [[UA:%[0-9]+]] = slot [[U]]
 // CHECK-NEXT: store int [[UA]], 7
 // CHECK: [[UB:%[0-9]+]] = slot [[U]]

@@ -1384,23 +1384,17 @@ struct WriteContext {
   bool BoundsProven;
 };
 
-/// A write that changes nothing in memory.
-struct WritesNothing {};
-/// A write of objects of these types: it changes a pointer place only where
+/// An effect row by its types: the objects some code may write are of these
+/// types, or nullopt, any. It changes a pointer place only where
 /// safec::mayWrite says one of them may write it or a field on its path, and
-/// any other place in memory.
-struct WritesTypes {
-  llvm::SmallVector<QualType, 2> Types;
-};
-/// A write that may change any place in memory.
-struct WritesAnything {};
-using MemoryWrite = std::variant<WritesNothing, WritesTypes, WritesAnything>;
+/// any other place in memory; with no types, it changes nothing.
+using WrittenTypes = std::optional<llvm::SmallVector<QualType, 2>>;
 
 /// Whether W may write R, or a variable in memory that picks an element on R's
 /// path.
-static bool writes(const MemoryWrite &W, const PtrRef &R, ASTContext &Ctx,
+static bool writes(const WrittenTypes &W, const PtrRef &R, ASTContext &Ctx,
                    const llvm::DenseSet<const VarDecl *> &Escaped) {
-  if (std::holds_alternative<WritesNothing>(W))
+  if (W && W->empty())
     return false;
   if (R.Path && llvm::any_of(R.Path->Subscripts, [&](const auto &S) {
         return S.Var && inMemory(PtrRef::var(S.Var), Escaped);
@@ -1408,10 +1402,9 @@ static bool writes(const MemoryWrite &W, const PtrRef &R, ASTContext &Ctx,
     return true;
   if (!inMemory(R, Escaped))
     return false;
-  const auto *Typed = std::get_if<WritesTypes>(&W);
-  if (!Typed || !R.getType()->isPointerType())
+  if (!W || !R.getType()->isPointerType())
     return true;
-  return llvm::any_of(Typed->Types, [&](QualType T) {
+  return llvm::any_of(*W, [&](QualType T) {
     if (!R.Path || R.Pointee)
       return safec::mayWrite(Ctx, T, nullptr);
     return llvm::any_of(R.Path->Fields, [&](const FieldDecl *F) {
@@ -1425,42 +1418,33 @@ static bool writes(const MemoryWrite &W, const PtrRef &R, ASTContext &Ctx,
 /// _Writes) any memory. A compiler builtin writes through its pointer
 /// parameters. In __unsafe code the type of an argument does not say what is
 /// written.
-static MemoryWrite callWrite(const CallExpr *CE, ASTContext &Ctx,
-                             const WriteContext &Writes) {
-  const bool InUnsafe =
-      Writes.InUnsafeRegion && Writes.InUnsafeRegion(CE->getBeginLoc());
-  std::optional<llvm::SmallVector<const Expr *, 2>> Named;
+static WrittenTypes callWrite(const CallExpr *CE, ASTContext &Ctx,
+                              const WriteContext &Writes) {
+  std::optional<llvm::SmallVector<safec::CallEffect, 2>> Row;
   unsigned BuiltinID = CE->getBuiltinCallee();
   if (BuiltinID && !Ctx.BuiltinInfo.isPredefinedLibFunction(BuiltinID)) {
-    Named.emplace();
+    Row.emplace();
     const FunctionDecl *Callee = CE->getDirectCallee();
     for (unsigned I = 0; I < CE->getNumArgs(); ++I) {
       QualType T = Callee && I < Callee->getNumParams()
                        ? Callee->getParamDecl(I)->getType()
                        : CE->getArg(I)->getType();
       if (T->isPointerType() && !T->getPointeeType().isConstQualified())
-        Named->push_back(CE->getArg(I));
+        Row->push_back({CE->getArg(I), I, /*Zeros=*/false});
     }
-    if (InUnsafe && !Named->empty())
-      return WritesAnything{};
   } else {
-    const FunctionProtoType *FPT = safec::contractType(CE);
-    safec::Writes W = safec::writes(FPT);
-    if (W == safec::Writes::Nothing)
-      return WritesNothing{};
-    if (W == safec::Writes::Args && !InUnsafe)
-      Named = safec::writtenArguments(CE, FPT, Ctx);
+    Row = safec::callEffects(CE, safec::contractType(CE), Ctx);
   }
-  if (!Named)
-    return WritesAnything{};
-  if (Named->empty())
-    return WritesNothing{};
-  WritesTypes Written;
-  for (const Expr *Arg : *Named) {
-    QualType Pointee = safec::writtenPointee(ignoreBoundsSafetyWrappers(Arg));
+  if (!Row || (!Row->empty() && Writes.InUnsafeRegion &&
+               Writes.InUnsafeRegion(CE->getBeginLoc())))
+    return std::nullopt;
+  llvm::SmallVector<QualType, 2> Written;
+  for (const safec::CallEffect &E : *Row) {
+    QualType Pointee =
+        safec::writtenPointee(ignoreBoundsSafetyWrappers(E.Pointer));
     if (Pointee.isNull())
-      return WritesAnything{};
-    Written.Types.push_back(Pointee);
+      return std::nullopt;
+    Written.push_back(Pointee);
   }
   return Written;
 }
@@ -1468,14 +1452,14 @@ static MemoryWrite callWrite(const CallExpr *CE, ASTContext &Ctx,
 /// What an atomic operation writes: an object of its value type, unless it only
 /// loads. A compare-exchange writes its expected value too, of that type. In
 /// __unsafe code the type does not say what is written.
-static MemoryWrite atomicWrite(const AtomicExpr *AE,
-                               const WriteContext &Writes) {
+static WrittenTypes atomicWrite(const AtomicExpr *AE,
+                                const WriteContext &Writes) {
   if (AE->getOp() == AtomicExpr::AO__c11_atomic_load ||
       AE->getOp() == AtomicExpr::AO__atomic_load_n)
-    return WritesNothing{};
+    return WrittenTypes(std::in_place);
   if (Writes.InUnsafeRegion && Writes.InUnsafeRegion(AE->getBeginLoc()))
-    return WritesAnything{};
-  return WritesTypes{{AE->getValueType()}};
+    return std::nullopt;
+  return WrittenTypes({AE->getValueType()});
 }
 
 /// The place a store to Place writes, if it is one the analysis names.
@@ -1495,10 +1479,10 @@ static bool storeOverlaps(const Expr *Place,
                           ASTContext &Ctx, const WriteContext &Writes) {
   if (Stored && !inMemory(*Stored, Writes.Escaped))
     return false;
-  MemoryWrite W = WritesTypes{{Place->getType()}};
+  WrittenTypes W({Place->getType()});
   if (!(Stored && directRoot(*Stored)) && Writes.InUnsafeRegion &&
       Writes.InUnsafeRegion(Place->getBeginLoc()))
-    W = WritesAnything{};
+    W = std::nullopt;
   if (!writes(W, R, Ctx, Writes.Escaped))
     return false;
   if (!Stored)
@@ -2275,9 +2259,9 @@ public:
 
   /// The handler of a 'cleanup' attribute runs where its variable's scope ends.
   void visitCleanup(const CFGCleanupFunction &CF) {
-    if (BoundsProven && safec::writes(safec::contractType(
-                            CF.getFunctionDecl())) != safec::Writes::Nothing)
-      forgetWrites(WritesAnything{});
+    if (BoundsProven &&
+        !safec::writesNothing(safec::contractType(CF.getFunctionDecl())))
+      forgetWrites(std::nullopt);
   }
 
   /// __null_terminated_to_indexable(p) reads *p onward to find the
@@ -2552,8 +2536,8 @@ public:
   }
 
   /// Drop the narrowing of every place W may write.
-  void forgetWrites(const MemoryWrite &W) {
-    if (std::holds_alternative<WritesNothing>(W))
+  void forgetWrites(const WrittenTypes &W) {
+    if (W && W->empty())
       return;
     forgetWritten(
         [&](const PtrRef &R) { return writes(W, R, Ctx, State.Escaped); });
