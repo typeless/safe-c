@@ -7,9 +7,12 @@ be null, how long a returned pointer lives).
 
 ```c
 // safe-c-types/zstd.h
-#include_next <zstd.h>             // the library's own header, unchanged
+#include_next <zstd.h>             // the library's own header, unchanged, on every include
+#ifndef SAFEC_TYPES_ZSTD_H          // the restatements, once
+#define SAFEC_TYPES_ZSTD_H
 #pragma clang safe_c types         // everything below is believed: the one line to audit
 ZSTD_CCtx *_Owned _Nullable ZSTD_createCCtx(void) __attribute__((malloc(ZSTD_freeCCtx, 1)));
+#endif
 ```
 
 Your program keeps writing `#include <zstd.h>`. Without a types file, Safe C rejects most calls into a library, since it
@@ -67,7 +70,11 @@ Each file's header comment lists what it leaves out and why.
 ## Contributing a library
 
 1. Create the file at the library's include path (`safe-c-types/curl/curl.h` for `<curl/curl.h>`), starting with
-   `#include_next` and `#pragma clang safe_c types`.
+   `#pragma once`, `#include_next` and `#pragma clang safe_c types`. The types gate (`check.sh`) fails on a file
+   without a guard: a second include would restate every declaration again, and a second restatement of a C library
+   builtin such as `memcmp` is an error. A library whose header adds a section on a later include (zstd's and lz4's
+   static-only part, after `#define ZSTD_STATIC_LINKING_ONLY`) needs `#include_next` on every include, so its types
+   file keeps `#include_next` first and puts the rest in an `#ifndef SAFEC_TYPES_<NAME>_H` guard, as `zstd.h` does.
 2. Redeclare each function people call, with annotations taken from the library's documentation. Cite the header line
    or doc sentence for every non-obvious ownership or lifetime claim. If the docs do not settle it, leave the function
    out: a missing declaration is a compile error, a wrong one is a memory-safety hole.

@@ -9,6 +9,7 @@
    twice. A types file cannot say a handle is a child of another. Also
    FT_New_Memory_Face keeps its file_base pointer until FT_Done_Face (:2605
    "You must not deallocate the memory before calling FT_Done_Face"). */
+#pragma once
 #include_next <freetype/freetype.h>
 #pragma clang safe_c types
 

@@ -14,6 +14,7 @@
    struct, which Safe C reads as handing over an owner, and restating the struct
    with 'err' as '_Unchecked' does not lift that, so a program does that one
    assignment in a small '__unsafe' function. */
+#pragma once
 #include_next <jpeglib.h>
 #pragma clang safe_c types
 
