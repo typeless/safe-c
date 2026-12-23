@@ -189,7 +189,6 @@ inline bool ownedAtEveryLevel(QualType T) {
 using safec::Lib;
 using safec::libName;
 using safec::libraryContract;
-using safec::errnoFunction;
 
 //===----------------------------------------------------------------------===//
 // Checks on declarations, for a whole file

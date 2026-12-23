@@ -156,8 +156,11 @@ bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD);
 /// ("__builtin___memcpy_chk" is memcpy).
 llvm::StringRef libName(llvm::StringRef N);
 
-/// errno is '(*f())' for one of these: the address of each thread's own.
-bool errnoFunction(llvm::StringRef N);
+/// D is a '_Thread_variable', a number each thread has its own copy of and code
+/// uses only by name, or a function that returns the address of one, as errno's
+/// does: a types file says so. No checked pointer reaches it, so a '_Writes'
+/// does not list it and the prover keeps no fact about it.
+bool threadVariable(const ValueDecl *D);
 
 /// What a C library function does with pointers (SafeCTypes.cpp has the
 /// table); Lib::None for one Safe C has no rule for.
@@ -197,7 +200,7 @@ const FunctionProtoType *contractType(const CallExpr *CE);
 
 /// What a call writes besides the callee's own state, as the _Writes of FPT's
 /// contract says: Unknown, no _Writes (or no FPT); Nothing, one that names
-/// nothing (the call writes at most errno); Args, one that names arguments.
+/// nothing; Args, one that names arguments.
 enum class Writes { Unknown, Nothing, Args };
 /// Whether E is one _Writes(...) of a contract.
 bool isWritesAtom(const Expr *E);

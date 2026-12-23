@@ -16,7 +16,7 @@ struct tm *g(const time_t *_Nullable p) {
   return gmtime(p); // expected-error {{'gmtime' returns one struct the whole program shares; use 'gmtime_r'}}
 }
 time_t m(struct tm *_Nullable q) {
-  return mktime(q); // expected-error {{passing nullable pointer to nonnull parameter 1}} expected-note {{add a null check before the call}}
+  return mktime(q); // expected-error {{passing nullable pointer to nonnull parameter 'tm'}} expected-note {{add a null check before the call}}
 }
 int good(void) {
   time_t t = time(0); // time() allows NULL

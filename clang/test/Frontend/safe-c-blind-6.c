@@ -25,7 +25,7 @@ void atomics(_Atomic int *__counted_by(n) p, int n, _Atomic int *one, int *e) {
   atomic_compare_exchange_strong(&x, e, 1);
   atomic_compare_exchange_strong(&x, &n, 1);          // expected-error 1+ {{is the count of another field}}
 }
-void *memcpy(void *__sized_by(1) d, const void *__sized_by(1) s, unsigned long n); // expected-error {{is a library function; include its header}} expected-error 0+ {{}} expected-note 0+ {{}}
+void *memcpy(void *__sized_by(1) d, const void *__sized_by(1) s, unsigned long n); // expected-error {{conflicting '__sized_by' attribute with the previous function declaration}} expected-note@* {{previous declaration is here}} expected-error 0+ {{}} expected-note 0+ {{}}
 typedef int v4 __attribute__((vector_size(16)));
 int lane(v4 a) { return a[4] + a[3]; } // expected-error {{vector}} expected-warning 0+ {{}}
 void store(char *__counted_by(8) b, int i) { __builtin_nontemporal_store(42, b + i); } // expected-error {{accesses memory without any check}}

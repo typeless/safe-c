@@ -3411,6 +3411,11 @@ static void diagnoseMissingConstinit(Sema &S, const VarDecl *InitDecl,
 
 void Sema::mergeDeclAttributes(NamedDecl *New, Decl *Old,
                                AvailabilityMergeKind AMK) {
+  if (getLangOpts().SafeC &&
+      safeC().CheckedUses.contains(Old->getCanonicalDecl()) &&
+      safec::threadVariable(dyn_cast<ValueDecl>(New)) &&
+      !safec::threadVariable(dyn_cast<ValueDecl>(Old)))
+    SafeCDiag(New->getLocation(), "contract-late") << New;
   if (UsedAttr *OldAttr = Old->getMostRecentDecl()->getAttr<UsedAttr>()) {
     UsedAttr *NewAttr = OldAttr->clone(Context);
     NewAttr->setInherited(true);
@@ -4819,6 +4824,22 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
   //
   // Note also that we DO NOT return at this point, because we still have
   // other tests to run.
+  if (getLangOpts().SafeC && Old->getType()->isFunctionNoProtoType() &&
+      isSafeCTypesFileDeclaration(*this, New->getLocation())) {
+    const auto *NewProto = New->getType()->getAs<FunctionProtoType>();
+    if (NewProto && NewProto->getNumParams() == 0 && !NewProto->isVariadic() &&
+        NewProto->getExtraAttributeInfo().hasSafeCContract()) {
+      FunctionProtoType::ExtProtoInfo EPI = NewProto->getExtProtoInfo();
+      EPI.ExtraAttributeInfo.SafeCPre = {};
+      EPI.ExtraAttributeInfo.SafeCPost = {};
+      const QualType Plain =
+          Context.getFunctionType(NewProto->getReturnType(), {}, EPI);
+      if (!Old->isDefined() &&
+          Context.typesAreCompatible(Old->getType(), Plain))
+        for (FunctionDecl *Prev : Old->redecls())
+          Prev->setType(Plain);
+    }
+  }
   if (getLangOpts().SafeC) {
     const auto *OldProto = Old->getType()->getAs<FunctionProtoType>();
     const auto *NewProto = New->getType()->getAs<FunctionProtoType>();
@@ -4837,7 +4858,10 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
       if (!Contract(OldProto).hasSafeCContract() &&
           Contract(NewProto).hasSafeCContract()) {
         const FunctionDecl *Def = nullptr;
-        if (safeC().CheckedUses.contains(Old->getCanonicalDecl()) ||
+        const bool MarkedLate =
+            safec::threadVariable(New) && !safec::threadVariable(Old);
+        if ((!MarkedLate &&
+             safeC().CheckedUses.contains(Old->getCanonicalDecl())) ||
             (Old->isDefined(Def) &&
              !SourceMgr.isInSystemHeader(Def->getLocation())))
           SafeCDiag(New->getLocation(), "contract-late") << New;

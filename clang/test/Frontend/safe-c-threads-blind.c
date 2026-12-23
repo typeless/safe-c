@@ -312,7 +312,8 @@ int main(int argc, const char **argv, const char **envp, char *__null_terminated
 #include <string.h>
 struct job4 { int *_Static _Nullable ip; char *_Static _Nullable cp; };
 // errno is each thread's own (r19).
-void err(struct job4 *j) { j->ip = &errno; } // expected-error {{a '_Static' field holds only literals and the addresses of globals}}
+void err(struct job4 *j) { j->ip = &errno; } // expected-error {{gives the address of a '_Thread_variable', used only by name}}
+// expected-note@* {{above stopped the ownership check}}
 
 //--- bsearch.c
 #include <stdlib.h>

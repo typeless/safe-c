@@ -586,6 +586,15 @@ bool sameStructWritten(const RecordDecl *A, const RecordDecl *B) {
   return FA == A->field_end() && FB == B->field_end();
 }
 
+bool threadVariable(const ValueDecl *D) {
+  return D && llvm::any_of(D->redecls(), [](const Decl *R) {
+           return llvm::any_of(
+               R->specific_attrs<AnnotateAttr>(), [](const AnnotateAttr *A) {
+                 return A->getAnnotation() == "safec_thread_variable";
+               });
+         });
+}
+
 bool isWrittenByLibrary(const ASTContext &Ctx, const ValueDecl *D) {
   return Ctx.getSourceManager().isInSystemHeader(D->getLocation()) ||
          llvm::any_of(
@@ -627,19 +636,11 @@ llvm::StringRef libName(llvm::StringRef N) {
 ///    (SemaChecking.cpp, constSafeCSearchResult), and one inside a
 ///    '_Thread_local' stays the thread's (never '_Static').
 ///  - EndOut: strtol's end pointer, which may not point into const text.
-///  - Static: errno's address, each thread's own ('ThreadLocal').
 ///  - UntilNextCall: library storage; getenv, setlocale and strerror are typed
 ///    const; localtime, gmtime, ctime and asctime are banned outright.
 /// A new entry that returns a pointer says which of these it is.
-/// errno is '(*f())' for one of these: the address of each thread's own.
-bool errnoFunction(StringRef N) {
-  return llvm::is_contained({"__error", "__errno_location", "___errno"}, N);
-}
-
 Lib libraryContract(StringRef N) {
   N = libName(N);
-  if (errnoFunction(N))
-    return Lib::Static;
   return llvm::StringSwitch<Lib>(N)
       .Cases({"free", "fclose", "pclose", "closedir"}, Lib::Frees)
       .Case("realloc", Lib::Reallocs)

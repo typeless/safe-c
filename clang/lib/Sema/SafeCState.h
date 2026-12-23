@@ -180,11 +180,11 @@ public:
   };
   llvm::SmallVector<CallbackCast, 2> CallbackCasts;
 
-  /// Functions used in code Safe C checks, by their canonical declaration: a
-  /// use outside system headers, or inside a function defined outside them. A
-  /// contract added after such a use is late, one added after a use in a
-  /// system header's own code is not.
-  llvm::DenseSet<const FunctionDecl *> CheckedUses;
+  /// Functions and global variables used in code Safe C checks, by their
+  /// canonical declaration: a use outside system headers, or inside a function
+  /// defined outside them. A contract or a '_Thread_variable' added after such
+  /// a use is late, one added after a use in a system header's own code is not.
+  llvm::DenseSet<const Decl *> CheckedUses;
 };
 
 class AnnotateAttr;

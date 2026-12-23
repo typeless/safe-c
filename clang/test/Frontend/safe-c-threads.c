@@ -11,6 +11,7 @@
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/globals.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/statics.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/tls.c
+// RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/errno.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/guard.c
 // RUN: %clang -fsafe-c -iquote %S/../../../safe-c-std -fsyntax-only -Xclang -verify %t/literal.c
 
@@ -127,6 +128,22 @@ int use(void) { tls++; return tls; }
 void kept_local(void) {
   int *p = &tls; // expected-error {{the address of a '_Thread_local' variable is not kept}}
   *p = 1;
+}
+
+//--- errno.c
+// expected-note@* {{above stopped the ownership check}}
+#include <errno.h>
+#include <string.h>
+int use(int *p);
+int passed(void) {
+  return use(&errno); // expected-error {{gives the address of a '_Thread_variable', used only by name}}
+}
+int searched(void) {
+  return memchr(&errno, 0, sizeof errno) != 0; // expected-error {{gives the address of a '_Thread_variable', used only by name}}
+}
+int named(void) {
+  errno = 0;
+  return errno;
 }
 
 //--- guard.c

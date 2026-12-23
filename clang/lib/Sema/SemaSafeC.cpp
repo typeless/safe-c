@@ -418,6 +418,13 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "not compiled as Safe C; declare a Safe C function in a Safe C header",
      /*InUnsafeToo=*/true},
     {"library-note-declared", std::nullopt, "declared here"},
+    {"thread-variable-address", SafeCRule::OutlivesReferent,
+     "%0 %select{is|gives the address of}1 a '_Thread_variable', used only by "
+     "name: a call may change it without saying so, so no pointer to it is "
+     "made"},
+    {"thread-variable-place", SafeCRule::TrustedPromise,
+     "'_Thread_variable' goes on a number, or on a function that returns a "
+     "pointer to one"},
     {"types-file", SafeCRule::TrustedPromise,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
@@ -1739,8 +1746,10 @@ public:
       S.SafeCDiag(Loc, "count-group-base");
   }
   bool VisitBinaryOperator(BinaryOperator *BO) {
-    if (BO->isAssignmentOp())
+    if (BO->isAssignmentOp()) {
       markWritten(BO->getLHS());
+      allowThreadVariable(BO->getLHS());
+    }
     if (BO->getOpcode() == BO_Assign && safec::holdsSync(S.Context, BO->getLHS()->getType()))
       S.SafeCDiag(BO->getExprLoc(), "sync-copy") << BO->getLHS()->getType();
     else if (BO->getOpcode() == BO_Assign &&
@@ -2151,9 +2160,31 @@ public:
     S.SafeCDiag(E->getExprLoc(), "block");
     return true;
   }
+  /// The names of a '_Thread_variable' where it is read, stored to or measured:
+  /// every other use of one is refused, since it could make a pointer to it.
+  llvm::SmallPtrSet<const Expr *, 8> ThreadVariablesNamed;
+  void allowThreadVariable(const Expr *L) {
+    if (const DeclRefExpr *E = safeCThreadVariable(L))
+      ThreadVariablesNamed.insert(E);
+  }
+  bool VisitTypeOfExprTypeLoc(TypeOfExprTypeLoc TL) {
+    allowThreadVariable(TL.getUnderlyingExpr());
+    return true;
+  }
+  bool VisitExpr(Expr *E) {
+    if (E->containsErrors())
+      for (const Stmt *Child : E->children())
+        if (const auto *Operand = dyn_cast_or_null<Expr>(Child))
+          allowThreadVariable(Operand);
+    return true;
+  }
   bool VisitDeclRefExpr(DeclRefExpr *E) {
     checkLibraryGlobal(E);
     collectVoid();
+    if (safec::threadVariable(E->getDecl()) &&
+        !ThreadVariablesNamed.contains(E))
+      S.SafeCDiag(E->getExprLoc(), "thread-variable-address")
+          << E->getDecl() << isa<FunctionDecl>(E->getDecl());
     const auto *F = dyn_cast<FunctionDecl>(E->getDecl());
     if (F && llvm::is_contained(S.safeC().UnsafeCalls, E->getExprLoc()))
       return true;
@@ -2521,6 +2552,8 @@ public:
                         [this](const Stmt *C) { return writesIn(C); });
   }
   bool VisitUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr *E) {
+    if (!E->isArgumentType())
+      allowThreadVariable(E->getArgumentExpr());
     if ((E->getKind() == UETT_SizeOf || E->getKind() == UETT_CountOf) &&
         S.Context.getAsVariableArrayType(E->getTypeOfArgument()) &&
         (E->isArgumentType()
@@ -2563,6 +2596,8 @@ public:
   }
   bool VisitCastExpr(CastExpr *C) {
     checkContractConversion(C);
+    if (C->getCastKind() == CK_LValueToRValue || C->getCastKind() == CK_ToVoid)
+      allowThreadVariable(C->getSubExpr());
     if (const auto *EC = dyn_cast<ExplicitCastExpr>(C);
         EC && EC->getTypeAsWritten()->isVariablyModifiedType())
       S.SafeCDiag(C->getBeginLoc(), "vla-type-name");
@@ -2817,6 +2852,8 @@ public:
     VisitUnaryOperatorWrites(UO);
     if (UO->isIncrementDecrementOp())
       checkGroupBase(UO, UO->getSubExpr(), UO->getOperatorLoc());
+    if (UO->isIncrementDecrementOp())
+      allowThreadVariable(UO->getSubExpr());
     StringRef Tag;
     if (UO->isIncrementDecrementOp() && inString(UO->getSubExpr()))
       S.SafeCDiag(UO->getOperatorLoc(), "terminator-step");
@@ -3864,6 +3901,30 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                FD->getType() != FD->getPreviousDecl()->getType())
       S.SafeCDiag(FD->getLocation(), "types-file")
           << ("this declaration of '" + FD->getName() + "'").str();
+  }
+  if (const auto *VD = dyn_cast<NamedDecl>(D);
+      VD && !VD->isInvalidDecl() &&
+      llvm::any_of(VD->specific_attrs<AnnotateAttr>(),
+                   [](const AnnotateAttr *A) {
+                     return !A->isInherited() &&
+                            A->getAnnotation() == "safec_thread_variable";
+                   })) {
+    const auto *FD = dyn_cast<FunctionDecl>(VD);
+    const auto *Var = dyn_cast<VarDecl>(VD);
+    const QualType T = FD ? FD->getReturnType()->getPointeeType()
+                       : Var && Var->hasGlobalStorage() ? Var->getType()
+                                                        : QualType();
+    if (T.isNull() || !T->isRealType())
+      S.SafeCDiag(VD->getLocation(), "thread-variable-place");
+    else if (!S.getSourceManager().isInSystemHeader(VD->getLocation()) &&
+             !S.getPreprocessor().isSafeCTypesFile(VD->getLocation()))
+      S.SafeCDiag(VD->getLocation(), "types-file")
+          << ("'_Thread_variable' on '" + VD->getName() + "'").str();
+    else if (llvm::none_of(VD->redecls(), [&](const Decl *R) {
+               return safec::isLibraryDeclaration(S.Context,
+                                                  cast<ValueDecl>(R));
+             }))
+      S.SafeCDiag(VD->getLocation(), "types-file-alone") << VD;
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&

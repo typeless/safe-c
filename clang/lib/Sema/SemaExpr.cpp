@@ -24278,17 +24278,22 @@ static bool isImplicitlyDefinableConstexprFunction(FunctionDecl *Func) {
   return CCD && CCD->getInheritedConstructor();
 }
 
+static void noteSafeCCheckedUse(Sema &S, SourceLocation Loc,
+                                const ValueDecl *D) {
+  if (!S.getLangOpts().SafeC)
+    return;
+  const NamedDecl *User = S.getCurFunctionOrMethodDecl();
+  if (!S.SourceMgr.isInSystemHeader(Loc) ||
+      (User && !S.SourceMgr.isInSystemHeader(User->getLocation())))
+    S.safeC().CheckedUses.insert(D->getCanonicalDecl());
+}
+
 void Sema::MarkFunctionReferenced(SourceLocation Loc, FunctionDecl *Func,
                                   bool MightBeOdrUse) {
   assert(Func && "No function?");
 
   Func->setReferenced();
-  if (getLangOpts().SafeC) {
-    const NamedDecl *User = getCurFunctionOrMethodDecl();
-    if (!SourceMgr.isInSystemHeader(Loc) ||
-        (User && !SourceMgr.isInSystemHeader(User->getLocation())))
-      safeC().CheckedUses.insert(Func->getCanonicalDecl());
-  }
+  noteSafeCCheckedUse(*this, Loc, Func);
 
   // Recursive functions aren't really used until they're used from some other
   // context.
@@ -26008,6 +26013,8 @@ static void DoMarkVarDeclReferenced(
           isa<FunctionParmPackExpr>(E)) &&
          "Invalid Expr argument to DoMarkVarDeclReferenced");
   Var->setReferenced();
+  if (Var->hasGlobalStorage())
+    noteSafeCCheckedUse(SemaRef, Loc, Var);
 
   if (Var->isInvalidDecl())
     return;

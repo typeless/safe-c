@@ -72,6 +72,10 @@ safeCConstTableRange(const ASTContext &Ctx, const Expr *L,
 /// 'void').
 const Expr *safeCAsWritten(const Expr *E);
 
+/// The name in the lvalue L of a '_Thread_variable', or null: the variable's,
+/// or that of the function whose result L dereferences.
+const DeclRefExpr *safeCThreadVariable(const Expr *L);
+
 /// The first place a body assigns, increments or takes the address of Param.
 struct SafeCParamWrite {
   const ParmVarDecl *Param;

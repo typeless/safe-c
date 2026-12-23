@@ -1480,17 +1480,19 @@ private:
     }
     return V;
   }
-  /// D is a global, or a field or element of one, written by its name; or
-  /// errno ('(*__error())'), which is each thread's own.
-  static bool namedGlobal(Value D) {
+  /// D is a global, or a field or element of one, written by its name; or a
+  /// '_Thread_variable' a function gives the address of ('(*__error())').
+  bool namedGlobal(Value D) const {
     mlir::Operation *Op = addrRoot(D).getDefiningOp();
     if (Op && mlir::isa<cir::GetGlobalOp>(Op))
       return true;
     auto C = mlir::dyn_cast_or_null<cir::CallOp>(Op);
-    return C && C.getCallee() && errnoFunction(cName(*C.getCallee()));
+    return C && C.getCallee() &&
+           safec::threadVariable(dyn_cast_or_null<FunctionDecl>(
+               Gen.getDeclForMangledName(*C.getCallee())));
   }
   /// V is (a part of) a '_Thread_local' variable, or a value carrying the
-  /// mark (errno's address).
+  /// mark (a '_Thread_variable').
   bool threadLocalValue(Value V) {
     if (Val *X = val(V); X && X->ThreadLocal)
       return true;
@@ -3548,9 +3550,12 @@ void FunctionCheck::call(cir::CallOp Op) {
   }
   // A builtin (wcslen) given a contract by a types file is read the same way.
   // '_Until_next_call' is read as the C library's getenv is, wherever it is.
-  const bool Ours =
-      (Through || ours(Callee) || Contracted) && !FileRules::untilNextCall(Callee);
-  Lib K0 = Ours ? Lib::None : libraryContract(Name);
+  const bool ThreadVariable = safec::threadVariable(Callee);
+  const bool Ours = (Through || ours(Callee) || Contracted) &&
+                    !FileRules::untilNextCall(Callee) && !ThreadVariable;
+  Lib K0 = Ours             ? Lib::None
+           : ThreadVariable ? Lib::Static
+                            : libraryContract(Name);
   unsigned FreeArg = 0;
   std::string FreeFamily = libName(Name).str();
   SmallVector<std::string, 2> Closers;
@@ -3722,10 +3727,7 @@ void FunctionCheck::call(cir::CallOp Op) {
                                                 "what it frees");
     if (K == Lib::Static) {
       Vals[Res] = mk(Val::Static);
-      // errno is each thread's own: its address is not '_Static' (round 11:
-      // r19, 'j->ip = &errno').
-      if (errnoFunction(libName(Name)))
-        Vals[Res].ThreadLocal = true;
+      Vals[Res].ThreadLocal = ThreadVariable;
       return;
     }
     if (K == Lib::Frees) {
