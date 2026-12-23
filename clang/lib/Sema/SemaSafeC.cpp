@@ -129,12 +129,13 @@ void Sema::emitSafeCUnusedUnsafeWarnings() {
 
 namespace {
 /// A Safe C diagnostic registered at run time. Errors are issued as errors no
-/// flag or pragma can lower, and are ignored inside `__unsafe`; notes attach
-/// to the preceding error.
+/// flag or pragma can lower, ignored inside `__unsafe` unless InUnsafeToo.
+/// Notes attach to the preceding error.
 struct SafeCDiagInfo {
   const char *Key;
   std::optional<SafeCRule> Rule; // none for a note
   const char *Text;
+  bool InUnsafeToo = false; // also an error inside `__unsafe`
 };
 
 // New Safe C diagnostics go here. Say why the code is unsafe and what to
@@ -294,6 +295,16 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "no types file declares %1; to check its calls, add "
      "'~/.safe-c/types/%0' that does '#include_next <%0>' and declares %1 "
      "again with its sizes (docs: Library types)"},
+    {"library-undescribed", SafeCRule::UncheckedCall,
+     "nothing says how much memory %0 accesses or keeps through what this "
+     "call passes it, so the call cannot be checked; describe %0's "
+     "parameters in a types file (a header that starts with '#pragma clang "
+     "safe_c types' and includes %0's header)"},
+    {"library-undescribed-function", SafeCRule::UncheckedCall,
+     "no types file describes %0, so nothing says what it needs from its "
+     "arguments; describe %0 in a types file (a header that starts with "
+     "'#pragma clang safe_c types', includes the header that declares %0, and "
+     "declares %0 again)"},
     {"library-unchecked-ncmp", SafeCRule::UncheckedCall,
      "%0 is checked only with strings ('__null_terminated'), and this "
      "argument is a buffer; to compare a prefix of a buffer use 'memcmp', "
@@ -405,6 +416,14 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"alloc-size-redecl", SafeCRule::TrustedPromise,
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
+    {"types-file-alone", SafeCRule::TrustedPromise,
+     "a types file adds contracts to a system or legacy header's "
+     "declarations; no such header declares %0 before here"},
+    {"library-definition", SafeCRule::TrustedPromise,
+     "%0 is declared by a system or legacy header or a types file, so it is "
+     "not compiled as Safe C; declare a Safe C function in a Safe C header",
+     /*InUnsafeToo=*/true},
+    {"library-note-declared", std::nullopt, "declared here"},
     {"types-file", SafeCRule::TrustedPromise,
      "%0 here is believed as the library's contract, and nothing checks it; "
      "put it in a types file, a header that starts with '#pragma clang "
@@ -429,7 +448,7 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "what it accesses"},
     {"cast-incomplete", SafeCRule::PointerCast,
      "%0 is not complete here, so nothing says what the memory holds; move "
-     "the cast after the struct's definition"},
+     "this after its definition"},
     {"init-override", SafeCRule::PartlyReplaced,
      "this replaces part of a value given whole earlier in the same braces, "
      "and the rest may depend on it; assign it after the declaration"},
@@ -574,6 +593,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "ends"},
     {"library-field", SafeCRule::PrivateField,
      "the fields of %0 belong to the library; use its functions"},
+    {"library-redeclaration", SafeCRule::TrustedPromise,
+     "%0 is a C library function of type %1; a Safe C declaration cannot "
+     "give it another type"},
+    {"cast-to-atomic", SafeCRule::AtomicBypassed,
+     "a cast converts to the non-atomic type; cast to %0 instead of %1"},
     {"atomic-cast", SafeCRule::AtomicBypassed,
      "a pointer to an '_Atomic' object used as a plain pointer makes "
      "unsynchronized accesses; keep the '_Atomic' type"},
@@ -912,10 +936,11 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
   const SafeCDiagInfo &D = safeCDiagInfo(Key);
   DiagnosticIDs &IDs = *getDiagnostics().getDiagnosticIDs();
   if (!D.Rule)
-    return Diag(Loc, IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
-                         diag::Severity::Fatal, D.Text,
-                         DiagnosticIDs::CLASS_NOTE)));
-  bool InUnsafe = inSafeCUnsafeParse() || isInSafeCUnsafeRegion(Loc);
+    return Diag(Loc,
+                IDs.getCustomDiagID(DiagnosticIDs::CustomDiagDesc(
+                    diag::Severity::Fatal, D.Text, DiagnosticIDs::CLASS_NOTE)));
+  bool InUnsafe = !D.InUnsafeToo &&
+                  (inSafeCUnsafeParse() || isInSafeCUnsafeRegion(Loc));
   if (InUnsafe)
     noteSafeCUnsafeRegionUsed(Loc);
   else
@@ -925,7 +950,8 @@ Sema::SemaDiagnosticBuilder Sema::SafeCDiag(SourceLocation Loc,
                   InUnsafe ? diag::Severity::Ignored : diag::Severity::Error,
                   safeCDiagText(*this, D),
                   InUnsafe ? DiagnosticIDs::CLASS_WARNING
-                           : DiagnosticIDs::CLASS_ERROR)));
+                           : DiagnosticIDs::CLASS_ERROR,
+                  /*ShowInSystemHeader=*/!InUnsafe)));
 }
 
 namespace {
@@ -1219,6 +1245,16 @@ struct FieldRebinder : TreeTransform<FieldRebinder> {
 };
 } // namespace
 
+bool clang::isSafeCResourceHeader(Sema &S, SourceLocation Loc) {
+  llvm::SmallString<128> H(S.getPreprocessor()
+                               .getHeaderSearchInfo()
+                               .getHeaderSearchOpts()
+                               .ResourceDir);
+  llvm::sys::path::append(H, "include", "safec.h");
+  return S.getSourceManager().getFilename(
+             S.getSourceManager().getExpansionLoc(Loc)) == H.str();
+}
+
 bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   SourceManager &SM = S.getSourceManager();
   if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion() ||
@@ -1314,7 +1350,7 @@ bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
                                      SourceLocation Loc, ArrayRef<Expr *> Args) {
   if (!S.getLangOpts().SafeC || !F || !F->getIdentifier() || !F->isExternC() ||
       S.getSourceManager().isInSystemHeader(Loc) ||
-      !S.getSourceManager().isInSystemHeader(F->getLocation()))
+      !safec::isLibraryFunction(S.Context, F))
     return false;
   // The header already made naming it an error that says what to use instead;
   // the call's other checks skip it. The call itself is built as usual: a
@@ -1380,7 +1416,7 @@ static bool flexRecord(const DeclContext *DC) {
 /// checkTaggedUnions refuses the tag on any other union.
 static bool isTaggable(const RecordDecl *U) {
   ASTContext &Ctx = U->getASTContext();
-  return Sema::isSafeCPlainData(Ctx, Ctx.getCanonicalTagType(U),
+  return safec::isPlainData(Ctx, Ctx.getCanonicalTagType(U),
                                 /*VoidIsPlain=*/true);
 }
 
@@ -1648,9 +1684,11 @@ void clang::checkSafeCPointerStorage(Sema &S, Decl *D) {
           << S.Context.getBaseElementType(FD->getType());
   checkTaggedUnions(S, RD);
   if (RD->isUnion() && std::distance(RD->field_begin(), RD->field_end()) > 1)
-    for (const FieldDecl *FD : RD->fields())
-      if (getSafeCAnnotation(FD, "safec_when") == nullptr && holdsOwner(FD->getType()))
+    for (const FieldDecl *FD : RD->fields()) {
+      if (getSafeCAnnotation(FD, "safec_when") == nullptr &&
+          holdsOwner(FD->getType()))
         S.SafeCDiag(FD->getLocation(), "owned-in-union") << FD;
+    }
 }
 
 /// The field or variable an lvalue names directly (x, s.f, p->f), if any.
@@ -1686,8 +1724,8 @@ static const FieldDecl *pointerUnionMember(const ASTContext &Ctx,
   if (Tag.empty())
     return nullptr;
   for (const FieldDecl *M : U->fields())
-    if (!Sema::isSafeCPlainData(const_cast<ASTContext &>(Ctx), M->getType(),
-                                /*VoidIsPlain=*/true))
+    if (!safec::isPlainData(const_cast<ASTContext &>(Ctx), M->getType(),
+                            /*VoidIsPlain=*/true))
       return F;
   return nullptr;
 }
@@ -1922,7 +1960,7 @@ public:
     // literal ('{ .run = fake }'), with no member expression (Fable review
     // 2026-12-01, t3c). Fields the list leaves out are zeroed, as by '= {}'.
     if (const RecordDecl *RD = L->getType()->getAsRecordDecl();
-        RD && isPrivateRecord(RD))
+        RD && isPrivateRecord(RD)) {
       for (const FieldDecl *F : RD->fields()) {
         const unsigned Slot = safec::initIndex(F);
         const Expr *I = !F->isUnnamedBitField() && Slot < L->getNumInits()
@@ -1933,6 +1971,7 @@ public:
           break;
         }
       }
+    }
     for (const Expr *I : L->inits()) {
       if (!I)
         continue;
@@ -2002,7 +2041,7 @@ public:
   void checkVaList(const CallExpr *Call, const FunctionDecl *F) {
     const auto *FA = F->getAttr<FormatAttr>();
     if (!FA || FA->getFirstArg() != 0 || !F->getIdentifier() ||
-        !S.getSourceManager().isInSystemHeader(F->getLocation()))
+        !safec::isLibraryFunction(S.Context, F))
       return;
     bool Takes = false;
     for (const ParmVarDecl *P : F->parameters())
@@ -2211,7 +2250,7 @@ public:
         // means. (Not isEvaluatable: it asserts on a syntactic init list.)
         if (Des.isArrayRangeDesignator() &&
             (D->getInit()->HasSideEffects(S.Context) ||
-             !S.isSafeCPlainData(S.Context, D->getInit()->getType(), true))) {
+             !safec::isPlainData(S.Context, D->getInit()->getType(), true))) {
           S.SafeCDiag(D->getBeginLoc(), "range-designator");
           break;
         }
@@ -2325,8 +2364,18 @@ public:
     if (F && !DirectCallees.contains(E) &&
         F->getFirstDecl()->hasAttr<SafeCPreAttr>())
       S.SafeCDiag(E->getExprLoc(), "pre-pointer") << F;
+    if (F && !DirectCallees.contains(E) &&
+        (Fn ? safec::boundsProven(Fn)
+            : S.getLangOpts().getSafeCBounds() ==
+                  LangOptions::SafeCBoundsMode::Proven) &&
+        isSafeCUndescribedLibrary(S, F)) {
+      S.SafeCDiag(E->getExprLoc(), "library-undescribed-function") << F;
+      return true;
+    }
     if (!F || DirectCallees.contains(E) || !F->getIdentifier() ||
-        !S.getSourceManager().isInSystemHeader(F->getLocation()))
+        !(S.getSourceManager().isInSystemHeader(F->getLocation()) ||
+          (safec::isLibraryFunction(S.Context, F) &&
+           isSafeCLibcFunction(S, F))))
       return true;
     // Harmless: no pointer is written through, and no bounds are needed.
     if (llvm::is_contained({"malloc", "calloc", "free", "realloc"},
@@ -2698,15 +2747,12 @@ public:
       if (!Same && flexRecord(FromT->getPointeeType()) &&
           !FlexMayConvert.count(C) && !ToT->getPointeeType().isConstQualified())
         S.SafeCDiag(C->getExprLoc(), "flex-bytes") << FromT->getPointeeType();
-      if (const RecordDecl *To = ToT->getPointeeType()->getAsRecordDecl();
-          !Same && To && !To->getDefinition() && !FromT->isVoidPointerType() &&
-          C->getCastKind() != CK_NullToPointer && isa<ExplicitCastExpr>(C))
-        S.SafeCDiag(C->getExprLoc(), "cast-incomplete") << ToT->getPointeeType();
-      if (const RecordDecl *From = FromT->getPointeeType()->getAsRecordDecl();
-          !Same && From && !From->getDefinition() && !ToT->isVoidPointerType() &&
-          isa<ExplicitCastExpr>(C))
-        S.SafeCDiag(C->getExprLoc(), "cast-incomplete")
-            << FromT->getPointeeType();
+      if (const auto *CS = dyn_cast<CStyleCastExpr>(C);
+          CS && CS->getLParenLoc() == CS->getRParenLoc() && !Same &&
+          !FromT->isVoidPointerType() && !ToT->isVoidPointerType())
+        for (QualType T : {ToT->getPointeeType(), FromT->getPointeeType()})
+          if (T->getAsTagDecl() && T->isIncompleteType())
+            S.SafeCDiag(C->getExprLoc(), "cast-incomplete") << T;
       if (!Same && flexRecord(ToT->getPointeeType()) &&
           !FromT->isVoidPointerType() &&
           C->getCastKind() != CK_NullToPointer)
@@ -2769,8 +2815,8 @@ public:
       if (!FP->isVoidType() && !TP->isVoidType() && !FP->isFunctionType() &&
           !TP->isFunctionType() && !FP->isIncompleteType() &&
           !TP->isIncompleteType() &&
-          S.isSafeCPlainData(S.Context, FP, true) &&
-          S.isSafeCPlainData(S.Context, TP, true) &&
+          safec::isPlainData(S.Context, FP, true) &&
+          safec::isPlainData(S.Context, TP, true) &&
           !S.Context.hasSameUnqualifiedType(FP, TP) && !plainAlias(FP, TP) &&
           !mayAlias(FP, TP) &&
           // (Two structs of one name are 'can treat memory as the wrong type'.)
@@ -2788,15 +2834,20 @@ public:
       return true;
     // A pointer to nothing (null) or to pointer-free data is harmless.
     QualType T = From->getPointeeType();
-    if (!S.isSafeCPlainData(S.Context, T, /*VoidIsPlain=*/true))
-      S.SafeCDiag(C->getExprLoc(), "void-over-pointers") << T;
+    if (!safec::isPlainData(S.Context, T, /*VoidIsPlain=*/true)) {
+      S.SafeCDiag(C->getExprLoc(), T->getAsTagDecl() && T->isIncompleteType()
+                                       ? "cast-incomplete"
+                                       : "void-over-pointers")
+          << T;
+    }
     return true;
   }
 
   bool VisitVarDecl(VarDecl *VD) {
     if (VD->hasAttr<FormatAttr>())
       S.SafeCDiag(VD->getLocation(), "format-pointer");
-    if (VD->isLocalVarDecl() && S.Context.getAsVariableArrayType(VD->getType())) {
+    if (VD->isLocalVarDecl() &&
+        S.Context.getAsVariableArrayType(VD->getType())) {
       // Leaving its block also gives back what 'alloca' took in it.
       SawVLA = VD->getLocation();
       if (SawAlloca.isValid())
@@ -2809,8 +2860,9 @@ public:
       S.SafeCDiag(VD->getLocation(), "library-field") << VD->getType();
     if (const auto *VLA = S.Context.getAsVariableArrayType(VD->getType());
         VLA && VD->isLocalVarDecl() &&
-        !S.isSafeCPlainData(S.Context, VLA->getElementType(), true))
+        !safec::isPlainData(S.Context, VLA->getElementType(), true)) {
       S.SafeCDiag(VD->getLocation(), "vla-pointers") << VLA->getElementType();
+    }
     return true;
   }
 
@@ -3092,13 +3144,17 @@ public:
           S.SafeCDiag(T->getExprLoc(), "string-result");
       }
       const VarDecl *Buf = namedBase(T->getPointer());
-      bool Local = Buf && Buf->hasLocalStorage() && Buf->getType()->isArrayType();
-      bool System = F && S.getSourceManager().isInSystemHeader(F->getLocation());
-      if (Call->getType()->isAnyPointerType() &&
+      bool Local =
+          Buf && Buf->hasLocalStorage() && Buf->getType()->isArrayType();
+      bool System = safec::isLibraryFunction(S.Context, F);
+      bool LibraryCharResult =
+          System && Call->getType()->isAnyPointerType() &&
           !Call->getType()->isVoidPointerType() &&
-          Call->getType()->getPointeeType()->isAnyCharacterType() && System &&
-          !llvm::is_contained({"strdup", "strndup", "getenv", "strcpy", "strcat"},
-                              F->getName()))
+          Call->getType()->getPointeeType()->isAnyCharacterType();
+      if (LibraryCharResult &&
+          !llvm::is_contained(
+              {"strdup", "strndup", "getenv", "strcpy", "strcat"},
+              F->getName()))
         S.SafeCDiag(T->getExprLoc(), "string-result");
       StringRef Kind = safeCPointerKind(Call->getType());
       // (A borrow a function returns is from its first borrowed parameter.)
@@ -3110,7 +3166,8 @@ public:
                    (T->isAnyPointerType() && K != "owned" && K != "static" &&
                     K != "unchecked"));
       }
-      if (!System && First && Kind != "owned" && Kind != "static" && Kind != "unchecked" &&
+      if (!LibraryCharResult && First && Kind != "owned" && Kind != "static" &&
+          Kind != "unchecked" &&
           (Call->getType()->isValueTerminatedType() ||
            Call->getType()->isRecordType()))
         S.SafeCDiag(T->getExprLoc(), "string-result");
@@ -3138,7 +3195,7 @@ public:
           bool VisitCallExpr(CallExpr *C) {
             const FunctionDecl *D = C->getDirectCallee();
             Ours |= !D || (!D->getBuiltinID() &&
-                           !S->getSourceManager().isInSystemHeader(D->getLocation()));
+                           !safec::isWrittenByLibrary(S->Context, D));
             return true;
           }
         } Cs;
@@ -3303,7 +3360,7 @@ public:
     const FunctionDecl *F = C->getDirectCallee();
     if (!F || Tested.contains(C) || !F->isExternC() ||
         !C->getType()->isValueTerminatedType() ||
-        !S.getSourceManager().isInSystemHeader(F->getLocation()))
+        !safec::isLibraryFunction(S.Context, F))
       return;
     // Any library function given a buffer to write may return it.
     for (const ParmVarDecl *P : F->parameters())
@@ -3346,9 +3403,21 @@ public:
   }
   void checkLibraryGlobal(const DeclRefExpr *E) {
     const auto *VD = dyn_cast<VarDecl>(E->getDecl());
-    if (!VD || !VD->hasGlobalStorage() || VD->getTLSKind() || !VD->getIdentifier() ||
-        !S.getSourceManager().isInSystemHeader(VD->getLocation()) ||
+    if (!VD || !VD->hasGlobalStorage() || VD->getTLSKind() ||
+        !VD->getIdentifier() ||
+        llvm::none_of(VD->redecls(),
+                      [&](const VarDecl *R) {
+                        return safec::isLibraryDeclaration(S.Context, R);
+                      }) ||
         S.getSourceManager().isInSystemHeader(E->getExprLoc()))
+      return;
+    const VarDecl *Governing = VD;
+    while (Governing &&
+           Governing->isThisDeclarationADefinition() ==
+               VarDecl::DeclarationOnly &&
+           !safec::isWrittenByLibrary(S.Context, Governing))
+      Governing = Governing->getPreviousDecl();
+    if (Governing && !safec::isWrittenByLibrary(S.Context, Governing))
       return;
     QualType T = S.Context.getBaseElementType(VD->getType());
     if (T.isConstQualified() || T->isAtomicType() || T->isFunctionType())
@@ -3466,8 +3535,9 @@ public:
     checkFgets(Call);
     if (const FunctionDecl *F = Call->getDirectCallee();
         F && F->isExternC() && F->getIdentifier() && Call->getNumArgs() > 1 &&
-        (F->getName().starts_with("strto") || F->getName().starts_with("wcsto")) &&
-        S.getSourceManager().isInSystemHeader(F->getLocation()) &&
+        (F->getName().starts_with("strto") ||
+         F->getName().starts_with("wcsto")) &&
+        safec::isLibraryFunction(S.Context, F) &&
         F->getParamDecl(1)->getType()->isPointerType() &&
         F->getParamDecl(1)->getType()->getPointeeType()->isPointerType() &&
         !plain(Call->getArg(1))
@@ -3797,44 +3867,41 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   // ownership checker reads the mark. Elsewhere an annotated one is an error
   // and a plain one gives no contract.
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
-      FD && !FD->isThisDeclarationADefinition() && FD->getPreviousDecl() &&
-      S.getSourceManager().isInSystemHeader(FD->getPreviousDecl()->getLocation()) &&
+      FD && !FD->isThisDeclarationADefinition() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
-    if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
-      const_cast<FunctionDecl *>(FD)->addAttr(AnnotateAttr::CreateImplicit(
-          S.Context, "safec_types", nullptr, 0));
-    else if (SafeCRedeclared &&
-             FD->getType() != FD->getPreviousDecl()->getType())
+    const FunctionDecl *Header = nullptr;
+    for (const FunctionDecl *R : FD->redecls())
+      if (R != FD && !R->isImplicit() &&
+          S.getSourceManager().isInSystemHeader(R->getLocation()) &&
+          S.getSourceManager().isBeforeInTranslationUnit(R->getLocation(),
+                                                         FD->getLocation()))
+        Header = R;
+    if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
+      if (!safec::isLibraryDeclaration(S.Context, FD) && !FD->isInvalidDecl())
+        S.SafeCDiag(FD->getLocation(), "types-file-alone") << FD;
+    } else if (Header && SafeCRedeclared &&
+               FD->getType() != FD->getPreviousDecl()->getType())
       S.SafeCDiag(FD->getLocation(), "types-file")
           << ("this declaration of '" + FD->getName() + "'").str();
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D))
     checkTypesFileOrder(S, FD);
-  // The same contract when the types file comes first: safec.h, which the
-  // driver includes before anything, restates libc functions that glibc's
-  // header declares only later (issue 5).
-  if (const auto *FD = dyn_cast<FunctionDecl>(D);
-      FD && !FD->isThisDeclarationADefinition() &&
-      // (Before it, at most the compiler's own declaration of a builtin.)
-      llvm::all_of(FD->redecls(),
-                   [&](const FunctionDecl *R) {
-                     return R == FD || R->isImplicit() ||
-                            !S.getSourceManager().isBeforeInTranslationUnit(
-                                R->getLocation(), FD->getLocation());
-                   }) &&
-      FD->isExternC() &&
-      S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
-    const_cast<FunctionDecl *>(FD)->addAttr(
-        AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
   // Checks and struct initializers call these, by symbol name: 'static' makes
   // no difference.
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && S.getLangOpts().SafeC && FD->getIdentifier() &&
       FD->isThisDeclarationADefinition() &&
       !S.getSourceManager().isInSystemHeader(FD->getLocation())) {
+    bool Unsafe = S.inSafeCUnsafeParse() ||
+                  S.isInSafeCUnsafeRegion(FD->getLocation());
+    bool Refused = false;
+    auto Replaces = [&](StringRef Key) {
+      Refused = !Unsafe;
+      return S.SafeCDiag(FD->getLocation(), Key) << FD;
+    };
     if (safec::compilerCalls(FD->getName()) ||
         FD->getName().starts_with("__safec_"))
-      S.SafeCDiag(FD->getLocation(), "compiler-function") << FD;
+      Replaces("compiler-function");
     // This definition replaces the library's for the whole program, and files
     // that see only the header rely on what the header says. The names are
     // for a file that does not include it.
@@ -3851,7 +3918,7 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                            [&](StringRef P) {
                              return FD->getName().starts_with(P);
                            })))
-      S.SafeCDiag(FD->getLocation(), "library-function") << FD;
+      Replaces("library-function");
     else if (FD->hasExternalFormalLinkage())
       for (const FunctionDecl *R : FD->redecls()) {
         SourceLocation L = R->getLocation();
@@ -3860,12 +3927,25 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
         if (L.isInvalid() || !S.getSourceManager().isInSystemHeader(L) ||
             S.getPreprocessor().isSafeCLegacyFile(L))
           continue;
-        S.SafeCDiag(FD->getLocation(), "system-header-function")
-            << FD
+        Replaces("system-header-function")
             << llvm::sys::path::filename(S.getSourceManager().getFilename(
                    S.getSourceManager().getExpansionLoc(L)));
         break;
       }
+    const FunctionDecl *Library = nullptr;
+    for (const FunctionDecl *R : FD->redecls())
+      if (R != FD && safec::isLibraryDeclaration(S.Context, R) &&
+          !(R->isImplicit() && FD->getBuiltinID() == Builtin::BIabort) &&
+          !S.getPreprocessor().isSafeCLegacyFile(R->getLocation()) &&
+          (!Unsafe ||
+           S.getSourceManager().isInSystemHeader(R->getLocation())))
+        Library = R;
+    if (Refused)
+      Library = nullptr;
+    else if (Library || S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+      S.SafeCDiag(FD->getLocation(), "library-definition") << FD;
+    if (Library)
+      S.SafeCDiag(Library->getLocation(), "library-note-declared");
   }
   if (const auto *FD = dyn_cast<FunctionDecl>(D);
       FD && SafeCRedeclared && FD->getIdentifier() && FD->isExternC() &&
@@ -3886,17 +3966,63 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
     // safec.h's own annotated redeclarations (for C libraries that do not
     // annotate themselves, glibc and musl) are not a user's. The driver
     // includes it by full path, so it is not found as a system header.
-    auto IsSafeCHeader = [&] {
-      llvm::SmallString<128> H(
-          S.getPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts()
-              .ResourceDir);
-      llvm::sys::path::append(H, "include", "safec.h");
-      return S.getSourceManager().getFilename(
-                 S.getSourceManager().getExpansionLoc(FD->getLocation())) ==
-             H.str();
+    const FunctionDecl *Prev = FD->getPreviousDecl();
+    std::function<bool(const Expr *, const Expr *)> SameCount =
+        [&](const Expr *A, const Expr *B) {
+          A = A->IgnoreParenImpCasts();
+          B = B->IgnoreParenImpCasts();
+          if (const auto *DA = dyn_cast<DeclRefExpr>(A)) {
+            const auto *DB = dyn_cast<DeclRefExpr>(B);
+            const auto *PA = dyn_cast<ParmVarDecl>(DA->getDecl());
+            const auto *PB =
+                DB ? dyn_cast<ParmVarDecl>(DB->getDecl()) : nullptr;
+            if (PA && PB)
+              return PA->getFunctionScopeIndex() == PB->getFunctionScopeIndex();
+            return DB && DA->getDecl()->getCanonicalDecl() ==
+                             DB->getDecl()->getCanonicalDecl();
+          }
+          if (const auto *IA = dyn_cast<IntegerLiteral>(A)) {
+            const auto *IB = dyn_cast<IntegerLiteral>(B);
+            return IB && IA->getValue() == IB->getValue();
+          }
+          if (const auto *BA = dyn_cast<BinaryOperator>(A)) {
+            const auto *BB = dyn_cast<BinaryOperator>(B);
+            return BB && BA->getOpcode() == BB->getOpcode() &&
+                   SameCount(BA->getLHS(), BB->getLHS()) &&
+                   SameCount(BA->getRHS(), BB->getRHS());
+          }
+          return false;
+        };
+    auto SameBounds = [&](QualType Mine, QualType Theirs) {
+      const auto *CM = Mine->getAs<CountAttributedType>();
+      const auto *CT = Theirs->getAs<CountAttributedType>();
+      if (!Bounded(Mine) && !Bounded(Theirs))
+        return true;
+      return CM && CT && CM->isCountInBytes() == CT->isCountInBytes() &&
+             CM->isOrNull() == CT->isOrNull() &&
+             SameCount(CM->getCountExpr(), CT->getCountExpr());
     };
+    bool RestatesHeader =
+        Prev && S.getSourceManager().isInSystemHeader(Prev->getLocation()) &&
+        S.getPreprocessor().isSafeCTypesFile(FD->getLocation()) &&
+        FD->getNumParams() == Prev->getNumParams() &&
+        llvm::all_of(llvm::seq(FD->getNumParams() + 1), [&](unsigned I) {
+          QualType Mine =
+              I ? FD->getParamDecl(I - 1)->getType() : FD->getReturnType();
+          QualType Theirs =
+              I ? Prev->getParamDecl(I - 1)->getType() : Prev->getReturnType();
+          if (Mine->isPointerType() && Theirs->isPointerType())
+            return S.Context.hasSameType(Mine->getPointeeType(),
+                                         Theirs->getPointeeType()) &&
+                   ((!Bounded(Theirs) && !Theirs->isValueTerminatedType()) ||
+                    (SameBounds(Mine, Theirs) &&
+                     Mine->isValueTerminatedType() ==
+                         Theirs->isValueTerminatedType()));
+          return S.Context.hasSameType(Mine, Theirs);
+        });
     if (!FD->isThisDeclarationADefinition() && FD->getBuiltinID() &&
-        (Marked || Memory.contains(FD->getName())) && !IsSafeCHeader())
+        (Marked || Memory.contains(FD->getName())) &&
+        !isSafeCResourceHeader(S, FD->getLocation()) && !RestatesHeader)
       S.SafeCDiag(FD->getLocation(), "redeclared") << FD;
   }
   if (D->isImplicit() ||
@@ -3954,6 +4080,24 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (const auto *V = dyn_cast<ValueDecl>(D); V && !isa<LabelDecl>(D))
     if (const char *K = unknownType(V->getType()))
       S.SafeCDiag(D->getLocation(), "type-not-in-safe-c") << K;
+}
+
+bool clang::isSafeCTypesFileDeclaration(Sema &S, SourceLocation Loc) {
+  return S.getPreprocessor().isSafeCTypesFile(Loc) &&
+         !S.getSourceManager().isInSystemHeader(Loc) &&
+         !isSafeCResourceHeader(S, Loc);
+}
+
+void clang::markSafeCTypesDeclaration(Sema &S, FunctionDecl *FD) {
+  if (S.getSourceManager().isInSystemHeader(FD->getLocation()) ||
+      !S.getPreprocessor().isSafeCTypesFile(FD->getLocation()))
+    return;
+  if (isSafeCResourceHeader(S, FD->getLocation()) ||
+      llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+        return R != FD && safec::isLibraryDeclaration(S.Context, R);
+      }))
+    FD->addAttr(
+        AnnotateAttr::CreateImplicit(S.Context, "safec_types", nullptr, 0));
 }
 
 void clang::checkSafeCDeclarations(Sema &S) {

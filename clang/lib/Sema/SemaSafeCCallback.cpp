@@ -335,7 +335,7 @@ void clang::checkSafeCCallbacks(Sema &S) {
     const Expr *Arg = C->getArg(P->User);
     QualType T = writtenPointee(Arg);
     if (T.isNull() || T->isVoidType() || T->isIncompleteType() ||
-        Sema::isSafeCPlainData(Ctx, T, /*VoidIsPlain=*/true))
+        safec::isPlainData(Ctx, T, /*VoidIsPlain=*/true))
       continue;
     const FunctionDecl *Cb = functionRef(C->getArg(P->Callback));
     if (Cb && Cb->getDefinition())

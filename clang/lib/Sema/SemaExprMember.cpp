@@ -15,6 +15,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/ExprObjC.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/TypeBase.h"
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Lookup.h"
@@ -1879,7 +1880,7 @@ ExprResult Sema::InstantiateDeclRefField(Expr *BaseExpr, bool IsArrow,
 
 /// Safe C: whether values of \p T contain no pointers at any depth.
 static bool safeCIsPointerFree(ASTContext &Ctx, QualType T) {
-  return Sema::isSafeCPlainData(Ctx, T, /*VoidIsPlain=*/true);
+  return safec::isPlainData(Ctx, T, /*VoidIsPlain=*/true);
 }
 
 ExprResult

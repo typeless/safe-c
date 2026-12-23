@@ -17,7 +17,6 @@
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDiagnostic.h"
 #include "clang/AST/Attr.h"
-#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/AttrIterator.h"
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/Decl.h"
@@ -35,6 +34,7 @@
 #include "clang/AST/NonTrivialTypeVisitor.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/TemplateBase.h"
 #include "clang/AST/TemplateName.h"
@@ -103,11 +103,11 @@
 #include "llvm/Support/AtomicOrdering.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/ConvertUTF.h"
-#include "llvm/Support/Path.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/Locale.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Triple.h"
@@ -5114,7 +5114,7 @@ static QualType safeCOriginalPointee(const Expr *E) {
 /// into it cannot forge one. Unknown (void) counts as pointer-free: the
 /// conversion to 'void *' is where Safe C stops tracking.
 static bool safeCHoldsNoPointers(ASTContext &Ctx, QualType T) {
-  return Sema::isSafeCPlainData(Ctx, T, /*VoidIsPlain=*/true);
+  return safec::isPlainData(Ctx, T, /*VoidIsPlain=*/true);
 }
 
 /// The C library name behind a call, without the fortify and bounds-safety
@@ -5156,7 +5156,8 @@ static const llvm::StringMap<llvm::SmallVector<int, 2>> &safeCSized() {
       {"memmove", {0, 1}}, {"memset", {0}},         {"memcmp", {0, 1}},
       {"memchr", {0}},     {"bzero", {0}},          {"bcopy", {0, 1}},
       {"snprintf", {0}},   {"vsnprintf", {0}},      {"strndup", {0}},
-      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}}};
+      {"fgets", {0}},      {"fread", {0}},          {"fwrite", {0}},
+      {"strftime", {0}}};
   return Sized;
 }
 
@@ -5197,7 +5198,7 @@ static bool isSafeCLibcHeader(StringRef Path) {
 }
 
 /// Safe C: a libc function, declared in a libc header (isSafeCLibcHeader), and
-/// otherwise only in types files. glibc's declaration comes after safec.h's
+/// not defined by the program. glibc's declaration comes after safec.h's
 /// restatement, so the first declaration is not always the system header's
 /// (issue 5).
 static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
@@ -5211,13 +5212,35 @@ static bool isSafeCLibcDecl(Sema &S, const FunctionDecl *FD) {
           SM.getFilename(SM.getSpellingLoc(R->getLocation())));
       continue;
     }
-    if (!llvm::any_of(R->specific_attrs<AnnotateAttr>(),
-                      [](const AnnotateAttr *A) {
-                        return A->getAnnotation() == "safec_types";
-                      }))
+    if (R->isThisDeclarationADefinition())
       return false;
   }
   return InLibc;
+}
+
+bool clang::isSafeCLibcFunction(Sema &S, const FunctionDecl *FD) {
+  if (FD->isExternC() &&
+      (isSafeCLibcDecl(S, FD) || isSafeCListedLibcName(S, FD)))
+    return true;
+  return llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+    return R->getBuiltinID() &&
+           S.Context.BuiltinInfo.isPredefinedLibFunction(R->getBuiltinID());
+  });
+}
+
+bool clang::isSafeCUndescribedLibrary(Sema &S, const FunctionDecl *FD) {
+  if (isSafeCLibcFunction(S, FD))
+    return false;
+  bool Library = false;
+  for (const FunctionDecl *R : FD->redecls()) {
+    if (llvm::any_of(R->specific_attrs<AnnotateAttr>(),
+                     [](const AnnotateAttr *A) {
+                       return A->getAnnotation() == "safec_types";
+                     }))
+      return false;
+    Library |= safec::isLibraryDeclaration(S.Context, R);
+  }
+  return Library;
 }
 
 /// Safe C: raw bytes written into memory that holds pointers forge pointers.
@@ -5262,8 +5285,20 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
   if (!FD->hasAttr<UnavailableAttr>() &&
       (!FD->getBuiltinID() || !FD->getIdentifier() ||
        !FD->getName().starts_with("__")))
-    if (FD->isExternC() &&
-        (isSafeCLibcDecl(S, FD) || isSafeCListedLibcName(S, FD))) {
+    if (const bool Libc = FD->isExternC() && (isSafeCLibcDecl(S, FD) ||
+                                              isSafeCListedLibcName(S, FD));
+        Libc) {
+      if (isSafeCUndescribedLibrary(S, FD)) {
+        S.SafeCDiag(TheCall->getExprLoc(), "library-undescribed-function")
+            << FD;
+        return;
+      }
+      const bool KnownLibc =
+          Libc || llvm::any_of(FD->redecls(), [&](const FunctionDecl *R) {
+            return R->getBuiltinID() &&
+                   S.Context.BuiltinInfo.isPredefinedLibFunction(
+                       R->getBuiltinID());
+          });
       static const llvm::StringSet<> Checked = {
           "malloc", "calloc", "realloc", "reallocf", "free", "aligned_alloc",
           "memcpy", "memmove", "memset", "memcmp", "memchr", "bzero", "bcopy",
@@ -5285,13 +5320,24 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       // strerror writes the text of an unknown error into one buffer all
       // threads share, a race inside libc that TSan cannot see (blind thread
       // round 16, o13).
-      if (FD->getName() == "strerror") {
+      if (Libc && FD->getName() == "strerror") {
         S.SafeCDiag(TheCall->getExprLoc(), "strerror-shared");
         return;
       }
-      bool Bad = safeCNeverCalled().contains(FD->getName());
+      bool Bad = Libc && safeCNeverCalled().contains(FD->getName());
+      // strftime is checked by name (its struct tm argument), but a libc whose
+      // header says nothing (glibc, musl) would read any format: require a
+      // terminated one there, as Apple's header does. Its buffer must
+      // be sized (safeCSized; safec-libc.apinotes says so off Apple).
+      if (Libc && FD->getName() == "strftime" && FD->getNumParams() == 4 &&
+          TheCall->getNumArgs() == 4 &&
+          !FD->getParamDecl(2)->getType()->isValueTerminatedType()) {
+        const Expr *A = TheCall->getArg(2)->IgnoreParenImpCasts();
+        Bad |= !isa<StringLiteral>(A) && !A->getType()->isValueTerminatedType();
+      }
 
-      if (auto It = safeCSized().find(FD->getName()); It != safeCSized().end())
+      if (auto It = safeCSized().find(FD->getName());
+          Libc && It != safeCSized().end())
         for (int I : It->second) {
           QualType T = I < 0 ? FD->getReturnType()
                        : unsigned(I) < FD->getNumParams()
@@ -5300,18 +5346,22 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           Bad |= T.isNull() || !T->isBoundsAttributedType();
         }
       // What a system call does with '...' depends on its other arguments.
-      if (FD->isVariadic() && !FD->hasAttr<FormatAttr>())
+      if ((FD->isVariadic() && !FD->hasAttr<FormatAttr>()) ||
+          !FD->hasPrototype())
         for (unsigned I = FD->getNumParams(), N = TheCall->getNumArgs(); I < N;
              ++I)
           Bad |= TheCall->getArg(I)->getType()->isAnyPointerType() ||
-                 TheCall->getArg(I)->getType()->isArrayType();
+                 TheCall->getArg(I)->getType()->isArrayType() ||
+                 (TheCall->getArg(I)->getType()->isRecordType() &&
+                  !safec::isPlainData(S.Context, TheCall->getArg(I)->getType(),
+                                      /*VoidIsPlain=*/false));
       // Mach calls take addresses as integers and counts in other units.
       Bad |= S.getSourceManager()
                  .getFilename(S.getSourceManager().getSpellingLoc(
                      FD->getCanonicalDecl()->getLocation()))
                  .contains("/usr/include/mach/") &&
              FD->getNumParams() > 1;
-      if (!Bad && !Checked.contains(FD->getName()))
+      if (!Bad && KnownLibc && !Checked.contains(FD->getName()))
         for (unsigned I = 0, N = std::min(FD->getNumParams(),
                                           TheCall->getNumArgs());
              I != N; ++I) {
@@ -5319,11 +5369,11 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           QualType T = P->getType();
           if (!T->isPointerType()) {
             Bad |= T->isRecordType() &&
-                   !Sema::isSafeCPlainData(S.Context, T, /*VoidIsPlain=*/false);
+                   !safec::isPlainData(S.Context, T, /*VoidIsPlain=*/false);
             continue;
           }
           if (T->isBoundsAttributedType() || T->isValueTerminatedType() ||
-              T->isFunctionPointerType())
+              T->isPointerTypeWithBounds() || T->isFunctionPointerType())
             continue;
           QualType Pointee = T->getPointeeType();
           const RecordDecl *RD = Pointee->getAsRecordDecl();
@@ -5354,7 +5404,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
             continue;
           if (T->isSinglePointerType() && !Pointee->isVoidType() &&
               !Pointee->isCharType() &&
-              Sema::isSafeCPlainData(S.Context, Pointee, /*VoidIsPlain=*/false))
+              safec::isPlainData(S.Context, Pointee, /*VoidIsPlain=*/false))
             continue;
           // An unannotated parameter, by what is passed: nothing, a
           // terminated string for `const char *`, or a whole variable of
@@ -5370,20 +5420,31 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
             else
               break;
           }
+          if (isa<DeclRefExpr>(A) &&
+              safeCPointerKind(A->getType()) == "owned" &&
+              llvm::any_of(FD->specific_attrs<OwnershipAttr>(),
+                           [&](const OwnershipAttr *O) {
+                             return O->isTakes() &&
+                                    llvm::any_of(O->args(),
+                                                 [&](const ParamIdx &X) {
+                                                   return X.getASTIndex() == I;
+                                                 });
+                           }))
+            continue;
           if (A->isNullPointerConstant(S.Context,
                                        Expr::NPC_ValueDependentIsNotNull))
             continue;
-          if (Pointee->isCharType() && Pointee.isConstQualified() &&
+          if (KnownLibc && Pointee->isCharType() &&
+              Pointee.isConstQualified() &&
               (isa<StringLiteral>(A) || A->getType()->isValueTerminatedType()))
             continue;
           const auto *UO = dyn_cast<UnaryOperator>(A);
-          if (UO && UO->getOpcode() == UO_AddrOf &&
-              isa<DeclRefExpr, MemberExpr>(
-                  UO->getSubExpr()->IgnoreParens()) &&
+          if (KnownLibc && UO && UO->getOpcode() == UO_AddrOf &&
+              isa<DeclRefExpr, MemberExpr>(UO->getSubExpr()->IgnoreParens()) &&
               S.Context.hasSameUnqualifiedType(UO->getSubExpr()->getType(),
                                                Pointee) &&
-              (Sema::isSafeCPlainData(S.Context, Pointee,
-                                      /*VoidIsPlain=*/false) ||
+              (safec::isPlainData(S.Context, Pointee,
+                                  /*VoidIsPlain=*/false) ||
                llvm::is_contained({"tm", "_opaque_pthread_mutex_t"},
                                   RD ? RD->getName() : StringRef())))
             continue;
@@ -5394,15 +5455,20 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
         // cannot be checked; memcmp is the checked way (usability round 2).
         StringRef N = FD->getIdentifier() ? FD->getName() : StringRef();
         bool Ncmp = N == "strncmp" || N == "strncasecmp";
-        S.SafeCDiag(TheCall->getExprLoc(),
-                    Ncmp ? "library-unchecked-ncmp" : "library-unchecked")
+        S.SafeCDiag(TheCall->getExprLoc(), !KnownLibc ? "library-undescribed"
+                                           : Ncmp     ? "library-unchecked-ncmp"
+                                                      : "library-unchecked")
             << FD;
         // How to fix it for good: a types file for the library's header,
         // named as the program includes it. Otherwise nothing in the error
         // leads to the types files.
         SourceManager &SM = S.getSourceManager();
         SourceLocation DL = SM.getExpansionLoc(FD->getLocation());
-        if (!Ncmp && DL.isValid())
+        const bool InTypesFile = llvm::any_of(
+            FD->specific_attrs<AnnotateAttr>(), [](const AnnotateAttr *A) {
+              return A->getAnnotation() == "safec_types";
+            });
+        if (!Ncmp && !InTypesFile && DL.isValid())
           if (OptionalFileEntryRef F = SM.getFileEntryRefForID(SM.getFileID(DL))) {
             OptionalFileEntryRef Main =
                 SM.getFileEntryRefForID(SM.getMainFileID());
@@ -5510,6 +5576,10 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
                               });
                      }))
       continue;
+    if (Dest->isIncompleteType()) {
+      S.SafeCDiag(TheCall->getArg(I)->getExprLoc(), "cast-incomplete") << Dest;
+      continue;
+    }
     int Kind = Read;
     int SrcArg = -1;
     if (Name == "memcpy" || Name == "memmove" || Name == "mempcpy") {
@@ -5542,7 +5612,7 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
           return Whole(BO->getLHS()) || Whole(BO->getRHS());
         return false;
       };
-      if (!Dest->isIncompleteType() && !Whole(Size)) {
+      if (!Whole(Size)) {
         S.SafeCDiag(Size->getExprLoc(), "partial-pointer") << Dest;
         continue;
       }
@@ -5551,9 +5621,8 @@ static void checkSafeCByteWrite(Sema &S, CallExpr *TheCall,
       QualType Src = safeCOriginalPointee(TheCall->getArg(SrcArg));
       if (!Src.isNull() &&
           S.Context.hasSameUnqualifiedType(S.Context.getCanonicalType(Src),
-                                           S.Context.getCanonicalType(Dest))) {
+                                           S.Context.getCanonicalType(Dest)))
         continue;
-      }
       S.Diag(TheCall->getArg(SrcArg)->getExprLoc(),
              diag::warn_safe_c_byte_write)
           << Kind << Dest << (Src.isNull() ? S.Context.VoidTy : Src)
@@ -5640,9 +5709,9 @@ static void constSafeCSearchResult(Sema &S, CallExpr *TheCall,
     Const = !Elem.isNull() && Elem.isConstQualified();
   }
   if (!Const && TheCall->getNumArgs() > 0 &&
-      llvm::is_contained({"strchr", "strrchr", "strstr", "strpbrk", "memchr",
-                          "memrchr", "memmem", "strcasestr", "strnstr", "index",
-                          "rindex"},
+      llvm::is_contained({"strchr", "strrchr", "strchrnul", "strstr", "strpbrk",
+                          "memchr", "memrchr", "memmem", "strcasestr",
+                          "strnstr", "index", "rindex"},
                          N)) {
     const Expr *A = safec::peelBounds(TheCall->getArg(0));
     QualType T = A->getType();
