@@ -279,17 +279,24 @@ private:
     return Reg{static_cast<unsigned>(F.Regs.size() - 1)};
   }
   /// Emits I; a load, store or havoc of a value that is not a scalar is a
-  /// call of unknown with its operands instead.
+  /// call of unknown with its operands instead. So is a store to a
+  /// '_Thread_variable': its row is empty, since no fact is kept about one
+  /// (Lean's Triple.store_thread), and it keeps the value.
   void emit(Instruction I) {
     if (const auto *L = std::get_if<Load>(&I); L && !isScalar(L->Type))
       I = Call{L->Result, Unknown{F.Regs[L->Result.Id].Of}, {L->Address}};
     else if (const auto *H = std::get_if<Havoc>(&I); H && !isScalar(H->Type))
       I = Call{H->Result, Unknown{F.Regs[H->Result.Id].Of}, {}};
-    else if (const auto *St = std::get_if<Store>(&I);
-             St && !isScalar(St->Type)) {
+    else if (const auto *St = std::get_if<Store>(&I)) {
       const auto *V = std::get_if<Reg>(&St->Value);
       Source Of = V ? F.Regs[V->Id].Of : Source();
-      I = Call{newReg(Of), Unknown{Of}, {St->Address, St->Value}};
+      if (inThreadVariable(St->Address))
+        I = Call{newReg(Of),
+                 Unknown{Of},
+                 {St->Value},
+                 OnlyEffects{{}, AssumeSource::LibraryFact}};
+      else if (!isScalar(St->Type))
+        I = Call{newReg(Of), Unknown{Of}, {St->Address, St->Value}};
     }
     F.Blocks[Cur].Insts.push_back(std::move(I));
   }
@@ -317,9 +324,7 @@ private:
   /// not compute.
   Operand load(QualType T, Operand A, Source Src) {
     QualType UT = T.getUnqualifiedType();
-    const Reg *At = std::get_if<Reg>(&A);
-    if (T.isVolatileQualified() || T->isAtomicType() ||
-        (At && ThreadVariables.contains(At->Id)))
+    if (T.isVolatileQualified() || T->isAtomicType() || inThreadVariable(A))
       return uncomputed(UT, Src);
     Reg R = newReg(Src);
     emit(Load{R, UT, std::move(A)});
@@ -877,6 +882,21 @@ private:
     return E;
   }
 
+  bool inThreadVariable(const Operand &A) const {
+    const auto *R = std::get_if<Reg>(&A);
+    return R && ThreadVariables.contains(R->Id);
+  }
+  /// Base stepped by Off bytes to a part of the object it points to.
+  Operand partAddress(Operand Base, uint64_t Off, QualType T, Source Src) {
+    if (!Off)
+      return Base;
+    const bool InThread = inThreadVariable(Base);
+    Operand A = op(Arith::Add, Ctx.getPointerType(T), std::move(Base),
+                   sizeConstant(Off), Src);
+    if (InThread)
+      ThreadVariables.insert(std::get<Reg>(A).Id);
+    return A;
+  }
   Operand threadVariable(const VarDecl *VD) {
     Operand A = global(src(VD));
     ThreadVariables.insert(std::get<Reg>(A).Id);
@@ -1025,10 +1045,8 @@ private:
     return true;
   }
   Operand leafAddress(Operand Base, const Leaf &L, Source Src) {
-    if (!L.Offset)
-      return Base;
-    return op(Arith::Add, Ctx.getPointerType(L.Type.getUnqualifiedType()),
-              std::move(Base), sizeConstant(L.Offset), Src);
+    return partAddress(std::move(Base), L.Offset, L.Type.getUnqualifiedType(),
+                       Src);
   }
   /// The row of a construct that only writes the object at A.
   static EffectRow writesObject(Operand A, ObjectWrite When) {
@@ -1156,17 +1174,11 @@ private:
     return LV->getType();
   }
   Operand elementAddress(Operand Base, QualType ET, uint64_t K, Source Src) {
-    uint64_t Off = K * sizeOfFixed(Ctx, ET);
-    if (!Off)
-      return Base;
-    return op(Arith::Add, Ctx.getPointerType(ET), std::move(Base),
-              sizeConstant(Off), Src);
+    return partAddress(std::move(Base), K * sizeOfFixed(Ctx, ET), ET, Src);
   }
   Operand fieldAddress(Operand Base, const ValueDecl *FD, Source Src) {
     uint64_t Off = Ctx.getFieldOffset(FD) / Ctx.getCharWidth();
-    Operand A = Off ? op(Arith::Add, Ctx.getPointerType(FD->getType()),
-                         std::move(Base), sizeConstant(Off), Src)
-                    : std::move(Base);
+    Operand A = partAddress(std::move(Base), Off, FD->getType(), Src);
     if (const auto *Field = dyn_cast<FieldDecl>(FD))
       if (const auto *R = std::get_if<Reg>(&A)) {
         F.Regs[R->Id].Parent = Field->getParent();
@@ -2421,7 +2433,7 @@ private:
         if (std::optional<Operand> V = lowerTerminated(Named, N))
           All.push_back({Terminated{*V}, A});
         else if (P == Polarity::Check)
-          All.push_back({Terminated{havoc(Named->getType(), src(A))}, A});
+          All.push_back({Terminated{uncomputed(Named->getType(), src(A))}, A});
         continue;
       }
       const auto *BO = dyn_cast<BinaryOperator>(A);
@@ -3157,6 +3169,8 @@ private:
         Builtin == Builtin::BI__builtin_alloca_with_align ||
         Builtin == Builtin::BI__builtin_alloca_with_align_uninitialized;
     Reg R = newReg(src(CE));
+    if (safec::threadVariable(FD))
+      ThreadVariables.insert(R.Id);
     EffectRow Row = OnStack ? OnlyEffects{{}, AssumeSource::LibraryFact}
                             : effectRow(CE, FPT, Args);
     llvm::SmallVector<ArgAddress, 4> Kept = argumentsKept(CE, FPT);

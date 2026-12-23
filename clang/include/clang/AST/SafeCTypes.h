@@ -156,10 +156,11 @@ bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD);
 /// ("__builtin___memcpy_chk" is memcpy).
 llvm::StringRef libName(llvm::StringRef N);
 
-/// D is a '_Thread_variable', a number each thread has its own copy of and code
-/// uses only by name, or a function that returns the address of one, as errno's
-/// does: a types file says so. No checked pointer reaches it, so a '_Writes'
-/// does not list it and the prover keeps no fact about it.
+/// D is a '_Thread_variable', a number or struct each thread has its own copy
+/// of and code uses only by name, or, in a types file, a function that returns
+/// the address of a number like that, as errno's does. No checked pointer
+/// reaches it, so a '_Writes' does not list it and the prover keeps no fact
+/// about it.
 bool threadVariable(const ValueDecl *D);
 
 /// What a C library function does with pointers (SafeCTypes.cpp has the
