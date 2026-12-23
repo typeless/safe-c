@@ -125,7 +125,9 @@ or that keeps no copy of it, does not make the slot escape.
    this, so a proof from a build with ownership off is not sound.
 4. `__unsafe` code hands checked code no pointer to a `_Thread_variable`. Checked code cannot make one.
 5. Safe C's cast rules: no integer load reads the bytes of a stored pointer, and `__unsafe` code hands checked code no
-   `char *` into memory that holds pointers. The typed write rows rest on this.
+   `char *` into memory that holds pointers. The typed write rows rest on this. Checked code cannot cast `const` away,
+   and `__unsafe` code writes through no pointer to const it was given: a string keeps its 0 across a store when only
+   views to const of it are left.
 6. Each `assume` no check proves: a types file's declarations, `__unsafe` code, C library results, the count of a
    `__counted_by` parameter, a `__single` pointer at a whole object, and no object above 2^61 bytes.
 7. A function a library calls back (a `qsort` comparison, a stream's handler) keeps the program's invariants.

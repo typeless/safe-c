@@ -5891,7 +5891,7 @@ private:
         return C->Slot != Bytes->At.Slot ||
                !Overlaps(Bytes->At.Offset, Bytes->End, C->Offset, C->Ty);
       if (Whole)
-        return C->Slot != Whole->Slot;
+        return C->Slot != Whole->Slot || typeKeeps(E, P);
       if (!Escaped[C->Slot] &&
           !(Any && llvm::is_contained(Any->Slots, C->Slot)))
         return true;

@@ -185,3 +185,12 @@ size_t after_unsized_ints(struct node *n, int (*p)[]) {
   set_ints(p);
   return strlen(n->name);
 }
+
+void set_text(char *__null_terminated _Nullable *_Nullable out) _Writes(out);
+size_t across_null_argument(struct node *m) {
+  if (!m->name)
+    return 0;
+  set_text(0);
+  __unsafe { set_text(0); }
+  return strlen(m->name);
+}
