@@ -24,7 +24,7 @@ struct record *next_record(void);
 
 // CHECK-LABEL: core libc_result
 // CHECK: [[G:%[0-9]+]] = call getenv(
-// CHECK-NEXT: assume bounds_or_null([[G]], 1) single
+// CHECK-NEXT: assume when nonnull([[G]]): bounds([[G]], 1) single
 // CHECK: ret
 int libc_result(void) {
   return getenv("X") != 0;

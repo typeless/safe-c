@@ -1,7 +1,7 @@
 -- The `terminated` condition in use: a string literal's global holds "abc" and its 0 (`a`, global 0, 4 cells),
 -- the literal's `assume terminated` stands for that, and `check(terminated(q))` with `q = narrow(a, n)` is
 -- accepted for `n = 4` and rejected for `n = 3`, whose window leaves the 0 out. And snprintf's
--- `terminatedOrNeg`: a check of its buffer is accepted behind a test that the result is at least 0, and
+-- guarded `terminated`: a check of its buffer is accepted behind a test that the result is at least 0, and
 -- rejected without one. And a stored 0: a check of the buffer is accepted after a store of 0 into it,
 -- and rejected after a store of 1 over cells that hold no 0.
 import SafeC.BoundsCoreCheck
@@ -46,11 +46,11 @@ theorem literalQ_short_rejected : ∀ esc pred, ¬ Checked Rules.full (oneFn (li
     ⟨fun x _ hm => by simp only [abc] at hm; split at hm <;> exact (hm : False).elim,
      fun _ hv => by simp at hv⟩ (by decide +kernel)
 
-/-- `a = buf; r = snprintf(...); assume terminatedOrNeg(a, r);`, then with `guarded` `if (0 <= r) check(terminated(a));`,
+/-- `a = buf; r = snprintf(...); assume when 0 <= r: terminated(a);`, then with `guarded` `if (0 <= r) check(terminated(a));`,
 without it `check(terminated(a));`: the result stands for a `havoc`. -/
 def snprintfQ (guarded : Bool) : Fn :=
   ⟨0, fun _ => 0, fun _ => 0, 0,
-    [⟨[.global 0 0, .havoc 1, .assume (.terminatedOrNeg (.reg 0) (.reg 1))],
+    [⟨[.global 0 0, .havoc 1, .assume (.when (.le (.lit 0) (.reg 1)) (.terminated (.reg 0)))],
       if guarded then .condBr (.le (.lit 0) (.reg 1)) 1 2 else .br 1⟩,
      ⟨[.check (.terminated (.reg 0))], .ret (.lit 0)⟩,
      ⟨[], .ret (.lit 0)⟩],
@@ -72,14 +72,14 @@ theorem snprintfQ_ok : FnOk Rules.full (oneFn (snprintfQ true) 4) (snprintfQ tru
   · simp [snprintfQ] at hb
     rcases hb with rfl | rfl | rfl <;> simp at hi <;> (try rcases hi with rfl | rfl | rfl) <;> simp_all
   · rcases b with _ | _ | _ | b <;> simp [snprintfQ] at hb <;> subst hb
-    · refine ⟨fun st => st.reg 0 = .ptr 0 0 4 ∧ (Cond.terminatedOrNeg (.reg 0) (.reg 1)).eval st = true, ?_, ?_⟩
+    · refine ⟨fun st => st.reg 0 = .ptr 0 0 4 ∧ (Cond.when (.le (.lit 0) (.reg 1)) (.terminated (.reg 0))).eval st = true, ?_, ?_⟩
       · refine .cons (B := fun st => st.reg 0 = .ptr 0 0 4)
           (.conseq (fun _ _ => by simp [Prog.globalPtr, oneFn]) .global fun _ h => h) ?_
         refine .cons (B := fun st => st.reg 0 = .ptr 0 0 4)
           (.conseq (fun st h z => by simp [St.set, upd, h]) .havoc fun _ h => h) ?_
         exact .cons (.conseq (fun _ h => h) .assume fun _ h => h) .nil
       · refine ⟨Or.inr ⟨by decide, fun st h _ _ => ⟨h.1.1, ?_⟩⟩, Or.inr ⟨by decide, fun _ _ _ h => by simp at h⟩⟩
-        exact Cond.terminatedOrNeg_nonneg h.1.2 h.2
+        exact Cond.when_test h.1.2 h.2
     · exact ⟨_, .cons (.check fun st h _ => (h rfl).2) .nil, Or.inr fun _ _ _ => trivial⟩
     · exact ⟨_, .nil, Or.inr fun _ _ _ => trivial⟩
 
@@ -112,9 +112,7 @@ theorem storedQ_ok : FnOk Rules.full (oneFn (storedQ 0) 4) (storedQ 0) escNone (
     · have hp : (Opd.reg 0).eval (st.store 0 ((Opd.lit 0).eval st)) = .ptr 0 0 4 := by
         simp [Opd.eval, St.store, h]
       refine ⟨by simpa [Opd.eval] using hp, ?_⟩
-      exact Cond.terminatedOrNeg_nonneg (r := .lit 0)
-        (Cond.terminatedOrNeg_store_zero (y := 0) (by simpa [Opd.eval] using hp) (by decide) (by decide) (by decide))
-        (by simp [Cond.eval, Opd.eval, Val.toInt])
+      exact Cond.terminated_store_zero (y := 0) (by simpa [Opd.eval] using hp) (by decide) (by decide) (by decide)
     · exact .cons (.check fun st h _ => h.2) .nil
 
 /-- A store of 1 over cells that hold no 0 leaves none, so the `check` fails. -/

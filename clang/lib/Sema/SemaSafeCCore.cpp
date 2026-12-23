@@ -637,7 +637,8 @@ private:
       Bytes = op(Arith::Mul, Ctx.getSizeType(), Bytes, ElementBytes,
                  src(CAT->getCountExpr()));
     if (CAT->isOrNull())
-      emit(Assume{InBoundsOrNull{P, Bytes}, AssumeSource::CountAnnotation});
+      emit(Assume{When{NonNull{P}, InBounds{P, Bytes}},
+                  AssumeSource::CountAnnotation});
     else
       emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
   }
@@ -680,7 +681,7 @@ private:
       emit(Assume{InBounds{std::move(V), sizeConstant(Bytes)},
                   AssumeSource::Single});
     else
-      emit(Assume{InBoundsOrNull{std::move(V), sizeConstant(Bytes)},
+      emit(Assume{When{NonNull{V}, InBounds{V, sizeConstant(Bytes)}},
                   AssumeSource::Single});
   }
 
@@ -1972,13 +1973,15 @@ private:
       const Expr *L = BO->getLHS()->IgnoreParenCasts();
       const Expr *R = BO->getRHS()->IgnoreParenCasts();
       if (const Expr *P = BoundOf(R, GetBoundExpr::BK_Upper); P && P == L) {
-        check(InBoundsOrNull{lower(P), sizeConstant(0)}, CheckKind::BoundsCheck,
-              E);
+        const Operand At = lower(P);
+        check(When{NonNull{At}, InBounds{At, sizeConstant(0)}},
+              CheckKind::BoundsCheck, E);
         return;
       }
       if (const Expr *P = BoundOf(L, GetBoundExpr::BK_Lower); P && P == R) {
-        check(InBoundsOrNull{lower(P), sizeConstant(0)}, CheckKind::BoundsCheck,
-              E);
+        const Operand At = lower(P);
+        check(When{NonNull{At}, InBounds{At, sizeConstant(0)}},
+              CheckKind::BoundsCheck, E);
         return;
       }
       auto Step = [&](const Expr *X, const Expr *P) -> const Expr * {
@@ -2417,7 +2420,10 @@ private:
         if (const Expr *Named = terminatedName(BO->getRHS()))
           if (std::optional<Operand> V = lowerTerminated(Named, N);
               V && N.Result) {
-            All.push_back({TerminatedUnless{*V, Cmp::Eq, *N.Result}, A});
+            All.push_back({When{Compare{Cmp::Ne, Ctx.IntTy, *N.Result,
+                                        Ctx.MakeIntValue(0, Ctx.IntTy)},
+                                Terminated{*V}},
+                           A});
             continue;
           }
       if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
@@ -3409,10 +3415,12 @@ private:
         if (!K || !K->isStrictlyPositive())
           continue;
         QualType SizeT = Ctx.getSizeType();
-        emit(Assume{LeOrNull{R, Args[VariableAt],
-                             constant(SizeT, int64_t(LargestObjectBytes /
-                                                     K->getLimitedValue()))},
-                    AssumeSource::LibraryFact});
+        emit(Assume{
+            When{NonNull{R},
+                 Compare{Cmp::Le, SizeT, Args[VariableAt],
+                         constant(SizeT, int64_t(LargestObjectBytes /
+                                                 K->getLimitedValue()))}},
+            AssumeSource::LibraryFact});
         break;
       }
     }
@@ -3420,8 +3428,10 @@ private:
       return;
     if (const VarDecl *Buffer = snprintfBuffer(CE, FD);
         Buffer && onlyLibraryArgument(Buffer))
-      emit(Assume{TerminatedUnless{Args[0], Cmp::Lt, R},
-                  AssumeSource::LibraryFact});
+      emit(Assume{
+          When{Compare{Cmp::Ge, Ctx.IntTy, R, Ctx.MakeIntValue(0, Ctx.IntTy)},
+               Terminated{Args[0]}},
+          AssumeSource::LibraryFact});
     std::optional<SafeCLibraryPost> Fact = safeCLibraryPost(Ctx, FD);
     if (!Fact)
       return;
@@ -3576,7 +3586,8 @@ private:
       if (!OrNull)
         emit(Assume{std::move(C), AssumeSource::CountAnnotation});
       else
-        emit(Assume{LeOrNull{P, C.LHS, C.RHS}, AssumeSource::CountAnnotation});
+        emit(Assume{When{NonNull{P}, std::move(C)},
+                    AssumeSource::CountAnnotation});
     Operand Count =
         convert(std::move(Lowered), N->getType(), Ctx.getSizeType(), src(E));
     Operand Bytes =
@@ -3585,7 +3596,8 @@ private:
       Bytes = op(Arith::Add, Ctx.getSizeType(), Bytes, sizeConstant(Before),
                  src(E));
     if (OrNull)
-      emit(Assume{InBoundsOrNull{P, Bytes}, AssumeSource::CountAnnotation});
+      emit(Assume{When{NonNull{P}, InBounds{P, Bytes}},
+                  AssumeSource::CountAnnotation});
     else
       emit(Assume{InBounds{P, Bytes}, AssumeSource::CountAnnotation});
     return narrow(P, Bytes, src(E));
@@ -3687,14 +3699,6 @@ private:
       OS << ")";
       return;
     }
-    if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
-      OS << "bounds_or_null(";
-      operand(B->Pointer);
-      OS << ", ";
-      operand(B->Size);
-      OS << ")";
-      return;
-    }
     if (const auto *B = std::get_if<HasRoom>(&C)) {
       OS << "room(";
       operand(B->Pointer);
@@ -3715,22 +3719,17 @@ private:
       OS << ")";
       return;
     }
-    if (const auto *T = std::get_if<TerminatedUnless>(&C)) {
-      OS << (T->Unless == Cmp::Lt ? "terminated_or_neg("
-                                  : "terminated_or_zero(");
-      operand(T->Pointer);
-      OS << ", ";
-      operand(T->Result);
-      OS << ")";
-      return;
-    }
-    if (const auto *G = std::get_if<LeOrNull>(&C)) {
-      OS << "le_or_null(";
-      operand(G->Pointer);
-      OS << ") ";
-      operand(G->LHS);
-      OS << ", ";
-      operand(G->RHS);
+    if (const auto *G = std::get_if<When>(&C)) {
+      OS << "when ";
+      if (const auto *P = std::get_if<NonNull>(&G->Test)) {
+        OS << "nonnull(";
+        operand(P->Pointer);
+        OS << ")";
+      } else {
+        cond(std::get<Compare>(G->Test));
+      }
+      OS << ": ";
+      std::visit([&](const auto &Then) { cond(Then); }, G->Then);
       return;
     }
     if (const auto *Two = std::get_if<Apart>(&C)) {
@@ -4317,7 +4316,7 @@ static bool closeFacts(Facts &M) {
   return true;
 }
 
-/// LHS <= RHS where Guard is non-null (Lean's Cond.leOrNull).
+/// LHS <= RHS where Guard is non-null (Lean's Cond.when).
 struct GuardedLE {
   unsigned Guard;
   Term LHS, RHS;
@@ -4566,6 +4565,21 @@ public:
     return K && K->isZero() && I.Type->isIntegerType() &&
            sizeOfFixed(Ctx, I.Type) == 1;
   }
+  /// The bounds C gives a pointer that may be null, if C says that.
+  static const InBounds *boundsOrNull(const Cond &C) {
+    const auto *G = std::get_if<When>(&C);
+    return G && std::holds_alternative<NonNull>(G->Test)
+               ? std::get_if<InBounds>(&G->Then)
+               : nullptr;
+  }
+  /// The string C promises where a test of a call's result against 0 holds,
+  /// if C says that.
+  static const Terminated *terminatedWhen(const Cond &C) {
+    const auto *G = std::get_if<When>(&C);
+    return G && std::holds_alternative<Compare>(G->Test)
+               ? std::get_if<Terminated>(&G->Then)
+               : nullptr;
+  }
   static llvm::DenseMap<const void *, unsigned> ghostsOf(const Function &F) {
     llvm::DenseMap<const void *, unsigned> Of;
     for (const Block &B : F.Blocks)
@@ -4579,7 +4593,7 @@ public:
           At = &A->Fact;
         else if (const auto *C = std::get_if<Check>(&I);
                  C && (std::holds_alternative<Terminated>(C->Fact) ||
-                       std::holds_alternative<TerminatedUnless>(C->Fact)))
+                       terminatedWhen(C->Fact)))
           At = &C->Fact;
         if (At)
           Of.try_emplace(At, unsigned(F.Regs.size() + Of.size()));
@@ -4652,28 +4666,24 @@ private:
 
   static llvm::SmallVector<const Operand *, 4> uses(const Instruction &I) {
     llvm::SmallVector<const Operand *, 4> U;
-    auto CondUses = [&](const Cond &C) {
+    auto CondUses = [&](auto &Self, const Cond &C) -> void {
       if (const auto *Cm = std::get_if<Compare>(&C)) {
         U.push_back(&Cm->LHS);
         U.push_back(&Cm->RHS);
       } else if (const auto *B = std::get_if<InBounds>(&C)) {
         U.push_back(&B->Pointer);
         U.push_back(&B->Size);
-      } else if (const auto *OrNull = std::get_if<InBoundsOrNull>(&C)) {
-        U.push_back(&OrNull->Pointer);
-        U.push_back(&OrNull->Size);
       } else if (const auto *Fits = std::get_if<HasRoom>(&C)) {
         U.push_back(&Fits->Pointer);
         U.push_back(&Fits->Size);
       } else if (const auto *Below = std::get_if<NotBelow>(&C)) {
         U.push_back(&Below->Pointer);
-      } else if (const auto *G = std::get_if<LeOrNull>(&C)) {
-        U.push_back(&G->Pointer);
-        U.push_back(&G->LHS);
-        U.push_back(&G->RHS);
-      } else if (const auto *T = std::get_if<TerminatedUnless>(&C)) {
-        U.push_back(&T->Pointer);
-        U.push_back(&T->Result);
+      } else if (const auto *G = std::get_if<When>(&C)) {
+        if (const auto *P = std::get_if<NonNull>(&G->Test))
+          U.push_back(&P->Pointer);
+        else
+          Self(Self, std::get<Compare>(G->Test));
+        std::visit([&](const auto &Then) { Self(Self, Then); }, G->Then);
       } else if (const auto *Two = std::get_if<Apart>(&C)) {
         U.push_back(&Two->P);
         U.push_back(&Two->Q);
@@ -4702,9 +4712,9 @@ private:
       if (const auto *O = std::get_if<WritesObject>(&X->Writes))
         U.push_back(&O->Address);
     } else if (const auto *X = std::get_if<Assume>(&I)) {
-      CondUses(X->Fact);
+      CondUses(CondUses, X->Fact);
     } else if (const auto *X = std::get_if<Check>(&I)) {
-      CondUses(X->Fact);
+      CondUses(CondUses, X->Fact);
     }
     return U;
   }
@@ -5469,7 +5479,8 @@ private:
   }
   /// St with V tested not 0: V and, where V may be null or in bounds, its
   /// guards join NotZero, and the comparisons guarded by any of them hold
-  /// (Cond.leOrNull_ne, Cond.leOrNull_bounds); false if they contradict St.
+  /// (Cond.when_test, Test.nonnull_of_ne, Test.nonnull_of_bounds); false if
+  /// they contradict St.
   bool notZero(State &St, unsigned V) {
     llvm::SmallVector<unsigned, 2> Shown{V};
     Value Before = valueOf(St, Term(V));
@@ -7093,9 +7104,10 @@ private:
   }
   /// A fact other than a comparison that holds here.
   void holds(const Cond &Fact) {
-    if (const auto *T = std::get_if<TerminatedUnless>(&Fact)) {
+    if (const Terminated *T = terminatedWhen(Fact)) {
+      const Compare &Test = std::get<Compare>(std::get<When>(Fact).Test);
       const auto *P = std::get_if<Reg>(&T->Pointer);
-      std::optional<Term> Result = term(T->Result);
+      std::optional<Term> Result = term(Test.LHS);
       const auto *Var = Result ? std::get_if<unsigned>(&*Result) : nullptr;
       const std::optional<Term> At = P && S ? term(*P) : std::nullopt;
       const std::optional<Position> Pos =
@@ -7103,7 +7115,8 @@ private:
       auto End = P ? EndOf.find(P->Id) : EndOf.end();
       if (Var && Pos && atStart(Pos->Bounds) && End != EndOf.end())
         S->CallZeros.insert_or_assign(
-            ZeroUnless{Pos->Zero.Origin, T->Unless, *Var}, End->second);
+            ZeroUnless{Pos->Zero.Origin, negation(Test.Kind), *Var},
+            End->second);
       return;
     }
     if (const auto *T = std::get_if<Terminated>(&Fact)) {
@@ -7123,7 +7136,7 @@ private:
         sizeHeld(B->Pointer, B->Size);
       return;
     }
-    if (const auto *B = std::get_if<InBoundsOrNull>(&Fact)) {
+    if (const InBounds *B = boundsOrNull(Fact)) {
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size)) {
         unsigned R = std::get<Reg>(B->Pointer).Id;
         if (std::holds_alternative<PointerValue>(Values[R]))
@@ -7141,13 +7154,16 @@ private:
           proves(Compare{Cmp::Ge, Ctx.getSizeType(), R->Size, One}))
         holds(InBounds{R->Pointer, R->Size});
       else
-        holds(InBoundsOrNull{R->Pointer, R->Size});
+        holds(When{NonNull{R->Pointer}, InBounds{R->Pointer, R->Size}});
       return;
     }
-    if (const auto *G = std::get_if<LeOrNull>(&Fact)) {
-      std::optional<Term> P = term(G->Pointer);
+    const auto *G = std::get_if<When>(&Fact);
+    const auto *Test = G ? std::get_if<NonNull>(&G->Test) : nullptr;
+    if (const auto *C = Test ? std::get_if<Compare>(&G->Then) : nullptr;
+        C && C->Kind == Cmp::Le) {
+      std::optional<Term> P = term(Test->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
-      std::optional<Term> X = term(G->LHS), Y = term(G->RHS);
+      std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
       if (!Var || !X || !Y || !S)
         return;
       GuardedLE Record{*Var, *X, *Y};
@@ -7292,11 +7308,13 @@ private:
   /// Fact asks for a 0 unless a result says not, and there is one wherever the
   /// result does not say so.
   bool provesWhereNotExcused(const Cond &Fact) {
-    const auto *T = std::get_if<TerminatedUnless>(&Fact);
-    const std::optional<Term> R = T && S ? term(T->Result) : std::nullopt;
+    const Terminated *T = terminatedWhen(Fact);
+    const Compare *Test =
+        T ? &std::get<Compare>(std::get<When>(Fact).Test) : nullptr;
+    const std::optional<Term> R = T && S ? term(Test->LHS) : std::nullopt;
     if (!R || S->CallZeros.empty())
       return false;
-    const std::optional<State> E = stateWhere(negation(T->Unless), *R);
+    const std::optional<State> E = stateWhere(Test->Kind, *R);
     return !E || terminatedByCall(*E, T->Pointer);
   }
   /// Why the state does not prove Fact.
@@ -9066,7 +9084,7 @@ private:
                     Z.Kind == Cmp::Eq ? None - One : None);
   }
   bool proves(const Cond &C) const {
-    if (const auto *B = std::get_if<InBoundsOrNull>(&C)) {
+    if (const InBounds *B = boundsOrNull(C)) {
       Value P = value(B->Pointer);
       std::optional<Term> N = term(B->Size);
       if (!N || !S)
@@ -9105,10 +9123,16 @@ private:
       std::optional<Term> N = term(B->Size);
       return Ptr && N && S && within(*S, *Ptr, *N);
     }
-    if (const auto *T = std::get_if<TerminatedUnless>(&C)) {
-      const llvm::APSInt None = Ctx.MakeIntValue(0, Ctx.IntTy);
-      return proves(Compare{T->Unless, Ctx.IntTy, T->Result, None}) ||
-             proves(Terminated{T->Pointer});
+    if (const auto *G = std::get_if<When>(&C)) {
+      Compare Off = std::holds_alternative<NonNull>(G->Test)
+                        ? Compare{Cmp::Ne, Ctx.VoidPtrTy,
+                                  std::get<NonNull>(G->Test).Pointer,
+                                  Ctx.MakeIntValue(0, Ctx.getSizeType())}
+                        : std::get<Compare>(G->Test);
+      Off.Kind = negation(Off.Kind);
+      return proves(Off) ||
+             std::visit([&](const auto &Then) { return proves(Then); },
+                        G->Then);
     }
     if (const auto *Two = std::get_if<Apart>(&C))
       return S && pointApart(Two->P, Two->Q);
