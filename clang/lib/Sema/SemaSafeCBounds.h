@@ -16,13 +16,9 @@
 #ifndef LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 #define LLVM_CLANG_LIB_SEMA_SEMASAFECBOUNDS_H
 
-#include <string>
-
 namespace clang {
 class AnalysisDeclContext;
 class Decl;
-class Expr;
-class FunctionDecl;
 class Sema;
 
 /// Proves or reports every bounds obligation in one function body, and
@@ -33,14 +29,6 @@ void checkSafeCStaticBounds(Sema &S, const Decl *D, AnalysisDeclContext &AC);
 /// or not its own bounds are proven.
 bool safeCCallsPre(const Decl *D);
 
-/// Whether the prover can read Cond, a _Pre written on FD: comparisons joined
-/// by '&&' of sums and differences of integer parameters and constants.
-/// Reports it if not. Key gets the condition in a canonical form.
-bool checkSafeCPre(Sema &S, const FunctionDecl *FD, const Expr *Cond,
-                   std::string &Key);
-
-/// A redeclaration repeats the _Pre of the first declaration, or has none.
-void checkSafeCPreRedecl(Sema &S, const FunctionDecl *FD);
 } // namespace clang
 
 #endif

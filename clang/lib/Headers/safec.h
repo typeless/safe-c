@@ -48,12 +48,17 @@
    @annotation `_In_pool`, `_Zeroed` | Safe C | on an allocator's result, with `__attribute__((malloc))`: a fresh block of the pool its first pointer parameter is the handle of; another allocation from the pool keeps it, destroying the pool ends it; `_Zeroed`: it starts as zero bytes. The allocator's body is `__unsafe`. On a pointer field: it points into the pool its struct is in, and a store into it is null or a block of that pool. A struct with such a field holds only numbers, arrays of numbers, `_In_pool` pointers and structs like it, and a count of a pointer in it is `const` | a borrow of an arena, as `bumpalo`'s `alloc` returns | `struct pool; void *_Nullable _In_pool _Zeroed pool_calloc(struct pool *p, size_t n) __attribute__((malloc, alloc_size(2)));`
    @annotation `_In_pool_of(p)`, `_Resets_pool` | Safe C | on a `_Nullable` pointer field: it points into the pool that the sibling `_Owned` field `p` owns; `_Take(s->p)` is followed by `s->f = NULL` before any call, branch or return. On a parameter or a result: a block of the pool of parameter `p`, a borrowed handle; the caller passes a block of the pool it passes for `p`, may pass that handle next to its blocks, and keeps its blocks across the call, while the function changes the pool only by its allocator and such functions. When `p` is itself a block (it points to a struct with `_In_pool` fields, or is `_In_pool_of`), a block of the pool `p` is in; the caller passes one from the pool of the block it passes for `p`. `_Resets_pool`, on a pool handle parameter: the call ends every block of the pool, and the caller passes the pool's owner | a struct that owns an arena and borrows from it, which Rust writes with `ouroboros` | `struct pool; struct sess; struct conn { struct pool *_Owned _Nullable pool; struct sess *_Nullable _In_pool_of(pool) data; }; void add(struct pool *p, struct sess *_In_pool_of(p) s);`
    @annotation `_Send` | Safe C | on an `_Owned` parameter: what it points to owns everything it reaches, so it can move to another thread (safe-c-std/thread.h) | `Send` | `struct job { int *_Owned _Nullable data; }; void spawn(struct job *_Owned _Send j);`
+   @annotation `_Pre(cond)` | Safe C | after the parameter list of a function, or of a pointer to one: every caller must prove `cond` when it is compiled, and the body can rely on it; `cond` compares integer parameters and constants, joined by `&&` | a check in the callee that its callers already made | `__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);`
+   @annotation `_Post(cond)` | Safe C | on a function: `return` names the result; each return must prove `cond`, and callers know it | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
+   @annotation `_Writes(p, ...)` | Safe C | on a function: a call writes only what the named pointers point to (parameters, global pointers and arrays, or the address of a global or its field, as `&count`), and errno; `_Writes()` writes at most errno. The body is checked against it. Without it, a call may write any memory a pointer reaches, so facts about that memory end | a parameter that is `&` instead of `&mut` | `void clear(int *__counted_by(n) p, int n) _Writes(p);`
+   @annotation `_WritesZero(p, ...)` | Safe C | as `_Writes`, and every byte written is 0 | none | `void wipe(char *__counted_by(n) p, int n) _WritesZero(p);`
+   @annotation `_Terminated(p)` | Safe C | in a `_Post`: the bytes at `p` hold a 0 | returning a `CStr` | `int name(char *__counted_by(n) p, int n) _Post(return == 0 || _Terminated(p));`
+   @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it. As a statement at the top level of a loop body: proven there on each arrival, known after it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass gets a warning) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
    @annotation `__unsafe _No_bounds_checks` | Safe C | on a function: compiled without run-time bounds, null and integer checks, for an audited hot loop; say in a comment why every access is in bounds | `get_unchecked` | `__unsafe _No_bounds_checks static void zero(int *__counted_by(n) p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = 0; }`
    @annotation `__bounds_proven` | Safe C | on a function: no run-time bounds checks in its body; each access must be proven in bounds when it is compiled, and one that is not is an error that shows the check to write | indexing the optimizer has proven in bounds, as a requirement | `__bounds_proven static int total(const int *__counted_by(n) a, size_t n) { int s = 0; for (size_t i = 0; i < n; i++) s += a[i]; return s; }`
-   @annotation `_Pre(cond)` | Safe C | after a function's parameter list: every caller must prove `cond` when it is compiled, and the body can rely on it; `cond` compares integer parameters and constants, joined by `&&` | a check in the callee that its callers already made | `__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);`
    @annotation `__bounds_unproven` | Safe C | on a function: run-time bounds checks in its body even under `-fsafe-c-bounds=proven` (which makes every other function `__bounds_proven`), for code not yet worth proving | the default: indexing checked at run time | `__bounds_unproven static int at(const int *__counted_by(n) a, size_t n, size_t i) { return a[i]; }`
    Everything else needs nothing: an unannotated pointer is non-null and points to
    exactly one element, like Rust's `&T`. */
@@ -131,6 +136,41 @@
 #define __unsafe_null_terminated_from_indexable(P, ...) (P)
 #endif
 
+/* Contracts, proven at compile time (safe-c-notes/static-bounds.md):
+     _Pre(cond)        on a function: each caller proves cond, with its
+                       arguments for the parameters; the body starts with it.
+     _Post(cond)       on a function, 'return' naming the result: each return
+                       proves it; a caller knows it of the call's result.
+     _Invariant(cond)  after a struct's closing brace: each write to a field it
+                       names proves it still holds; every such struct (a
+                       parameter, a pointer's target) is known to satisfy it.
+     _Invariant(cond); at the top level of a loop body: proven where it is
+                       written, from the code before the loop and after each
+                       pass; known after it. It names locals, parameters and
+                       fields reached from them.
+   A condition is comparisons joined by '&&' of sums and differences of
+   parameters, 'return' or fields, and integer constants or sizeof, read as
+   mathematical integers ('off + 4 <= n' does not wrap). Contracts are proven in
+   every function, whether its bounds are checked at run time or proven, since
+   either kind may call the other. Code in '__unsafe' is trusted to keep them.
+   Safe C also knows these C library results, as if they had a _Post: read,
+   pread, recv and recvfrom return at most their count and at least -1; fread
+   and fwrite at most their element count; strnlen at most its limit. */
+#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
+#define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
+#define _Post(...) __attribute__((safec_post(__VA_ARGS__)))
+#define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
+#define _Terminated(p) __builtin_safec_terminated(p)
+#define _Writes(...) _Post(__builtin_safec_writes(__VA_ARGS__))
+#define _WritesZero(...) _Post(__builtin_safec_writes_zero(__VA_ARGS__))
+#else
+#define _Writes(...)
+#define _WritesZero(...)
+#define _Pre(...)
+#define _Post(...)
+#define _Invariant(...)
+#endif
+
 /* libc string functions. The system headers leave their `const char *`
    parameters unannotated, so bounds safety would hand any buffer to them
    unchecked, and strlen() of an unterminated buffer reads past its end. These
@@ -153,18 +193,20 @@ typedef __SIZE_TYPE__ __safec_size_t;
 #endif
 /* The read-only scans are also marked pure, so Safe C code marked
    __attribute__((pure)) may call them. */
-__attribute__((__pure__)) __safec_size_t strlen(const char *__null_terminated);
+__attribute__((__pure__)) __safec_size_t strlen(const char *__null_terminated)
+    _Writes();
 __attribute__((__pure__)) int strcmp(const char *__null_terminated,
-                                     const char *__null_terminated);
+                                     const char *__null_terminated) _Writes();
 __attribute__((__pure__)) int strncmp(const char *__null_terminated,
                                       const char *__null_terminated,
-                                      __safec_size_t);
+                                      __safec_size_t) _Writes();
 __attribute__((__pure__)) char *__null_terminated
-strchr(const char *__null_terminated, int);
+strchr(const char *__null_terminated, int) _Writes();
 __attribute__((__pure__)) char *__null_terminated
-strrchr(const char *__null_terminated, int);
+strrchr(const char *__null_terminated, int) _Writes();
 __attribute__((__pure__)) char *__null_terminated
-strstr(const char *__null_terminated, const char *__null_terminated);
+strstr(const char *__null_terminated, const char *__null_terminated)
+    _Writes();
 char *strcpy(char *, const char *__null_terminated);
 char *strcat(char *, const char *__null_terminated);
 char *__null_terminated strdup(const char *__null_terminated);
@@ -197,13 +239,13 @@ char *__null_terminated getenv(const char *__null_terminated);
 #endif
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wbuiltin-requires-header"
-void *__sized_by_or_null(__size) malloc(__safec_size_t __size);
+void *__sized_by_or_null(__size) malloc(__safec_size_t __size) _Writes();
 void *__sized_by_or_null(__count *__size)
-    calloc(__safec_size_t __count, __safec_size_t __size);
+    calloc(__safec_size_t __count, __safec_size_t __size) _Writes();
 void *__sized_by_or_null(__size)
     realloc(void *__unsafe_indexable __ptr, __safec_size_t __size);
 void *__sized_by_or_null(__size)
-    aligned_alloc(__safec_size_t __alignment, __safec_size_t __size);
+    aligned_alloc(__safec_size_t __alignment, __safec_size_t __size) _Writes();
 char *__null_terminated strndup(const char *__counted_by(__n) __s1,
                                 __safec_size_t __n);
 /* String parameters that are not const, so not strings by default. */
@@ -278,15 +320,6 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #else
 #define __bounds_unproven
 #define __bounds_proven
-#endif
-
-/* _Pre(cond) after a function's parameter list: every caller must prove cond
-   when it is compiled, and the body can rely on it, so neither checks at run
-   time. cond compares integer parameters and constants, joined by '&&'. */
-#if (defined(__SAFE_C__) && !defined(__SAFEC_EDITOR))
-#define _Pre(...) __attribute__((safec_pre(__VA_ARGS__)))
-#else
-#define _Pre(...)
 #endif
 
 

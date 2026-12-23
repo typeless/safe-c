@@ -25,6 +25,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/NestedNameSpecifier.h"
 #include "clang/AST/PrettyPrinter.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/TemplateBase.h"
 #include "clang/AST/TemplateName.h"
 #include "clang/AST/TypeVisitor.h"
@@ -50,6 +51,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 using namespace clang;
@@ -4078,7 +4080,7 @@ FunctionProtoType::FunctionProtoType(QualType result, ArrayRef<QualType> params,
   // Propagate any extra attribute information.
   if (epi.requiresFunctionProtoTypeExtraAttributeInfo()) {
     auto &ExtraAttrInfo = *getTrailingObjects<FunctionTypeExtraAttributeInfo>();
-    ExtraAttrInfo.CFISalt = epi.ExtraAttributeInfo.CFISalt;
+    ExtraAttrInfo = epi.ExtraAttributeInfo;
 
     // Also set the bit in FunctionTypeExtraBitfields.
     auto &ExtraBits = *getTrailingObjects<FunctionTypeExtraBitfields>();
@@ -4283,6 +4285,230 @@ bool FunctionProtoType::isTemplateVariadic() const {
       return true;
 
   return false;
+}
+
+namespace {
+struct SafeCContractProfile {
+  llvm::FoldingSetNodeID &ID;
+  void integer(uint64_t V) { ID.AddInteger(V); }
+  void value(const llvm::APInt &V) { V.Profile(ID); }
+  void decl(const Decl *D) { ID.AddPointer(D->getCanonicalDecl()); }
+  void enumerator(const llvm::APSInt &V) {
+    ID.AddBoolean(V.isUnsigned());
+    V.Profile(ID);
+  }
+  void type(QualType T) {
+    ID.AddPointer(T.getCanonicalType().getAsOpaquePtr());
+  }
+};
+struct SafeCContractText {
+  std::string &Out;
+  void integer(uint64_t V) { Out += llvm::utostr(V) + ","; }
+  void value(const llvm::APInt &V) {
+    Out +=
+        llvm::utostr(V.getBitWidth()) + "'" + llvm::toString(V, 10, true) + ",";
+  }
+  void decl(const Decl *D) {
+    Out += cast<NamedDecl>(D)->getQualifiedNameAsString() + ",";
+  }
+  void enumerator(const llvm::APSInt &V) {
+    Out += (V.isUnsigned() ? "u" : "s") + llvm::toString(V, 10) + ",";
+  }
+  void type(QualType T) {
+    PrintingPolicy Policy{LangOptions()};
+    Policy.AnonymousTagNameStyle =
+        llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
+    Out += T.getCanonicalType().getAsString(Policy);
+    QualType Base(T->getBaseElementTypeUnsafe(), 0);
+    if (const auto *AT = Base->getAs<AtomicType>())
+      Base = QualType(AT->getValueType()->getBaseElementTypeUnsafe(), 0);
+    if (const TagDecl *TD = Base->getAsTagDecl();
+        TD && !T->isIncompleteType() && !TD->isInvalidDecl()) {
+      const ASTContext &Ctx = TD->getASTContext();
+      Out += "=" + llvm::utostr(Ctx.getTypeSize(T)) + "a" +
+             llvm::utostr(Ctx.getTypeAlign(T));
+      if (const auto *ED = dyn_cast<EnumDecl>(TD))
+        Out += ED->getIntegerType().getCanonicalType().getAsString();
+    }
+    Out += ",";
+  }
+};
+} // namespace
+
+template <typename Sink>
+static void walkSafeCContract(Sink &Out, const Stmt *S) {
+  if (const auto *E = dyn_cast_or_null<Expr>(S))
+    S = E->IgnoreParenImpCasts();
+  if (!S) {
+    Out.integer(0);
+    return;
+  }
+  Out.integer(S->getStmtClass());
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(S)) {
+    const ValueDecl *D = DRE->getDecl();
+    if (const auto *P = dyn_cast<ParmVarDecl>(D)) {
+      Out.integer(1);
+      Out.integer(P->getFunctionScopeIndex());
+    } else if (D->isImplicit() && D->getIdentifier() &&
+               D->getName() == "__safec_return") {
+      Out.integer(2);
+    } else if (const auto *EC = dyn_cast<EnumConstantDecl>(D)) {
+      Out.integer(4);
+      Out.enumerator(EC->getInitVal());
+    } else {
+      Out.integer(3);
+      Out.decl(D);
+    }
+  } else if (const auto *IL = dyn_cast<IntegerLiteral>(S)) {
+    Out.type(IL->getType());
+    Out.value(IL->getValue());
+  } else if (const auto *CL = dyn_cast<CharacterLiteral>(S)) {
+    Out.type(CL->getType());
+    Out.integer(CL->getValue());
+  } else if (const auto *BO = dyn_cast<BinaryOperator>(S)) {
+    Out.integer(BO->getOpcode());
+  } else if (const auto *UO = dyn_cast<UnaryOperator>(S)) {
+    Out.integer(UO->getOpcode());
+  } else if (const auto *ME = dyn_cast<MemberExpr>(S)) {
+    Out.decl(ME->getMemberDecl());
+    Out.integer(ME->isArrow());
+  } else if (const auto *CE = dyn_cast<CastExpr>(S)) {
+    Out.integer(CE->getCastKind());
+    Out.type(CE->getType());
+  } else if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(S)) {
+    Out.integer(TE->getKind());
+    Out.type(TE->getTypeOfArgument());
+    Out.integer(0);
+    return;
+  }
+  for (const Stmt *Child : S->children())
+    walkSafeCContract(Out, Child);
+  Out.integer(0);
+}
+
+namespace {
+/// A side of a comparison, or both as 'LHS - RHS': values added and
+/// subtracted, and a constant.
+struct SafeCContractSum {
+  llvm::SmallVector<const Expr *, 2> Added, Subtracted;
+  int64_t Constant = 0;
+
+  bool add(const Expr *E, bool Negate) {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isAdditiveOp())
+      return add(BO->getLHS(), Negate) &&
+             add(BO->getRHS(), Negate != (BO->getOpcode() == BO_Sub));
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Plus))
+      return add(UO->getSubExpr(), Negate != (UO->getOpcode() == UO_Minus));
+    if (const auto *CL = dyn_cast<CharacterLiteral>(E))
+      return CL->getValue() <= 127 && constant(CL->getValue(), Negate);
+    if (const auto *IL = dyn_cast<IntegerLiteral>(E))
+      return IL->getValue().getActiveBits() <= 60 &&
+             constant(IL->getValue().getZExtValue(), Negate);
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+      if (const auto *EC = dyn_cast<EnumConstantDecl>(DRE->getDecl())) {
+        const llvm::APSInt &V = EC->getInitVal();
+        return (V.isSigned() ? V.getSignificantBits() <= 61
+                             : V.getActiveBits() <= 60) &&
+               constant(V.getExtValue(), Negate);
+      }
+    if (!isa<DeclRefExpr, MemberExpr>(E))
+      return false;
+    (Negate ? Subtracted : Added).push_back(E);
+    return true;
+  }
+
+private:
+  bool constant(int64_t V, bool Negate) {
+    return !llvm::AddOverflow(Constant, Negate ? -V : V, Constant);
+  }
+};
+} // namespace
+
+/// A comparison that says 'X - Y <= C' or 'X - Y != C' is walked as X, Y and
+/// C, so 'n > 0' and 'n >= 1' are the same condition; another as written.
+template <typename Sink>
+static void walkSafeCComparison(Sink &Out, const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  const auto *BO = dyn_cast<BinaryOperator>(E);
+  if (BO && BO->getOpcode() == BO_LAnd) {
+    walkSafeCComparison(Out, BO->getLHS());
+    walkSafeCComparison(Out, BO->getRHS());
+    return;
+  }
+  SafeCContractSum Sum;
+  if (!BO || !BO->isComparisonOp() || !Sum.add(BO->getLHS(), false) ||
+      !Sum.add(BO->getRHS(), true) || Sum.Added.size() > 1 ||
+      Sum.Subtracted.size() > 1 ||
+      Sum.Constant == std::numeric_limits<int64_t>::min()) {
+    Out.integer(1);
+    walkSafeCContract(Out, E);
+    return;
+  }
+  const Expr *X = Sum.Added.empty() ? nullptr : Sum.Added.front();
+  const Expr *Y = Sum.Subtracted.empty() ? nullptr : Sum.Subtracted.front();
+  auto Atom = [&](uint64_t Kind, const Expr *Left, const Expr *Right,
+                  int64_t C) {
+    Out.integer(Kind);
+    walkSafeCContract(Out, Left);
+    walkSafeCContract(Out, Right);
+    Out.integer(static_cast<uint64_t>(C));
+  };
+  int64_t K = Sum.Constant;
+  if (!X && BO->isEqualityOp()) {
+    std::swap(X, Y);
+    K = -K;
+  }
+  switch (BO->getOpcode()) {
+  case BO_LT:
+    return Atom(2, X, Y, -K - 1);
+  case BO_LE:
+    return Atom(2, X, Y, -K);
+  case BO_GT:
+    return Atom(2, Y, X, K - 1);
+  case BO_GE:
+    return Atom(2, Y, X, K);
+  case BO_EQ:
+    Atom(2, X, Y, -K);
+    return Atom(2, Y, X, K);
+  default:
+    return Atom(3, X, Y, -K);
+  }
+}
+
+template <typename Sink>
+static void
+walkSafeCContracts(Sink &Out,
+                   const FunctionType::FunctionTypeExtraAttributeInfo &Info) {
+  for (const Expr *E : Info.SafeCPre)
+    walkSafeCComparison(Out, E);
+  Out.integer(0);
+  for (const Expr *E : Info.SafeCPost)
+    walkSafeCComparison(Out, E);
+  Out.integer(0);
+}
+
+void FunctionType::FunctionTypeExtraAttributeInfo::Profile(
+    llvm::FoldingSetNodeID &ID) const {
+  ID.AddString(CFISalt);
+  SafeCContractProfile Out{ID};
+  walkSafeCContracts(Out, *this);
+}
+
+std::string safec::conditionKey(const Expr *Cond) {
+  std::string Key;
+  SafeCContractText Out{Key};
+  walkSafeCComparison(Out, Cond);
+  return Key;
+}
+
+std::string
+FunctionType::FunctionTypeExtraAttributeInfo::safeCContractKey() const {
+  std::string Key;
+  SafeCContractText Out{Key};
+  walkSafeCContracts(Out, *this);
+  return Key;
 }
 
 void FunctionProtoType::Profile(llvm::FoldingSetNodeID &ID, QualType Result,

@@ -9,6 +9,7 @@
 #define LLVM_CLANG_AST_SAFECTYPES_H
 
 #include "clang/AST/Type.h"
+#include "llvm/ADT/SmallVector.h"
 #include <optional>
 #include <string>
 #include <utility>
@@ -16,10 +17,12 @@
 
 namespace clang {
 class ASTContext;
+class CallExpr;
 class Decl;
 class Expr;
 class FieldDecl;
 class FunctionDecl;
+class FunctionProtoType;
 class ParmVarDecl;
 class ValueDecl;
 class VarDecl;
@@ -63,6 +66,9 @@ bool holdsUnchecked(const ASTContext &Ctx, QualType T);
 /// What a pointer type promises beyond its C type: its mark and its bounds.
 std::string promise(QualType T);
 
+/// A contract condition in the form the cross-file signature uses.
+std::string conditionKey(const Expr *Cond);
+
 /// Everything two files must agree on about a symbol they share.
 /// With \p Opaque, a variable as a file that only declares its struct sees it.
 std::string signature(const ValueDecl *VD, bool Opaque = false);
@@ -96,7 +102,8 @@ const Expr *peelBounds(const Expr *E);
 /// A function whose bounds are proven at compile time (safec.h marks it
 /// with 'annotate("safec_bounds_proven")'):
 /// every access in its body is proven in bounds or is an error, and CodeGen
-/// emits no run-time bounds check for a proven one (SemaSafeCBounds.cpp).
+/// emits no run-time bounds check for a proven one (SemaSafeCCore.cpp in C,
+/// SemaSafeCBounds.cpp in C++).
 bool boundsProven(const Decl *D);
 
 /// The local a place is reached from ('l' in 'l->head->next'), or null.
@@ -145,12 +152,6 @@ bool isLibraryDeclaration(const ASTContext &Ctx, const ValueDecl *D);
 /// names, or the first.
 bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD);
 
-/// Whether any bytes are a valid \p T: no pointers (bytes would forge one) and
-/// no _Bool (only 0 and 1 are valid, and code relies on it). An incomplete
-/// struct or enum may be either. \p VoidIsPlain: treat void (unknown memory) as
-/// plain.
-bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain = false);
-
 /// A C library name without its builtin or fortified spelling
 /// ("__builtin___memcpy_chk" is memcpy).
 llvm::StringRef libName(llvm::StringRef N);
@@ -186,6 +187,60 @@ inline constexpr llvm::StringLiteral CheckedCallbackUser = "safec_callback_user"
 
 /// Whether \p A is '__unsafe' in C, [[clang::suppress("safe-c")]].
 bool isUnsafeAttr(const Attr *A);
+
+/// The type whose contract a call of FD is checked against: FD's first
+/// declaration's, onto which every later declaration's contract is merged.
+const FunctionProtoType *contractType(const FunctionDecl *FD);
+/// The type whose contract CE is checked against: its direct callee's, or the
+/// pointed-to function type's when that carries a contract; null otherwise.
+const FunctionProtoType *contractType(const CallExpr *CE);
+
+/// What a call writes besides the callee's own state, as the _Writes of FPT's
+/// contract says: Unknown, no _Writes (or no FPT); Nothing, one that names
+/// nothing (the call writes at most errno); Args, one that names arguments.
+enum class Writes { Unknown, Nothing, Args };
+/// Whether E is one _Writes(...) of a contract.
+bool isWritesAtom(const Expr *E);
+Writes writes(const FunctionProtoType *FPT);
+/// The arguments of CE that the _Writes of FPT's contract names, null pointer
+/// constants left out, and the globals it names, as the contract writes them:
+/// nullopt when there is no _Writes, or when one names something other than a
+/// parameter, a global or a globalObject.
+std::optional<llvm::SmallVector<const Expr *, 2>>
+writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
+                 ASTContext &Ctx);
+/// A global variable, or a field inside it: Path from the variable's own field
+/// to the innermost one, no field of a union.
+struct GlobalObject {
+  const VarDecl *Root;
+  llvm::SmallVector<const FieldDecl *, 2> Path;
+};
+/// The object E is the address of, as '&count' or '&state.inner.n'.
+std::optional<GlobalObject> globalObject(const Expr *E);
+/// What a call writes through an argument written as \p AsWritten: the pointee
+/// or element type, or null when it is const or the argument is neither a
+/// pointer nor an array. The address of a field inside a struct with an
+/// _Invariant gives that struct, whose invariant the write must keep.
+QualType writtenPointee(const Expr *AsWritten);
+
+/// Whether any bytes are a valid \p T: no pointers (bytes would forge one) and
+/// no _Bool (only 0 and 1 are valid, and code relies on it). An incomplete
+/// struct or enum may be either. \p VoidIsPlain: treat void (unknown memory) as
+/// plain.
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain = false);
+
+/// A store of type T may write a struct RD: T is or holds RD, or says
+/// nothing of what it writes (void, incomplete).
+bool mayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD);
+
+/// Whether a write of a \p Written object may change a pointer place that is
+/// a field of \p Parent, or, when \p Parent is null, one that may sit in any
+/// object. Objects never partly overlap, so a write changes a place only when
+/// the written object is the place or holds it, plain data writes no pointer,
+/// and a void object or one of an incomplete struct may be anything (an
+/// array of unknown size has complete elements).
+bool mayWrite(const ASTContext &Ctx, QualType Written,
+              const RecordDecl *Parent);
 
 } // namespace safec
 } // namespace clang

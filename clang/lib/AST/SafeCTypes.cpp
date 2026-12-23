@@ -155,7 +155,7 @@ static void addType(std::string &Out, QualType T,
   for (QualType N = inward(P); !N.isNull(); N = inward(P))
     P = N;
   if (const auto *FT = P->getAs<FunctionProtoType>()) {
-    Out += "(*";
+    Out += "(*" + FT->getExtraAttributeInfo().safeCContractKey();
     addType(Out, FT->getReturnType(), Open);
     for (QualType A : FT->param_types()) {
       Out += ",";
@@ -194,6 +194,8 @@ static void addRecord(std::string &Out, QualType T,
   }
   for (const auto *A : RD->specific_attrs<AnnotateAttr>())
     Out += A->getAnnotation().str();
+  for (const auto *A : RD->specific_attrs<SafeCInvariantAttr>())
+    Out += "inv(" + conditionKey(A->getCond()) + ")";
   for (const FieldDecl *F : RD->fields()) {
     Out += F->getNameAsString() + ":";
     if (L)
@@ -321,6 +323,8 @@ std::string signature(const ValueDecl *VD, bool Opaque) {
       addType(Out, P->getType(), Open);
       Out += ")";
     }
+    if (const auto *FT = FD->getType()->getAs<FunctionProtoType>())
+      Out += "|contract" + FT->getExtraAttributeInfo().safeCContractKey();
   }
   // Locks: printed, so the capability expressions count.
   for (const Attr *A : VD->attrs())
@@ -605,40 +609,6 @@ bool isLibraryFunction(const ASTContext &Ctx, const FunctionDecl *FD) {
          });
 }
 
-bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
-  // A terminated array is not any bytes: one of them is the terminator.
-  if (T->getAs<ValueTerminatedType>())
-    return false;
-  T = Ctx.getCanonicalType(T).getUnqualifiedType();
-  // Types whose values are fewer than their bytes, as 'bool'.
-  if (const auto *ED = T->getAsEnumDecl())
-    return !T->isIncompleteType() &&
-           isPlainData(Ctx, ED->getIntegerType(), VoidIsPlain);
-  if (const auto *BT = T->getAs<BitIntType>())
-    if (BT->getNumBits() % 8)
-      return false;
-  if (const auto *AT = T->getAs<AtomicType>())
-    return isPlainData(Ctx, AT->getValueType(), VoidIsPlain);
-  if (T->isVoidType())
-    return VoidIsPlain;
-  if (T->isPointerType() || T->isBlockPointerType() ||
-      T->isObjCObjectPointerType() || T->isFunctionType() || T->isBooleanType())
-    return false;
-  if (const auto *AT = Ctx.getAsArrayType(T))
-    return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
-  if (const auto *RD = T->getAsRecordDecl()) {
-    const RecordDecl *Def = RD->getDefinition();
-    if (!Def)
-      return false;
-    for (const FieldDecl *F : Def->fields())
-      if (!isPlainData(Ctx, F->getType(), VoidIsPlain))
-        return false;
-    return true;
-  }
-  // Integers, enums, floating point, complex and vector values.
-  return true;
-}
-
 llvm::StringRef libName(llvm::StringRef N) {
   if (N.consume_front("__builtin_"))
     N.consume_front("___");
@@ -780,6 +750,217 @@ bool checkedCallbackUser(const ParmVarDecl *P) {
     if (A->getAnnotation() == CheckedCallbackUser)
       return true;
   return false;
+}
+
+const FunctionProtoType *contractType(const FunctionDecl *FD) {
+  return FD->getCanonicalDecl()->getType()->getAs<FunctionProtoType>();
+}
+
+const FunctionProtoType *contractType(const CallExpr *CE) {
+  if (const FunctionDecl *FD = CE->getDirectCallee())
+    return contractType(FD);
+  QualType T = CE->getCallee()->getType().getCanonicalType();
+  if (T->isPointerType())
+    T = T->getPointeeType().getCanonicalType();
+  const auto *FPT = dyn_cast<FunctionProtoType>(T.getTypePtr());
+  if (!FPT || !FPT->getExtraAttributeInfo().hasSafeCContract())
+    return nullptr;
+  return FPT;
+}
+
+bool isWritesAtom(const Expr *E) {
+  const auto *Atom = dyn_cast<CallExpr>(E->IgnoreParens());
+  return Atom &&
+         (Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
+          Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero);
+}
+
+Writes writes(const FunctionProtoType *FPT) {
+  Writes W = Writes::Unknown;
+  if (!FPT)
+    return W;
+  std::function<void(const Expr *)> Read = [&](const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_LAnd) {
+      Read(BO->getLHS());
+      Read(BO->getRHS());
+      return;
+    }
+    if (!isWritesAtom(E))
+      return;
+    W = cast<CallExpr>(E)->getNumArgs() || W == Writes::Args ? Writes::Args
+                                                             : Writes::Nothing;
+  };
+  for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+    Read(C);
+  return W;
+}
+
+std::optional<GlobalObject> globalObject(const Expr *E) {
+  const auto *UO = dyn_cast<UnaryOperator>(E->IgnoreParenImpCasts());
+  if (!UO || UO->getOpcode() != UO_AddrOf)
+    return std::nullopt;
+  GlobalObject Object{nullptr, {}};
+  const Expr *Of = UO->getSubExpr()->IgnoreParens();
+  while (const auto *ME = dyn_cast<MemberExpr>(Of)) {
+    const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+    if (ME->isArrow() || !FD || FD->getParent()->isUnion())
+      return std::nullopt;
+    Object.Path.push_back(FD->getCanonicalDecl());
+    Of = ME->getBase()->IgnoreParens();
+  }
+  std::reverse(Object.Path.begin(), Object.Path.end());
+  const auto *DRE = dyn_cast<DeclRefExpr>(Of);
+  const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+  if (!VD || !VD->hasGlobalStorage())
+    return std::nullopt;
+  Object.Root = VD->getCanonicalDecl();
+  return Object;
+}
+
+QualType writtenPointee(const Expr *E) {
+  if (const auto *UO = dyn_cast<UnaryOperator>(E->IgnoreParenImpCasts());
+      UO && UO->getOpcode() == UO_AddrOf) {
+    QualType Kept;
+    const auto *ME = dyn_cast<MemberExpr>(UO->getSubExpr()->IgnoreParens());
+    while (ME) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      const RecordDecl *RD = FD ? FD->getParent()->getDefinition() : nullptr;
+      if (RD && RD->hasAttr<SafeCInvariantAttr>())
+        Kept = RD->getASTContext().getCanonicalTagType(RD);
+      ME = ME->isArrow() ? nullptr
+                         : dyn_cast<MemberExpr>(ME->getBase()->IgnoreParens());
+    }
+    if (!Kept.isNull())
+      return Kept;
+  }
+  const QualType AsWritten = E->getType();
+  QualType Pointee =
+      AsWritten->isPointerType() ? AsWritten->getPointeeType()
+      : AsWritten->isArrayType()
+          ? QualType(AsWritten->getPointeeOrArrayElementType(), 0)
+          : QualType();
+  if (Pointee.isNull() || Pointee.isConstQualified())
+    return QualType();
+  return Pointee;
+}
+
+std::optional<llvm::SmallVector<const Expr *, 2>>
+writtenArguments(const CallExpr *CE, const FunctionProtoType *FPT,
+                 ASTContext &Ctx) {
+  std::optional<llvm::SmallVector<const Expr *, 2>> Named;
+  bool Readable = true;
+  std::function<void(const Expr *)> Split = [&](const Expr *E) {
+    E = E->IgnoreParens();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && BO->getOpcode() == BO_LAnd) {
+      Split(BO->getLHS());
+      Split(BO->getRHS());
+      return;
+    }
+    if (!isWritesAtom(E))
+      return;
+    if (!Named)
+      Named.emplace();
+    for (const Expr *P : cast<CallExpr>(E)->arguments()) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
+      if (const auto *Global =
+              DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+          (Global && Global->hasGlobalStorage()) || globalObject(P)) {
+        Named->push_back(P);
+        continue;
+      }
+      const auto *PVD = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+      if (!PVD || PVD->getFunctionScopeIndex() >= CE->getNumArgs()) {
+        Readable = false;
+        return;
+      }
+      const Expr *Arg = CE->getArg(PVD->getFunctionScopeIndex());
+      if (!Arg->isNullPointerConstant(Ctx, Expr::NPC_ValueDependentIsNotNull))
+        Named->push_back(Arg);
+    }
+  };
+  if (FPT)
+    for (const Expr *C : FPT->getExtraAttributeInfo().SafeCPost)
+      Split(C);
+  if (!Readable)
+    return std::nullopt;
+  return Named;
+}
+
+bool isPlainData(const ASTContext &Ctx, QualType T, bool VoidIsPlain) {
+  // A terminated array is not any bytes: one of them is the terminator.
+  if (T->getAs<ValueTerminatedType>())
+    return false;
+  T = Ctx.getCanonicalType(T).getUnqualifiedType();
+  // Types whose values are fewer than their bytes, as 'bool'.
+  if (const auto *ED = T->getAsEnumDecl())
+    return !T->isIncompleteType() &&
+           isPlainData(Ctx, ED->getIntegerType(), VoidIsPlain);
+  if (const auto *BT = T->getAs<BitIntType>())
+    if (BT->getNumBits() % 8)
+      return false;
+  if (const auto *AT = T->getAs<AtomicType>())
+    return isPlainData(Ctx, AT->getValueType(), VoidIsPlain);
+  if (T->isVoidType())
+    return VoidIsPlain;
+  if (T->isPointerType() || T->isBlockPointerType() ||
+      T->isObjCObjectPointerType() || T->isFunctionType() || T->isBooleanType())
+    return false;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return isPlainData(Ctx, AT->getElementType(), VoidIsPlain);
+  if (const auto *RD = T->getAsRecordDecl()) {
+    // Not every byte pattern satisfies an invariant.
+    const RecordDecl *Def = RD->getDefinition();
+    if (!Def || Def->hasAttr<SafeCInvariantAttr>())
+      return false;
+    for (const FieldDecl *F : Def->fields())
+      if (!isPlainData(Ctx, F->getType(), VoidIsPlain))
+        return false;
+    return true;
+  }
+  // Integers, enums, floating point, complex and vector values.
+  return true;
+}
+
+bool mayHold(const ASTContext &Ctx, QualType T, const RecordDecl *RD) {
+  T = T.getCanonicalType();
+  if (T->isVoidType() || T->isIncompleteType())
+    return true;
+  if (const auto *AT = Ctx.getAsArrayType(T))
+    return mayHold(Ctx, AT->getElementType(), RD);
+  const RecordDecl *R = T->getAsRecordDecl();
+  if (!R)
+    return false;
+  if (R->getCanonicalDecl() == RD->getCanonicalDecl())
+    return true;
+  R = R->getDefinition();
+  return !R || llvm::any_of(R->fields(), [&](const FieldDecl *F) {
+    return mayHold(Ctx, F->getType(), RD);
+  });
+}
+
+bool mayWrite(const ASTContext &Ctx, QualType Written,
+              const RecordDecl *Parent) {
+  if (isPlainData(Ctx, Written))
+    return false;
+  if (Parent)
+    return Written->isPointerType() || mayHold(Ctx, Written, Parent);
+  std::function<bool(QualType)> HoldsPointer = [&](QualType T) {
+    T = T.getCanonicalType();
+    if (T->isVoidType() || T->isIncompleteType() || T->isPointerType() ||
+        T->isBlockPointerType() || T->isNullPtrType())
+      return true;
+    if (const auto *AT = Ctx.getAsArrayType(T))
+      return HoldsPointer(AT->getElementType());
+    const RecordDecl *R = T->getAsRecordDecl();
+    R = R ? R->getDefinition() : nullptr;
+    return R && llvm::any_of(R->fields(), [&](const FieldDecl *F) {
+             return HoldsPointer(F->getType());
+           });
+  };
+  return HoldsPointer(Written);
 }
 
 } // namespace clang::safec

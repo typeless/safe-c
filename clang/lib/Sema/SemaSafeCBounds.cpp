@@ -491,19 +491,25 @@ private:
   }
 };
 
-/// The _Pre of a function, from its first declaration (a later one repeats it
-/// or has none). One that does not read was reported where it was written, and
-/// its attribute dropped.
+/// The declaration that states the _Pre of a function, or null.
+static const FunctionDecl *preDecl(const FunctionDecl *FD) {
+  if (FD)
+    for (const FunctionDecl *R : FD->redecls())
+      if (R->hasAttr<SafeCPreAttr>())
+        return R;
+  return nullptr;
+}
+
+/// The _Pre of a function. One that does not read was reported where it was
+/// written, and its attribute dropped.
 static CCond preOf(const ASTContext &Ctx, const FunctionDecl *FD) {
   CCond C;
-  FD = FD->getFirstDecl();
-  for (const auto *A : FD->specific_attrs<SafeCPreAttr>())
-    CondReader(Ctx, FD).read(A->getCond(), C);
+  if (const FunctionDecl *Stated = preDecl(FD))
+    for (const auto *A : Stated->specific_attrs<SafeCPreAttr>())
+      CondReader(Ctx, Stated).read(A->getCond(), C);
   return C;
 }
-static bool hasPre(const FunctionDecl *FD) {
-  return FD && FD->getFirstDecl()->hasAttr<SafeCPreAttr>();
-}
+static bool hasPre(const FunctionDecl *FD) { return preDecl(FD); }
 
 /// Every call in a body to a function with a _Pre, wherever it is written (a
 /// variable array's size inside a cast, say).
@@ -5016,58 +5022,4 @@ bool clang::safeCCallsPre(const Decl *D) {
   if (D->getBody())
     PC.TraverseStmt(D->getBody());
   return !PC.Calls.empty();
-}
-
-bool clang::checkSafeCPre(Sema &S, const FunctionDecl *FD, const Expr *Cond,
-                          std::string &Key) {
-  CondReader R(S.getASTContext(), FD);
-  CCond C;
-  if (!R.read(Cond, C)) {
-    const Expr *Bad = R.Bad ? R.Bad : Cond;
-    if (R.Err == CErr::Shape) {
-      S.SafeCDiag(Bad->getExprLoc(), "pre-shape");
-      return false;
-    }
-    CharSourceRange CR = Lexer::makeFileCharRange(
-        CharSourceRange::getTokenRange(Bad->getSourceRange()),
-        S.getSourceManager(), S.getLangOpts());
-    StringRef T =
-        Lexer::getSourceText(CR, S.getSourceManager(), S.getLangOpts());
-    S.SafeCDiag(Bad->getExprLoc(), "pre-cond")
-        << (T.empty() ? StringRef("this") : T);
-    return false;
-  }
-  if (FD->isMain()) {
-    S.SafeCDiag(Cond->getExprLoc(), "pre-main");
-    return false;
-  }
-  llvm::raw_string_ostream OS(Key);
-  auto Leaf = [&](const CLeaf &L) {
-    if (L.K == CLeaf::Param)
-      OS << 'p' << L.Idx;
-    else
-      OS << '0';
-  };
-  for (const CCmp &Cmp : C)
-    for (const CAtom &A : Cmp.Atoms) {
-      Leaf(A.X);
-      OS << '-';
-      Leaf(A.Y);
-      OS << (A.NE ? "!=" : "<=") << A.C << ';';
-    }
-  return true;
-}
-
-void clang::checkSafeCPreRedecl(Sema &S, const FunctionDecl *FD) {
-  const FunctionDecl *First = FD->getFirstDecl();
-  if (First == FD || !FD->hasAttr<SafeCPreAttr>())
-    return;
-  auto KeyOf = [](const FunctionDecl *F) {
-    std::string K;
-    for (const auto *A : F->specific_attrs<SafeCPreAttr>())
-      K += A->getKey();
-    return K;
-  };
-  if (KeyOf(FD) != KeyOf(First))
-    S.SafeCDiag(FD->getAttr<SafeCPreAttr>()->getLocation(), "pre-redecl") << FD;
 }
