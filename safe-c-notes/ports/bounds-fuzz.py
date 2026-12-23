@@ -254,6 +254,50 @@ int i = {k}, j = go(0);""", {
     })
 
 
+SHAPES["strings"] = Shape("""static struct { const char *__counted_by(4) seen; } last = {"abc"};
+static int text(const char *__counted_by(4) s) _Writes()
+    _Post(return == 0 || _Terminated(s)) {
+  if (s[3] == 0) return 1;
+  return 0;
+}
+static const char *__counted_by(4) view(const char *__counted_by(4) s)
+    _Writes() { return s; }
+static const char *__counted_by(4) other(const char *__counted_by(4) s) {
+  const char *was = last.seen;
+  last.seen = s;
+  return was;
+}
+static void put(char *__counted_by(4) p _Noescape, char c) _Writes(p) {
+  p[3] = c;
+}
+static void wipe(char *__counted_by(4) p _Noescape) _WritesZero(p) { p[3] = 0; }
+static char *__counted_by(4) back(char *__counted_by(4) p) _Writes() { return p; }
+static int length(const char *__null_terminated s _Noescape) _Writes() {
+  int n = 0;
+  while (*s++) ++n;
+  return n;
+}""", """char a[4] = {1, 1, 1, {c}}, b[4] = {1, 1, 1, {c}};
+char *p = a, *q = {start};
+const char *v = {start}, *u = {start};
+int x = 0;""", {
+    "c": ["0", "0", "1"],
+    "start": ["a", "b", "p"],
+    "w": ["a", "b", "p", "q"],
+    "r": ["a", "b", "p", "q", "v", "u"],
+    "cond": ["go(0)", "go(0)", "text({r})", "{r} == {r}"],
+    "assign": ["v = view({r});", "u = view({r});", "v = other({r});", "v = {r};",
+               "u = {r};", "p = {w};", "q = back({w});", "p = go(0) ? {w} : {w};",
+               "v = go(0) ? {r} : {r};", "{w}[3] = {c};", "{w}[3] = {c};",
+               "{w}[0] = 1;", "put({w}, {c});", "put({w}, {c});", "wipe({w});",
+               "put({w} + (&b[2] - b) - 2, {c});", "x = text({r});"],
+    "change": ["{assign}", "{assign}", ";"],
+    "access": ["if (text({r#1})) { {change} x += length({r#1}); }",
+               "if (text({r#1})) { {change} {change} x += length({r#1}); }",
+               "{w#1}[3] = 0; {change} if ({cond}) x += length({w#1});",
+               "x += length({r});"],
+})
+
+
 def expand(text, rules, rng, depth=0):
     chosen = {}
 

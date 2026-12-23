@@ -4158,6 +4158,7 @@ struct WholeSlot {
   unsigned Slot;
 };
 struct Target {
+  std::optional<unsigned> Slot;
   llvm::ArrayRef<unsigned> Slots;
 };
 struct GlobalTarget {};
@@ -4452,6 +4453,9 @@ class Prover {
   /// Whether an address of each slot may outlive the instructions that take a
   /// register with it: a call given one without keeping it does not count.
   std::vector<bool> Retained;
+  /// Whether an address of each slot may still be in some pointer after such
+  /// an instruction, a pointer to const or a call's result included.
+  std::vector<bool> Copied;
   /// The block and the instruction of each store and call that may leave a
   /// copy of each slot's address, a pointer to const included.
   struct Keeper {
@@ -4556,8 +4560,8 @@ public:
         DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
         Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
         SlotsOf(NumRegs), SlotIn(NumRegs), Escaped(F.Slots.size()),
-        Retained(F.Slots.size()), KeptAt(F.Slots.size()),
-        HasNames(F.Blocks.size()), In(F.Blocks.size()),
+        Retained(F.Slots.size()), Copied(F.Slots.size()),
+        KeptAt(F.Slots.size()), HasNames(F.Blocks.size()), In(F.Blocks.size()),
         Changes(F.Blocks.size()), Preds(F.Blocks.size()),
         LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
@@ -4834,6 +4838,7 @@ private:
         for (unsigned Sl : SlotsOf[R->Id]) {
           Escaped[Sl] = true;
           Retained[Sl] = Retained[Sl] || Use == ArgAddress::Kept;
+          Copied[Sl] = Copied[Sl] || Use != ArgAddress::Dropped;
           if (Here && (Use == ArgAddress::Kept || Use == ArgAddress::ReadOnly))
             KeptAt[Sl].push_back(*Here);
         }
@@ -5897,19 +5902,19 @@ private:
       To = Bytes->At.Slot;
     else if (const auto *Whole = std::get_if<WholeSlot>(&E.Where))
       To = Whole->Slot;
+    else if (const auto *T = std::get_if<Target>(&E.Where))
+      To = T->Slot;
     else if (E.Origin)
       To = slotNamed(*E.Origin);
     if (To)
-      return Of ? *Of != *To : !Retained[*To];
+      return Of ? *Of != *To : !Copied[*To];
     if (std::holds_alternative<GlobalTarget>(E.Where))
       return Of.has_value();
-    if (const auto *T = std::get_if<Target>(&E.Where); T && !T->Slots.empty())
-      return Of ? !llvm::is_contained(T->Slots, *Of)
-                : llvm::none_of(T->Slots,
-                                [&](unsigned Sl) { return Retained[Sl]; });
     const auto *Any = std::get_if<Anywhere>(&E.Where);
+    const auto *T = std::get_if<Target>(&E.Where);
     return Of && (!Retained[*Of] || OnlyPassed) &&
-           !(Any && llvm::is_contained(Any->Slots, *Of));
+           !(Any && llvm::is_contained(Any->Slots, *Of)) &&
+           !(T && llvm::is_contained(T->Slots, *Of));
   }
   /// Ends every fact on memory that E does not preserve.
   void apply(const Reach &E) {
@@ -6794,7 +6799,8 @@ private:
         E.Where = Anywhere{SlotsOf[A->Id]};
     }
     if (!Bytes || E.Zeros ||
-        S->Cells.lower_bound(ZeroPlace{0}) == S->Cells.end())
+        (S->CallZeros.empty() &&
+         S->Cells.lower_bound(ZeroPlace{0}) == S->Cells.end()))
       return E;
     const std::optional<Term> Address = term(I.Address);
     const std::optional<Position> At =
@@ -6822,7 +6828,8 @@ private:
         if (!P)
           Out.push_back({GlobalTarget{}, {}, T->Type, T->Zeros, std::nullopt});
         else
-          Out.push_back({Target{R ? llvm::ArrayRef(SlotsOf[R->Id])
+          Out.push_back({Target{R ? SlotIn[R->Id] : std::nullopt,
+                                R ? llvm::ArrayRef(SlotsOf[R->Id])
                                   : llvm::ArrayRef<unsigned>()},
                          {},
                          T->Type,
