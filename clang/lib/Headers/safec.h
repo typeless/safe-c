@@ -58,9 +58,10 @@
    @annotation `_Pt_guarded_by(m)` | Clang | on a pointer: what it points to is read or written only while holding lock `m` | `&Mutex<T>` | `struct cache { int *_Owned _Nullable hits _Pt_guarded_by(stats_lock); };`
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
    @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
+   @annotation `_Thread_variable` | Safe C | in a types file, on a function: its result is the address of a number each thread has its own copy of, as `errno`'s is; or on such a variable. It is used only by name: no pointer to it is made, and a call may change it without listing it in `_Writes` | none | in a types file: `int *codec_error_address(void) _Writes() _Thread_variable;`
    @annotation `_Pre(cond)` | Safe C | after the parameter list of a function, or of a pointer to one: every caller must prove `cond` when it is compiled, and the body can rely on it; `cond` compares integer parameters and constants, joined by `&&` | a check in the callee that its callers already made | `__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);`
    @annotation `_Post(cond)` | Safe C | on a function: `return` names the result; each return must prove `cond`, and callers know it | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
-   @annotation `_Writes(p, ...)` | Safe C | on a function: a call writes only what the named pointers point to (parameters, global pointers and arrays, or the address of a global or its field, as `&count`), and errno; `_Writes()` writes at most errno. The body is checked against it. Without it, a call may write any memory a pointer reaches, so facts about that memory end | a parameter that is `&` instead of `&mut` | `void clear(int *__counted_by(n) p, int n) _Writes(p);`
+   @annotation `_Writes(p, ...)` | Safe C | on a function: a call writes only what the named pointers point to (parameters, global pointers and arrays, or the address of a global or its field, as `&count`), and any `_Thread_variable`, such as errno; `_Writes()` names none. The body is checked against it. Without it, a call may write any memory a pointer reaches, so facts about that memory end | a parameter that is `&` instead of `&mut` | `void clear(int *__counted_by(n) p, int n) _Writes(p);`
    @annotation `_WritesZero(p, ...)` | Safe C | as `_Writes`, and every byte written is 0 | none | `void wipe(char *__counted_by(n) p, int n) _WritesZero(p);`
    @annotation `_Terminated(p)` | Safe C | in a `_Post`: the bytes at `p` hold a 0 | returning a `CStr` | `int name(char *__counted_by(n) p, int n) _Post(return == 0 || _Terminated(p));`
    @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it. As a statement at the top level of a loop body: proven there on each arrival, known after it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
@@ -377,6 +378,11 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 /* On a function: its result points into storage the library may change at its
    next call, as getenv's does; the caller copies what it keeps. */
 #define _Until_next_call __attribute__((annotate("safec_until_next_call")))
+/* In a types file, on a function: its result is the address of a number each
+   thread has its own copy of, as errno's is; or on such a variable. Code uses
+   it only by name and makes no pointer to it, so a call may change it without
+   listing it in '_Writes'. */
+#define _Thread_variable __attribute__((annotate("safec_thread_variable")))
 /* On a pool allocator, with __attribute__((malloc)): the result is a fresh
    block of the pool its first pointer parameter is the handle of. Another
    allocation from that pool keeps it; destroying the pool ends it:
@@ -462,6 +468,7 @@ __safec_size_t wcstombs(char *__sized_by_or_null(__n) __dst,
 #define _View
 #define _Private
 #define _Until_next_call
+#define _Thread_variable
 #define _In_pool
 #define _Zeroed
 #define _Send
