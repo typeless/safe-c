@@ -24,6 +24,13 @@ the default for all of `-fsafe-c`, with `_Pre`, `_Post` and `_Invariant`
 contracts. It went back to a branch the same day. This version keeps the
 prover, drops the contracts, and turns it on per function.
 
+Since then C has its own prover (SemaSafeCCore.cpp, core-language.md), with
+the contracts back. The prover this page describes (SemaSafeCBounds.cpp) proves
+C++ container accesses. How functions are marked, the errors and the CodeGen
+backstop are the same for both. Contracts are proven in every C function, also
+in one that keeps its run-time checks: it may call a function that relies on a
+`_Pre`, or write a field an `_Invariant` names.
+
 ## Spelling
 
 `__bounds_proven` is a macro in safec.h (both copies), like `__unsafe`. Under

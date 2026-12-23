@@ -1,0 +1,138 @@
+# Static bounds for C: the core language and its prover
+
+Under `__bounds_proven` or `-fsafe-c-bounds=proven` (static-bounds.md), a bounds check in a C function is proven when the
+file is compiled, or it is an error that names the check to write. This page describes how C is proven. Safe C++ container
+accesses have their own prover (SemaSafeCBounds.cpp, static-bounds.md).
+
+The C body goes through two steps, both in clang/lib/Sema/SemaSafeCCore.cpp:
+
+1. **Lowering** reads the Clang CFG and AST and writes a small core language. It is the only code that reads C syntax.
+2. **The prover** reads only the core. Each fact it may assume is an `assume` with its source, and each obligation is a
+   `check` with its kind and the expression CodeGen keys the check on.
+
+So a new syntax form is one case in the lowering, and the facts a proof trusts can be listed. `-mllvm -safe-c-print-core`
+prints the core of each body. SemaSafeCReport.cpp turns an unproven check into the error and its suggested test.
+SemaSafeCContracts.cpp reads the contracts.
+
+## What is proven where
+
+| | A function with proven bounds | Any other Safe C function |
+|---|---|---|
+| Bounds checks | proven, or an error; none at run time | run-time checks |
+| `_Pre`, `_Post`, `_Invariant`, `restrict` | proven, or an error | proven, or an error |
+| A call or a store ends the fact that a pointer in memory was tested for null | yes, unless the write cannot reach it | no: a null access traps |
+| A call to a library function no types file describes | error | accepted |
+
+Contracts are proven everywhere because either kind of function may call the other. A proven function relies on the `_Pre`
+its callers prove and on the `_Invariant` every writer of a struct keeps.
+
+## Contracts and effects
+
+| Annotation | Meaning |
+|---|---|
+| `_Pre(cond)` | each call proves it; the body starts with it |
+| `_Post(cond)` | `return` names the result; each return proves it; a caller knows it after the call |
+| `_Invariant(cond)` after a struct | each write to a field it names keeps it; every such struct satisfies it. `f[]` names every element of an array field |
+| `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
+| `_Terminated(p)` in a `_Post` | the bytes at `p` hold a 0 |
+| `_Writes(p, q)` | the call writes only what `p` and `q` point to, and errno. `_Writes()` writes at most errno. A global may be named |
+| `_WritesZero(p)` | as `_Writes`, and each byte written is 0 |
+
+A condition compares sums and differences of integers, joined by `&&`, and is read over mathematical integers. A body is
+checked against its own `_Writes`. A types file may give any of these to a library function or to a program's own legacy
+code; there, and on `__unsafe` code, they are believed. The effects of every declaration of a function are merged.
+
+With no `_Writes`, a call may write any memory a pointer can reach. Which facts a call or store ends follows from its row:
+
+- `call ... writes errno` ends no fact about program memory.
+- `call ... writes args(T)` and a store of a `T` end the facts on places a `T` may hold: an `int` write leaves a pointer
+  field, and a pointer write leaves an `int`. A write of `void` or of an incomplete struct may change anything.
+- `call ... writes object p` writes the whole object at `p`: a union member's store, an array too large to list.
+
+## The core language
+
+One flat address space. A local, a parameter and a compound literal is a frame slot; a register holds an instruction's
+result. A pointer carries its bounds.
+
+| Form | Meaning |
+|---|---|
+| `slot s`, `global g` | an address |
+| `op` | integer or pointer arithmetic, wrapping at the type's width |
+| `narrow p, n` | `p` with bounds `[p, p + n)` |
+| `lower p`, `upper p` | the ends of `p`'s bounds |
+| `load`, `store` | one scalar |
+| `havoc` | a value nothing is known of: a volatile or atomic read, an uninitialized local, a read unsequenced with a store to its place |
+| `length p` | the length of the string at `p` |
+| `call f(args) writes ...` | a call and what it writes |
+| `assume cond source` | a fact, and why it is believed |
+| `check cond kind expr` | an obligation |
+| `br`, `cond_br`, `ret` | control flow; a `switch` is a `cond_br` per case |
+
+A construct the lowering does not know becomes a call of an unknown function that gets the address of each operand, so it
+ends facts and never adds one.
+
+Conditions are comparisons, `bounds(p, n)`, `bounds_or_null(p, n)`, `le_or_null(p) a, b`, `room(p, n)`, `not_below(p)`,
+`terminated(p)`, `terminated_or_neg(p, r)`, `terminated_or_zero(p, r)` and `apart(p, q)`.
+
+## The prover
+
+A state per block, joined where blocks meet and widened at loop heads. It holds:
+
+- cells: what each slot or field place holds;
+- difference bounds `x - y <= c` between registers, places and names;
+- pointers as a base and an offset, with a hull of the arms where branches meet;
+- facts that hold while a pointer is not null, or while a stored comparison is true;
+- for a buffer, the offset of a 0 stored in it.
+
+A sum or difference of two values is a numbered term. A bounds check that the difference bounds do not settle is tried as a
+linear proof over those terms, at most 16384 steps per function; past that it is unproven. A value too large for a fact
+(67 bits) is dropped, never rounded.
+
+A slot whose address escapes loses its facts at each call or store that may reach it. A callee that only reads an argument,
+or that keeps no copy of it, does not make the slot escape.
+
+## What a proof trusts
+
+1. The lowering, from the CFG and AST to the core.
+2. That the C++ prover's rules match the Lean ones (below).
+3. Ownership: no access through a pointer to a dead frame or a freed block. Safe C's ownership rules are meant to keep
+   this, so a proof from a build with ownership off is not sound.
+4. errno is a region of its own. With ownership on, checked code cannot keep or pass its address.
+5. Safe C's cast rules: no integer load reads the bytes of a stored pointer, and `__unsafe` code hands checked code no
+   `char *` into memory that holds pointers. The typed write rows rest on this.
+6. Each `assume` no check proves: a types file's declarations, `__unsafe` code, C library results, the count of a
+   `__counted_by` parameter, a `__single` pointer at a whole object, and no object above 2^61 bytes.
+7. A function a library calls back (a `qsort` comparison, a stream's handler) keeps the program's invariants.
+
+## Lean
+
+safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
+
+| File | Holds |
+|---|---|
+| BoundsCore.lean | syntax, semantics, the judgment, one switch per rule |
+| BoundsCoreSound.lean | `bounds_sound`: an accepted program reaches no failing check |
+| BoundsCoreHoles.lean | for each switch, a program that goes wrong with it off |
+| BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
+
+The model has one integer width, fixed-size slots and no types on memory. So variable length arrays, division, shifts,
+indirect calls and the typed write rows are outside it. The theorem is about the rules, not about the C++ code: tests cover
+that link.
+
+## Tests
+
+- clang/test/Sema/safe-c-core-*.c: the lowering's output, and accepted and refused programs, each accepted access with a
+  one-past twin that is refused.
+- safe-c-notes/ports/bounds-fuzz.py makes random programs from 'shapes', builds the accepted ones with run-time checks and
+  runs them. A check that fires where the prover accepted is a wrong proof. Run it for each change to the prover, and add a
+  shape for each hole it did not cover.
+- safe-c-notes/ports/alias-fuzz.sh does the same for writes through aliases, against AddressSanitizer.
+- safe-c-notes/ports/test-ports.sh builds heatshrink, minmea and lz4 with proven bounds.
+
+## Limits
+
+- Products of two variables are not related, except by a constant factor.
+- Writing a flexible array member's count is rarely proven.
+- A string's terminator is known only from a string literal, a stored 0, `snprintf`, or `_Terminated`.
+- Only bounds and contracts: null, overflow, division and shift traps stay.
+- C only.
