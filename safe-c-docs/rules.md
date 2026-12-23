@@ -26,6 +26,9 @@ declarations are taken as the library's contract.
   `_No_bounds_checks`, `no_thread_safety_analysis`, `constructor`, `section`, `assume_aligned` or `no_stack_protector`)
   keeps its ownership checks, and the warning above does not apply to it. `target` needs `__unsafe` too, but it is for
   vector code, which no ownership rule covers, so such a function's ownership is not checked.
+- **Not lifted:** a definition of a function that a system or legacy header or a types file declares
+  (`library-definition`) is an error inside `__unsafe` too, in either order: a call that names the library's
+  declaration would be checked against the library's facts, not against this body.
 
 ## 0. What is in the language
 
@@ -131,11 +134,11 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Types** (14): `Builtin`, `Record`, `Enum`, `BitInt`, `Vector`, `ExtVector`, `FunctionNoProto`, `Complex`, `Pointer`, `Atomic`, `ConstantArray`, `IncompleteArray`, `VariableArray`, `FunctionProto`
 
-**Declaration attributes** (67): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`, `Error`, `NonString`, `NoInstrumentFunction`, `NoProfileFunction`, `PatchableFunctionEntry`, `Callback`, `SafeCPre`
+**Declaration attributes** (69): `Annotate`, `AnnotateType`, `Unused`, `Used`, `Retain`, `Deprecated`, `Unavailable`, `Availability`, `Format`, `NonNull`, `NoReturn`, `AnalyzerNoReturn`, `Pure`, `Const`, `WarnUnusedResult`, `Restrict`, `AllocSize`, `Ownership`, `LifetimeBound`, `NoEscape`, `Capability`, `ScopedLockable`, `GuardedBy`, `PtGuardedBy`, `AcquireCapability`, `ReleaseCapability`, `TryAcquireCapability`, `RequiresCapability`, `LocksExcluded`, `AcquiredBefore`, `AcquiredAfter`, `Cleanup`, `Aligned`, `Packed`, `Visibility`, `AlwaysInline`, `NoInline`, `Cold`, `Hot`, `GNUInline`, `Flatten`, `MinSize`, `Leaf`, `NoThrow`, `NoDebug`, `EnumExtensibility`, `FlagEnum`, `Overloadable`, `Suppress`, `NoSanitize`, `Uninitialized`, `FallThrough`, `VectorSize`, `ExtVectorType`, `Mode`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `CDecl`, `Error`, `NonString`, `NoInstrumentFunction`, `NoProfileFunction`, `PatchableFunctionEntry`, `Callback`, `SafeCPre`, `SafeCPost`, `SafeCInvariant`
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (140; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (180; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -158,6 +161,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `bounds-flex` | Safe C cannot prove the count of the flexible array member fits the memory the pointer has |
 | `bounds-indexable` | Safe C cannot prove '%0' does not move an '__indexable' pointer below its start |
 | `bounds-member` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-no-flow` | Safe C cannot check this body, as the compiler has no control flow graph of it |
 | `bounds-single` | Safe C cannot prove '%0' points to a whole element, as a pointer without bounds must: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
 | `bounds-subscript` | Safe C cannot prove '%0' for '%1'%2 |
 | `bounds-subscript-unknown` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|it does not know where '%1' points in its bounds here}2 |
@@ -166,14 +170,39 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `bounds-term-step` | Safe C cannot prove '%0' does not step past the terminator |
 | `builtin-unchecked` | %0 is a compiler builtin that accesses memory without any check; call the library function it stands for ('memcpy', 'strlcpy', 'snprintf', or '<stdatomic.h>' operations on an '_Atomic' object) |
 | `builtin-unchecked-name` | '%0' is a compiler builtin that accesses memory without any check; use '<stdatomic.h>' operations on an '_Atomic' object |
+| `call-no-prototype` | a call through %0, a function type without a prototype, can pass the wrong number of arguments; give the pointer's type a parameter list |
 | `callback-attr` | Safe C reads 'callback' as 'callback(cb, user)': the function pointer parameter 'cb' is called with the 'void *' parameter 'user' as one of its arguments, where it takes a 'void *', and '__' for each of the others; name exactly one 'void *' parameter, '_Nullable' only if the callback's is |
 | `callback-promise` | %0 is declared to call %1 with %2, so %2 is only passed to %1, and %1 is only called with %2 or passed on with it to another function declared 'callback(...)'; or mark %0 '__unsafe' |
 | `cast-alias` | %0 and %1 pointers to the same memory: the optimizer takes them as never overlapping, so a read could miss a write; 'memcpy' the bytes into a variable of type %1 |
 | `cast-align` | %0 needs stricter alignment than %1 has, and the address may not have it; 'memcpy' the bytes into a variable of type %0 |
-| `cast-incomplete` | %0 is not complete here, so nothing says what the memory holds; move the cast after the struct's definition |
+| `cast-incomplete` | %0 is not complete here, so nothing says what the memory holds; move this after its definition |
+| `cast-to-atomic` | a cast converts to the non-atomic type; cast to %0 instead of %1 |
 | `compound-literal-store` | this compound literal's storage ends with the block it is written in, and the pointer assigned here may outlive it; declare it as a named variable in the block where the pointer is used (as in 'int vals[] = {1, 2};'), or initialize a new pointer with it |
 | `const-end` | %0 would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number ends |
 | `constructor-needs-unsafe` | a '%0' function runs before or after 'main', in an order the linker picks, so it can run before the program's startup checks (that every struct the files pass between them has one definition); mark it '__unsafe', or call it from 'main' |
+| `contract-big` | '%0' is too large for a contract |
+| `contract-cond` | '%0' cannot be in %select{a '_Pre'\|a '_Post'\|an '_Invariant'\|a loop's '_Invariant'}1: it compares integer %select{parameters and\|parameters, 'return' and\|fields of the struct and\|locals, parameters and fields reached from them, and}1 constants, added or subtracted, joined by '&&' |
+| `contract-each` | '%0' bounds every element of '%1', so it may be compared only with integer constants |
+| `contract-field` | '%0' cannot be in an '_Invariant': %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads\|it is a flexible array member, whose length the struct does not fix}1 |
+| `contract-late` | %0 gets a contract after it is used or defined; what was checked before here did not use it; put it on a declaration before the first use |
+| `contract-loop` | Safe C cannot prove '%0' on each arrival at this _Invariant: the first from the code before the loop, each other from the invariant and the pass before it |
+| `contract-loop-pass` | every pass of a loop goes through its _Invariant: %select{this 'continue' skips it\|a 'goto' to this label could skip it}0 |
+| `contract-loop-place` | '_Invariant(cond);' goes at the top level of a loop body, in braces |
+| `contract-main` | 'main' cannot have a '_Pre': the system calls it without proving the condition |
+| `contract-post` | Safe C cannot prove '%0' at this return from %1 |
+| `contract-post-end` | %0 can reach the end of its body without a return, where its _Post is not proven |
+| `contract-post-param` | %0 is named in the _Post of %1, a promise about the value the caller passed, so the body may not %select{assign it\|take its address}2 |
+| `contract-pre-convert` | this function has a _Pre, which a call through the converted pointer would not prove; call it directly, or declare the pointer with the same _Pre and _Post |
+| `contract-pre-unnamed` | Safe C cannot prove '%0', which the type of the called pointer requires of every caller |
+| `contract-return-type` | 'return' in a _Post names the result of %0, which is not an integer |
+| `contract-shape` | each comparison in a '%select{_Pre\|_Post\|_Invariant\|_Invariant}0' may relate at most two %select{parameters\|values\|fields\|values}0, each used once, and constants (as in 'off + 4 <= n') |
+| `contract-target` | _Pre and _Post apply to a function or a pointer to a function |
+| `contract-terminated` | _Terminated takes a parameter or 'return' that points to bytes |
+| `contract-type` | '%0' is not an integer: contracts compare integers |
+| `contract-unused` | this comparison names no %select{parameter\|parameter or 'return'\|field\|local or parameter}0, so it says nothing about %select{a call\|a call\|the struct\|the loop}0 |
+| `contract-writes` | %select{_Writes takes a pointer: a parameter, a global pointer or array, or '&' of a global variable or its field\|_WritesZero takes pointer parameters}0 |
+| `contract-writes-body` | %0 may store through memory its _Writes does not list |
+| `contract-writes-zero` | %0 stores a value other than 0 through '%1', which _WritesZero lists |
 | `count-address` | %0 is the count of another field, and a write through its address would not be checked; use a local variable and assign '%0' from it |
 | `count-behind` | a count behind a pointer can be changed through another name; pass the count by value and return the new one |
 | `count-group-base` | a pointer and its count are set together, through a plain variable ('p->n', 's.n'); make a pointer to the element first |
@@ -197,10 +226,23 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `guarded-released` | %0 is guarded by a lock that %1 gives back, so %1 could use this pointer after unlocking; pass a copy of the value, or keep the lock in the caller |
 | `guarded-result` | %0 is guarded by a lock, and this call returns a pointer that may be into it, which could be used after the lock is given back; read what you need under the lock, or pass it to a function that returns a number |
 | `init-override` | this replaces part of a value given whole earlier in the same braces, and the rest may depend on it; assign it after the declaration |
+| `invariant-address` | the address of '%0' would let it change without the check its struct's invariant needs; copy it to a local |
+| `invariant-init` | Safe C cannot prove '%0' for this initializer of %1, as its invariant requires |
+| `invariant-init-unknown` | Safe C cannot read this initializer of %0 to prove its invariant; initialize each field by name |
+| `invariant-self-init` | '%0' is read in its own initializer, before it holds a value its invariant is true of |
+| `invariant-uninit` | '%0' holds %1, which has an invariant: give it an initializer that satisfies it |
+| `invariant-union` | %0 holds %1, which has an invariant, so it cannot be in a union: a write to another member would change its fields without the check |
+| `invariant-volatile` | this copies %0, which holds an invariant, out of volatile memory, where its fields can change without the check; read the fields one by one into a struct whose invariant is then checked, or drop volatile |
+| `invariant-write` | Safe C cannot prove '%0' after this write to '%1', as the invariant of %2 requires |
+| `invariant-zero` | %0 starts as zero bytes here, which break its invariant '%1'; give it values that satisfy it |
+| `library-definition` | %0 is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header |
 | `library-field` | the fields of %0 belong to the library; use its functions |
 | `library-global` | %0 is a variable of the C library that any thread may change, so two threads could race on it; use it only inside '__unsafe' while one thread runs (as 'getopt' and 'optind' are used before threads start) |
+| `library-redeclaration` | %0 is a C library function of type %1; a Safe C declaration cannot give it another type |
 | `library-unchecked` | nothing says how much memory %0 accesses or keeps, so this call cannot be checked; use a checked function ('snprintf', 'fread', 'strtol'), or write one wrapper for it that checks its sizes, with the call itself in '__unsafe' |
 | `library-unchecked-ncmp` | %0 is checked only with strings ('__null_terminated'), and this argument is a buffer; to compare a prefix of a buffer use 'memcmp', which checks the length against both buffers |
+| `library-undescribed` | nothing says how much memory %0 accesses or keeps through what this call passes it, so the call cannot be checked; describe %0's parameters in a types file (a header that starts with '#pragma clang safe_c types' and includes %0's header) |
+| `library-undescribed-function` | no types file describes %0, so nothing says what it needs from its arguments; describe %0 in a types file (a header that starts with '#pragma clang safe_c types', includes the header that declares %0, and declares %0 again) |
 | `lock-annot-redecl` | %0 gains a lock annotation its earlier declaration does not have; a pointer to it taken before here would skip the lock; put the annotation on the first declaration |
 | `lock-field` | a lock's fields are used only by its lock and unlock functions (marked '__unsafe'); a write here races with every thread that takes the lock |
 | `lock-init` | %0 is a lock, and a lock that is not initialized may lock nothing; initialize it, as in '= MUTEX_INIT' |
@@ -219,23 +261,20 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `packed-member-addr` | the address of %0 in packed %1 may not be aligned for its type; copy the field into a local, or take it as a 'char *' or 'void *' |
 | `partial-pointer` | %0 holds pointers, so it is copied or cleared only whole: the size must be 'n * sizeof' of it |
 | `pragma-not-in-safe-c` | Safe C has no rules for '#pragma %0', which may change what names or memory mean; remove it |
-| `pre-cond` | '%0' cannot be in a '_Pre': it compares integer parameters and constants, added or subtracted, joined by '&&' |
-| `pre-main` | 'main' cannot have a '_Pre': the system calls it without proving the condition |
-| `pre-pointer` | %0 has a '_Pre', which a call through a pointer would not prove; call it directly |
-| `pre-redecl` | this '_Pre' differs from the first declaration of %0, which callers have already used; write the same '_Pre' there, or leave it out here |
-| `pre-shape` | each comparison in a '_Pre' may relate at most two parameters, each used once, and constants (as in 'off + 4 <= n') |
 | `pre-unproven` | Safe C cannot prove '%0', which %1 requires of every caller |
 | `printf-format` | the format is a string literal, so that what it prints can be checked; write it in the call ('"%%s"' prints a string) |
 | `printf-n` | '%%n' stores through a pointer nothing checks; use the value 'printf' returns |
 | `printf-single` | '%%s' reads until a zero byte, and nothing says this pointer has one; declare it '__null_terminated' (a 'const char *' already is) |
 | `printf-star` | nothing checks that this buffer holds as many characters as '%%.*s' is told to print; print it with 'fwrite(p, 1, n, file)', or pass a terminated string ('__null_terminated') |
 | `private-field` | %0 is a field of %1, which is '_Private': its fields are used only inside '__unsafe', by the functions that keep its promises; call them instead |
-| `promise-redecl` | %0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment) its earlier declaration does not make; calls checked before here did not rely on it; put it on the first declaration |
+| `promise-redecl` | %0 gains a promise (noreturn, pure, const, malloc, nonnull, alignment, restrict) its earlier declaration does not make; calls checked before here did not rely on it; put it on the first declaration |
 | `range-designator` | '[a ... b] = x' runs 'x' once and copies the result into every element, so an owner or a call there would be shared by all of them; use a constant, or set the elements in a loop |
 | `realloc-pointers` | %0 holds pointers, and the memory 'realloc' adds is not zeroed, so its pointers would be garbage; 'calloc' the larger array and move the elements over ('_Take' each owned pointer) |
 | `redeclared` | %0 is a library function; include its header, whose declaration says what it accesses |
 | `register-variable` | %0 is a CPU register, which compiled code uses for its own purposes, so a write to it can corrupt any function; mark its declaration and each use of it '__unsafe' |
 | `restrict` | 'restrict' promises that nothing else reaches this memory, and nothing checks it; leave it out |
+| `restrict-indirect` | %0 has a 'restrict' parameter, which Safe C checks at each call; call it directly |
+| `restrict-overlap` | Safe C cannot prove that '%0' and '%1' point into different objects, as 'restrict' on %2 requires |
 | `returns-one-char` | this returns a pointer into a buffer as a pointer to one %0, so the caller can neither read it as a string nor index past it; return the index instead, or give the result a size ('__counted_by') |
 | `scanf-arg` | scanf stores a whole value here unchecked; pass '&variable' of exactly the conversion's type, with no cast, that cannot be null |
 | `scanf-plain` | scanf writes whatever the address is; pass '&' of a local variable that is not a count, or the name of a local array, or read a line with 'fgets' and convert it ('strtol') |
@@ -258,8 +297,11 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `take-operand` | '_Take' moves a pointer out of a field or global and leaves null behind, so it needs a pointer that can be assigned, such as '_Take(n->next)' |
 | `take-shared-count` | the count of %0 is also the count of another pointer, which '_Take' would change; give each its own count |
 | `terminator-step` | this may overwrite the terminator of a string; assign a character instead |
+| `thread-variable-address` | %0 %select{is\|gives the address of}1 a '_Thread_variable', used only by name: a call may change it without saying so, so no pointer to it is made |
+| `thread-variable-place` | '_Thread_variable' goes on a number, or on a function that returns a pointer to one |
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
 | `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
+| `types-file-alone` | a types file adds contracts to a system or legacy header's declarations; no such header declares %0 before here |
 | `unchecked-copy` | %0 holds state its library or an '__unsafe' function manages (an '_Unchecked' or library-private pointer), so a copy would share it and both could free it; pass a pointer to the one you have |
 | `union-alias` | a pointer to %0, a member of a union whose members have different types: the optimizer takes pointers to two of them as never overlapping, so a read could miss a write; use the member through the union, or copy it into a variable |
 | `union-init-mismatch` | this initializer sets the tag to %0 but fills %1, which is not live for that tag; initialize the member the tag names |
@@ -273,6 +315,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `vla-pointer` | the length in this pointer's type (%0) is not checked against what it points to; use a pointer to the element with '__counted_by(n)' |
 | `vla-pointers` | a variable-length array is not zeroed, and %0 holds pointers, which would be garbage; use a fixed size, or 'calloc' |
 | `vla-type-name` | a run-time array length in a cast or compound literal's type is not checked; give the length to a local variable-length array, or use a pointer to the element |
+| `vla-type-write` | a write or a jump in an expression that a run-time array length's type evaluates is not checked; do it in a statement before it |
 | `void-over-pointers` | %0 holds pointers, and as a 'void *' kept here its bytes could be overwritten (memcpy, memset, read), forging them; keep the pointer's own type, use 'const void *' if it is only read, or pass it directly in the call that needs 'void *' |
 | `void-param-holds-pointers` | %0 holds pointers, and passing it as 'void *' lets %1 write any bytes into it, which can forge a pointer; pass a struct without pointers, give the parameter its real type, or convert in a small function marked '__unsafe' that does only the cast (see 'void * callbacks' in adoption.md) |
 | `when-duplicate` | tag value %0 is claimed by both %1 and %2; each value must name one live member |

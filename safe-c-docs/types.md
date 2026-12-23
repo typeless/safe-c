@@ -8,6 +8,7 @@ file** supplies them without changing the library or your code, like a TypeScrip
 
 ```c
 // safe-c-types/zlib.h
+#pragma once                      // a second include restates nothing
 #include_next <zlib.h>            // the library's own header, unchanged
 #pragma clang safe_c types        // what follows is believed: one line to audit
 
@@ -24,6 +25,7 @@ A library like FFmpeg, whose objects are made and freed by its own functions:
 
 ```c
 // safe-c-types/libavutil/frame.h
+#pragma once
 #include_next <libavutil/frame.h>
 #pragma clang safe_c types
 
@@ -85,6 +87,7 @@ Declare again every function your programs call. Each declaration says:
 | `T *_Owned` parameter | the function takes ownership (frees it, or keeps it until another call frees it) |
 | `T *_Static` result | the result points at storage that lives as long as the program, such as a version string |
 | `_Until_next_call` after the declaration | the result points into the library's own buffer, which its next call may change (`dlerror`, `inet_ntoa`; the compiler already knows `getenv` and `strerror`). A read-only call (`strcmp`, `strlen`) does not end it |
+| `_Thread_variable` after a function's or a variable's declaration | the result points at a number each thread has its own copy of, as `errno`'s function does, or the variable is one. Safe C uses it only by name (`errno = 0`), doesn't make a pointer to it, and lets any call change it |
 | `__counted_by(n)` on a pointer | the function reads or writes `n` elements there; Safe C checks the buffer is that big before the call |
 | `_Nullable` | may be null (otherwise never null) |
 | `__attribute__((unavailable("use f2")))` | calling it is an error that names the replacement (`deprecated` makes it a warning) |
@@ -94,16 +97,44 @@ declared again with different annotations.
 
 When a library header includes another of the library's headers that has a types file, include that types file first,
 before `#include_next` (see [libavcodec/avcodec.h](../safe-c-types/libavcodec/avcodec.h)). A header the library's
-header reaches itself is either found in its own directory, skipping the types file, or counts as a system header,
-whose declarations give no contract. Either way its calls are rejected, not let through.
+header reaches itself with `#include "..."` is found in its own directory, skipping the types file, so its calls are
+rejected, not let through. One it reaches with `#include <...>` finds the types file, which gives its contracts whatever
+header includes it: a types file found outside the system directories is not a system header from
+`#pragma clang safe_c types` on, though a system header includes it.
 
 Only a header that says `#pragma clang safe_c types` is believed. The same declaration or restated struct anywhere
 else is an error, and a plain redeclaration there doesn't give a contract, so `grep "safe_c types"` lists every one, as
-`grep __unsafe` lists every trusted function. (Until 2026-11-30 a program's own file could restate `struct tm` with an
+`grep __unsafe` lists every trusted function. A C library function the compiler knows without a header, such as
+`abs`, counts as declared by a system header. (Until 2026-12-08 a contract on a declaration after the library's was
+believed, because the compiler compared the two types after copying the contract onto both. Until 2026-11-30 a program's own file could restate `struct tm` with an
 `_Owned` field and free what `gmtime_r` set; the fifth round of outside test programs found it.)
+
+A types file may also give a function `_Pre`, `_Post`, `_Writes` and `_WritesZero` (annotations.md), for a library or for a
+program's own legacy code.
 
 A types file is trusted, like an `__unsafe` function: if it declares that a function doesn't free anything and the function does free, a
 use after free compiles. Write each declaration from the library's documentation, and add a test program.
+
+A function with proven bounds (`__bounds_proven` or `-fsafe-c-bounds=proven`) may call or take the address of a library
+function only if a types file describes it, whether or not it takes a pointer: a call to one that no types file describes
+is an error (`library-undescribed-function`), outside `__unsafe`. Without one, nothing says what the function needs from
+its arguments, so nothing shows that the call cannot reach undefined behavior. The C library's functions are the
+exception: the compiler's own rules check them. The compiler counts as the C library any function a header under
+`/usr/include` declares, so a library installed there (zlib, sqlite) doesn't need a types file yet.
+
+A types file adds contracts to declarations a system header or a `#pragma clang safe_c legacy` header makes, so the
+library's own header is not changed: include it, then redeclare. A function that no such header declares before the
+types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. Such
+a header declares functions that are not compiled as Safe C, so a Safe C file cannot define one, inside `__unsafe` too:
+its callers that see only the header would not meet what the definition assumes (a contract, a bound), and a call that
+names the header's declaration is checked against the library's facts, not against the definition. A Safe C function is declared in a
+Safe C header, where every caller's link checks its type. A Safe C file that defines a function or variable is
+checked when the program links: it does not link with a Safe C file that uses the name through such a header (the linker
+names `__safec_defined_in_safe_c_and_used_as_library.<linker name>`; ELF, and Mach-O on arm64 and x86_64). A header found in a system
+include directory (`-isystem`) is a library header, so include a Safe C library's headers with `-I`. Not checked: a definition in a shared
+library the program loads, a definition compiled as plain C, and a call the compiler makes without a declaration (a
+struct copy through `memcpy`). (Until 2026-12-09 such a definition linked, and its callers skipped its `_Pre` or used
+the libc's facts about the name, such as `getchar`'s range.)
 
 ## Testing one
 

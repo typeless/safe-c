@@ -226,7 +226,7 @@ function rules(): string {
   const attrs = names(between(attr, "// Known: checked by their own rules", "default:"), /AT_(\w+):/g);
   const type = readFileSync(join(root, "clang/lib/Sema/SemaType.cpp"), "utf8");
   const typeAttrs = names(between(type, "// Safe C: only type attributes it has rules for.", "default:"), /AT_(\w+):/g);
-  const diags = [...sema.matchAll(/\{"([a-z0-9-]+)",\s*(std::nullopt|SafeCRule::\w+),\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\}/g)]
+  const diags = [...sema.matchAll(/\{"([a-z0-9-]+)",\s*(std::nullopt|SafeCRule::\w+),\s*((?:"(?:[^"\\]|\\.)*"\s*)+)(?:,\s*(?:\/\*\w+=\*\/)?true)?\}/g)]
     .filter((m) => m[2] !== "std::nullopt")
     .map((m) => [m[1], [...m[3].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]).join("")]);
   if (stmts.length < 40 || casts.length < 20 || attrs.length < 30 || diags.length < 50 || decls.length < 12 || types.length < 10)

@@ -57,7 +57,7 @@ the Safe C checker; elsewhere they compile to nothing and serve as documentation
 | `_Guarded_by`, `_Requires`, `_Acquires`, `_Releases`, `_Capability` | Clang's thread-safety attributes | Clang's `-Wthread-safety` checks locking in any Clang. Safe C adds the rule that shared data must be guarded at all |
 | `_Noescape` | Clang's `noescape` | the attribute is kept; Clang uses it for blocks and optimization, but does not check it |
 | `__counted_by`, `__sized_by`, `__ended_by`, `__null_terminated` | Apple's `-fbounds-safety` | the same spelling Apple uses, so code annotated for one is annotated for the other. If Apple's `<ptrcheck.h>` is present, `safec.h` uses its definitions. Elsewhere they compile to nothing |
-| `_Owned`, `_Owned_by`, `_Take`, `_Static`, `_Unchecked`, `_Empties`, `struct _View`, `struct _Private`, `_Tagged_by`, `_When`, `_Send`, `_Until_next_call`, `_Slice`, `__unsafe`, `_No_bounds_checks` | Safe C | nothing: only the Safe C checker reads them. `_Take` still moves the value and leaves null, and `_Slice` still declares its pointer and count |
+| `_Owned`, `_Owned_by`, `_Take`, `_Static`, `_Unchecked`, `_Empties`, `struct _View`, `struct _Private`, `_Tagged_by`, `_When`, `_Send`, `_Until_next_call`, `_Thread_variable`, `_Slice`, `__unsafe`, `_No_bounds_checks` | Safe C | nothing: only the Safe C checker reads them. `_Take` still moves the value and leaves null, and `_Slice` still declares its pointer and count |
 
 Safe C++ uses standard C++ (`std::unique_ptr`, references, `std::span`) plus two
 Clang attributes, `[[gsl::Pointer]]` and `[[clang::lifetimebound]]`, which stock Clang also reads for its lifetime
