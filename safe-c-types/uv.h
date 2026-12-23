@@ -9,6 +9,7 @@
 // nothing can say that it is initialized before uv_run or not used after
 // uv_loop_close ("Releases all internal loop resources"). The default loop
 // below is initialized by libuv and never closed from here.
+#pragma once
 #include_next <uv.h>
 #pragma clang safe_c types
 /* libuv is not thread-safe ("This function is not thread safe", loop.rst):

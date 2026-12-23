@@ -2,6 +2,7 @@
    (typedef struct {...} bz_stream), which a types file cannot restate by name,
    so the streaming calls (BZ2_bzCompress, BZ2_bzDecompress) are left out:
    without a described next_in/avail_in they have no contract. */
+#pragma once
 #include_next <bzlib.h>
 #pragma clang safe_c types
 

@@ -13,6 +13,7 @@
 /* curl.h makes CURL a 'void' unless CURL_STRICTER is defined, and a 'void *'
    handle says nothing of what it points to. With it, CURL is an opaque
    'struct Curl_easy', which a program passes and frees as the same pointer. */
+#pragma once
 #ifndef CURL_STRICTER
 #define CURL_STRICTER
 #endif

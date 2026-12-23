@@ -2,6 +2,8 @@
    negative size is the caller's bug, which the bound check on the buffer
    rejects. Streaming contexts (LZ4_createStream) are left out. */
 #include_next <lz4.h>
+#ifndef SAFEC_TYPES_LZ4_H
+#define SAFEC_TYPES_LZ4_H
 #pragma clang safe_c types
 
 /* :143 a string literal in the library. */
@@ -34,3 +36,4 @@ int LZ4_compressBound(int inputSize);
 /* No pointers, and any thread may call them. Sizes: these compute from their arguments alone. */
 int LZ4_sizeofState(void);
 int LZ4_decoderRingBufferSize(int);
+#endif

@@ -13,6 +13,7 @@ struct __attribute__((annotate("safec_nocopy"))) yaml_parser_s;
 struct __attribute__((annotate("safec_nocopy"))) yaml_event_s;
 struct __attribute__((annotate("safec_nocopy"))) yaml_document_s;
 struct __attribute__((annotate("safec_nocopy"))) yaml_token_s;
+#pragma once
 #include_next <yaml.h>
 #pragma clang safe_c types
 

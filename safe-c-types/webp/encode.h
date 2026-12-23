@@ -3,6 +3,7 @@
    and the result goes to a buffer WebPFree releases. Left out: WebPEncode and
    the WebPConfig/WebPPicture API, whose structs hold buffers and writer
    callbacks. */
+#pragma once
 #include <webp/types.h>
 #include_next <webp/encode.h>
 #pragma clang safe_c types
