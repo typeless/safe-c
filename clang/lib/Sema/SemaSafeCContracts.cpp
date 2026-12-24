@@ -449,8 +449,8 @@ private:
         return fail(E, CErr::Form);
       }
     }
-    if (const auto *BO = dyn_cast<BinaryOperator>(E);
-        BO && (BO->getOpcode() == BO_Add || BO->getOpcode() == BO_Sub))
+    const auto *BO = dyn_cast<BinaryOperator>(E);
+    if (BO && BO->isAdditiveOp())
       return lin(BO->getLHS(), Sign, L, KA) &&
              lin(BO->getRHS(), BO->getOpcode() == BO_Add ? Sign : -Sign, L, KA);
     if (const auto *UO = dyn_cast<UnaryOperator>(E);
@@ -459,14 +459,18 @@ private:
                  L, KA);
     const auto *DRE = dyn_cast<DeclRefExpr>(E);
     if (isa<IntegerLiteral, CharacterLiteral, UnaryExprOrTypeTraitExpr>(E) ||
-        (DRE && isa<EnumConstantDecl>(DRE->getDecl()))) {
-      Expr::EvalResult R;
-      if (E->isValueDependent() || !E->EvaluateAsInt(R, Ctx))
+        (DRE && isa<EnumConstantDecl>(DRE->getDecl())) ||
+        (BO &&
+         (BO->isMultiplicativeOp() || BO->isShiftOp() || BO->isBitwiseOp()))) {
+      std::optional<llvm::APSInt> V;
+      if (!E->isValueDependent())
+        V = E->getIntegerConstantExpr(Ctx);
+      if (!V)
         return fail(E, CErr::Form);
-      llvm::APSInt V = R.Val.getInt();
-      if (V.isSigned() ? V.getSignificantBits() > 61 : V.getActiveBits() > 60)
+      if (V->isSigned() ? V->getSignificantBits() > 61
+                        : V->getActiveBits() > 60)
         return fail(E, CErr::Big);
-      if (llvm::AddOverflow(KA, Sign * V.getExtValue(), KA))
+      if (llvm::AddOverflow(KA, Sign * V->getExtValue(), KA))
         return fail(E, CErr::Big);
       return true;
     }
