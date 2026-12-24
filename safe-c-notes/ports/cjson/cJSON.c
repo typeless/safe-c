@@ -408,7 +408,7 @@ static unsigned char get_decimal_point(void)
 }
 
 /* a view: content borrows the caller's input for the length of one parse */
-typedef struct _View
+typedef struct _View parse_buffer
 {
     const unsigned char *__counted_by(length) content;
     size_t length;
@@ -417,9 +417,9 @@ typedef struct _View
 } parse_buffer;
 
 /* check if the given size is left to read in a given parse buffer (starting with 1) */
-#define can_read(buffer, size) (((buffer)->offset + size) <= (buffer)->length)
+#define can_read(buffer, size) (((buffer)->length - (buffer)->offset) >= size)
 /* check if the buffer can be accessed at the given index (starting with 0) */
-#define can_access_at_index(buffer, index) (((buffer)->offset + index) < (buffer)->length)
+#define can_access_at_index(buffer, index) (index < ((buffer)->length - (buffer)->offset))
 #define cannot_access_at_index(buffer, index) (!can_access_at_index(buffer, index))
 /* get a pointer to the buffer at the position */
 #define buffer_at_offset(buffer) ((buffer)->content + (buffer)->offset)
@@ -434,13 +434,14 @@ static cJSON_bool parse_number(cJSON * const item _Noescape, parse_buffer * cons
     unsigned char decimal_point = get_decimal_point();
     size_t i = 0;
     size_t number_string_length = 0;
+    const size_t available = input_buffer->length - input_buffer->offset;
     cJSON_bool has_decimal_point = false;
 
 
     /* copy the number into a temporary buffer and replace '.' with the decimal point
      * of the current locale (for strtod)
      * This also takes care of '\0' not necessarily being available for marking the end of the input */
-    for (i = 0; can_access_at_index(input_buffer, i); i++)
+    for (i = 0; i < available; i++)
     {
         switch (buffer_at_offset(input_buffer)[i])
         {
@@ -458,11 +459,9 @@ static cJSON_bool parse_number(cJSON * const item _Noescape, parse_buffer * cons
             case '-':
             case 'e':
             case 'E':
-                number_string_length++;
                 break;
 
             case '.':
-                number_string_length++;
                 has_decimal_point = true;
                 break;
 
@@ -471,6 +470,7 @@ static cJSON_bool parse_number(cJSON * const item _Noescape, parse_buffer * cons
         }
     }
 loop_end:
+    number_string_length = i;
     /* malloc for temporary buffer, add 1 for '\0' */
     number_c_string = allocate_bytes(&global_hooks, number_string_length + 1);
     if (number_c_string == NULL)
@@ -520,7 +520,12 @@ loop_end:
 
     item->type = cJSON_Number;
 
-    input_buffer->offset += (size_t)(after_end - number_text);
+    i = (size_t)(after_end - number_text);
+    if (i > number_string_length)
+    {
+        i = number_string_length;
+    }
+    input_buffer->offset += i;
     /* free the temporary buffer */
     release_string(&global_hooks, number_text);
     return true;
@@ -601,7 +606,7 @@ CJSON_PUBLIC(char *_Nullable __null_terminated) cJSON_SetValuestring(cJSON * obj
     return valuestring_of(object);
 }
 
-typedef struct
+typedef struct printbuffer
 {
     /* owned, except under noalloc (cJSON_PrintPreallocated), where it holds the
        caller's buffer and is taken back out unfreed */
@@ -637,12 +642,14 @@ static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_buf
 }
 
 /* realloc printbuffer if necessary to have at least "needed" bytes more */
-static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, size_t needed)
+static unsigned char *_Nullable __counted_by_or_null(needed) ensure(printbuffer * const p, size_t needed)
 {
     unsigned char *_Nullable _Owned newbuffer = NULL;
     unsigned char *_Nullable _Owned old = NULL;
     unsigned char *_Nullable oldbuffer = NULL;
     size_t newsize = 0;
+    size_t offset = 0;
+    size_t total = 0;
 
     if (p == NULL)
     {
@@ -656,7 +663,8 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
         return NULL;
     }
 
-    if ((p->length > 0) && (p->offset >= p->length))
+    offset = p->offset;
+    if ((offset > p->length) || ((p->length > 0) && (offset == p->length)))
     {
         /* make sure that offset is valid */
         return NULL;
@@ -668,10 +676,9 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
         return NULL;
     }
 
-    needed += p->offset + 1;
-    if (needed <= p->length)
+    if (needed < p->length - offset)
     {
-        return p->buffer + p->offset;
+        return p->buffer + offset;
     }
 
     if (p->noalloc) {
@@ -679,22 +686,13 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
     }
 
     /* calculate new buffer size */
-    if (needed > (INT_MAX / 2))
+    if (offset >= INT_MAX - needed)
     {
-        /* overflow of int, use INT_MAX if possible */
-        if (needed <= INT_MAX)
-        {
-            newsize = INT_MAX;
-        }
-        else
-        {
-            return NULL;
-        }
+        return NULL;
     }
-    else
-    {
-        newsize = needed * 2;
-    }
+    total = offset + needed + 1;
+    /* overflow of int, use INT_MAX if possible */
+    newsize = total + ((total > (INT_MAX - total)) ? (INT_MAX - total) : total);
 
     if (p->hooks.reallocate != NULL)
     {
@@ -720,7 +718,7 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
             return NULL;
         }
 
-        memcpy(newbuffer, oldbuffer, p->offset + 1);
+        memcpy(newbuffer, oldbuffer, (offset < p->length) ? offset + 1 : offset);
         old = _Take(p->buffer);
         release(&p->hooks, old);
     }
@@ -728,7 +726,7 @@ static unsigned char *_Nullable __bidi_indexable ensure(printbuffer * const p, s
     p->length = newsize;
     p->buffer = newbuffer;
 
-    return p->buffer + p->offset;
+    return p->buffer + offset;
 }
 
 /* calculate the new length of the string in a printbuffer and update the offset */
@@ -863,7 +861,7 @@ static unsigned parse_hex4(const unsigned char *__counted_by(4) const input)
 
 /* converts a UTF-16 literal to UTF-8 and counts the bytes written to output
  * A literal can be one or two sequences of the form \uXXXX */
-static unsigned char utf16_literal_to_utf8(const unsigned char *__bidi_indexable const input_pointer, const unsigned char *__bidi_indexable const input_end, unsigned char *__bidi_indexable const output, unsigned char *output_length)
+static unsigned char utf16_literal_to_utf8(const unsigned char *__counted_by(input_length) const input_pointer, const size_t input_length, unsigned char *__counted_by(4) const output, unsigned char *output_length)
 {
     long unsigned int codepoint = 0;
     unsigned int first_code = 0;
@@ -872,12 +870,6 @@ static unsigned char utf16_literal_to_utf8(const unsigned char *__bidi_indexable
     unsigned char utf8_position = 0;
     unsigned char sequence_length = 0;
     unsigned char first_byte_mark = 0;
-
-    if ((input_end - first_sequence) < 6)
-    {
-        /* input ends unexpectedly */
-        goto fail;
-    }
 
     /* get the first utf16 sequence */
     first_code = parse_hex4(first_sequence + 2);
@@ -895,7 +887,7 @@ static unsigned char utf16_literal_to_utf8(const unsigned char *__bidi_indexable
         unsigned int second_code = 0;
         sequence_length = 12; /* \uXXXX\uXXXX */
 
-        if ((input_end - second_sequence) < 6)
+        if ((input_length - 6) < 6)
         {
             /* input ends unexpectedly */
             goto fail;
@@ -986,28 +978,32 @@ fail:
 /* Parse the input text into an unescaped cinput, and populate item. */
 static cJSON_bool parse_string(cJSON * const item _Noescape, parse_buffer * const input_buffer)
 {
-    const unsigned char *input_pointer = buffer_at_offset(input_buffer) + 1;
-    const unsigned char *input_end = buffer_at_offset(input_buffer) + 1;
+    const unsigned char *const input = input_buffer->content;
+    const size_t input_length = input_buffer->length;
+    const size_t start = input_buffer->offset;
+    size_t input_position = start + 1;
+    size_t input_end = 0;
     unsigned char *output_pointer = NULL;
     size_t output_length = 0;
     unsigned char *_Nullable _Owned output = NULL;
 
     /* not a string */
-    if (buffer_at_offset(input_buffer)[0] != '\"')
+    if (cannot_access_at_index(input_buffer, 0) || (buffer_at_offset(input_buffer)[0] != '\"'))
     {
         goto fail;
     }
+    input_end = start + 1;
 
     {
         /* calculate approximate size of the output (overestimate) */
         size_t allocation_length = 0;
         size_t skipped_bytes = 0;
-        while (((size_t)(input_end - input_buffer->content) < input_buffer->length) && (*input_end != '\"'))
+        while ((input_end < input_length) && (input[input_end] != '\"'))
         {
             /* is escape sequence */
-            if (input_end[0] == '\\')
+            if (input[input_end] == '\\')
             {
-                if ((size_t)(input_end + 1 - input_buffer->content) >= input_buffer->length)
+                if (input_length - input_end <= 1)
                 {
                     /* prevent buffer overflow when last input character is a backslash */
                     goto fail;
@@ -1017,13 +1013,13 @@ static cJSON_bool parse_string(cJSON * const item _Noescape, parse_buffer * cons
             }
             input_end++;
         }
-        if (((size_t)(input_end - input_buffer->content) >= input_buffer->length) || (*input_end != '\"'))
+        if ((input_end >= input_length) || (input[input_end] != '\"'))
         {
             goto fail; /* string ended unexpectedly */
         }
 
         /* This is at most how much we need for the output */
-        allocation_length = (size_t) (input_end - buffer_at_offset(input_buffer)) - skipped_bytes;
+        allocation_length = (input_end - start) - skipped_bytes;
         output = allocate_bytes(&global_hooks, allocation_length + sizeof(""));
         if (output == NULL)
         {
@@ -1031,25 +1027,22 @@ static cJSON_bool parse_string(cJSON * const item _Noescape, parse_buffer * cons
         }
     }
 
+    input_buffer->offset = input_end + 1;
     output_pointer = output;
     /* loop through the string literal */
-    while (input_pointer < input_end)
+    while (input_position < input_end)
     {
-        if (*input_pointer != '\\')
+        if (input[input_position] != '\\')
         {
-            *output_pointer++ = *input_pointer++;
+            *output_pointer++ = input[input_position++];
         }
         /* escape sequence */
         else
         {
             unsigned char sequence_length = 2;
             unsigned char utf8_length = 0;
-            if ((input_end - input_pointer) < 1)
-            {
-                goto fail;
-            }
 
-            switch (input_pointer[1])
+            switch (input[input_position + 1])
             {
                 case 'b':
                     *output_pointer++ = '\b';
@@ -1069,12 +1062,17 @@ static cJSON_bool parse_string(cJSON * const item _Noescape, parse_buffer * cons
                 case '\"':
                 case '\\':
                 case '/':
-                    *output_pointer++ = input_pointer[1];
+                    *output_pointer++ = input[input_position + 1];
                     break;
 
                 /* UTF-16 literal */
                 case 'u':
-                    sequence_length = utf16_literal_to_utf8(input_pointer, input_end, output_pointer, &utf8_length);
+                    if (input_end - input_position < 6)
+                    {
+                        /* input ends unexpectedly */
+                        goto fail;
+                    }
+                    sequence_length = utf16_literal_to_utf8(input + input_position, input_end - input_position, output_pointer, &utf8_length);
                     if (sequence_length == 0)
                     {
                         /* failed to convert UTF16-literal to UTF-8 */
@@ -1086,7 +1084,7 @@ static cJSON_bool parse_string(cJSON * const item _Noescape, parse_buffer * cons
                 default:
                     goto fail;
             }
-            input_pointer += sequence_length;
+            input_position += sequence_length;
         }
     }
 
@@ -1096,8 +1094,6 @@ static cJSON_bool parse_string(cJSON * const item _Noescape, parse_buffer * cons
     release_string(&global_hooks, _Take(item->valuestring)); /* (empty here; this says so) */
     item->valuestring = end_string(output, output_length);
 
-    input_buffer->offset = (size_t) (input_end - input_buffer->content);
-    input_buffer->offset++;
 
     return true;
 
@@ -1107,9 +1103,9 @@ fail:
         release(&global_hooks, output);
     }
 
-    if (input_pointer != NULL)
+    if (input_position <= input_buffer->length)
     {
-        input_buffer->offset = (size_t)(input_pointer - input_buffer->content);
+        input_buffer->offset = input_position;
     }
 
     return false;
@@ -1173,6 +1169,10 @@ static cJSON_bool print_string_ptr(const char *_Nullable __null_terminated const
         }
     }
     output_length = (size_t)(input_pointer - input) + escape_characters;
+    if (output_length > INT_MAX)
+    {
+        return false;
+    }
 
     output = ensure(output_buffer, output_length + sizeof("\"\""));
     if (output == NULL)
@@ -1347,7 +1347,7 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_ParseWithLengthOpts(const char *_Nul
     if (require_null_terminated)
     {
         buffer_skip_whitespace(&buffer);
-        if ((buffer.offset >= buffer.length) || buffer_at_offset(&buffer)[0] != '\0')
+        if (cannot_access_at_index(&buffer, 0) || (buffer_at_offset(&buffer)[0] != '\0'))
         {
             goto fail;
         }
@@ -1439,12 +1439,12 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_ParseWithLength(const char *_Nullabl
     else /* otherwise copy the JSON over to a new buffer */
     {
         unsigned char *_Nullable source = buffer.buffer;
-        printed = allocate_bytes(hooks, buffer.offset + 1);
+        printed = allocate_bytes(hooks, printed_length + 1);
         if ((printed == NULL) || (source == NULL))
         {
             goto fail;
         }
-        memcpy(printed, source, cjson_min(buffer.length, buffer.offset + 1));
+        memcpy(printed, source, cjson_min(buffer.length, printed_length + 1));
 
 
         /* free the buffer */
@@ -1682,7 +1682,7 @@ static cJSON_bool parse_array(cJSON * const item _Noescape, parse_buffer * const
     }
     input_buffer->depth++;
 
-    if (buffer_at_offset(input_buffer)[0] != '[')
+    if (cannot_access_at_index(input_buffer, 0) || (buffer_at_offset(input_buffer)[0] != '['))
     {
         /* not an array */
         goto fail;
@@ -1699,12 +1699,18 @@ static cJSON_bool parse_array(cJSON * const item _Noescape, parse_buffer * const
     /* check if we skipped to the end of the buffer */
     if (cannot_access_at_index(input_buffer, 0))
     {
-        input_buffer->offset--;
+        if (input_buffer->offset > 0)
+        {
+            input_buffer->offset--;
+        }
         goto fail;
     }
 
     /* step back to character in front of the first element */
-    input_buffer->offset--;
+    if (input_buffer->offset > 0)
+    {
+        input_buffer->offset--;
+    }
     /* loop through the comma separated array elements */
     do
     {
@@ -1740,11 +1746,11 @@ static cJSON_bool parse_array(cJSON * const item _Noescape, parse_buffer * const
     }
     while (can_access_at_index(input_buffer, 0) && (buffer_at_offset(input_buffer)[0] == ','));
 
+    set_tail(item, current_item);
     if (cannot_access_at_index(input_buffer, 0) || buffer_at_offset(input_buffer)[0] != ']')
     {
         goto fail; /* expected end of array */
     }
-    set_tail(item, current_item);
 
 success:
     input_buffer->depth--;
@@ -1805,12 +1811,12 @@ static cJSON_bool print_array(const cJSON * const item, printbuffer * const outp
             {
                 return false;
             }
-            *output_pointer++ = ',';
-            if(output_buffer->format)
+            output_pointer[0] = ',';
+            if (length > 1)
             {
-                *output_pointer++ = ' ';
+                output_pointer[1] = ' ';
             }
-            *output_pointer = '\0';
+            output_pointer[length] = '\0';
             output_buffer->offset += length;
         }
         current_element = current_element->next;
@@ -1854,12 +1860,18 @@ static cJSON_bool parse_object(cJSON * const item _Noescape, parse_buffer * cons
     /* check if we skipped to the end of the buffer */
     if (cannot_access_at_index(input_buffer, 0))
     {
-        input_buffer->offset--;
+        if (input_buffer->offset > 0)
+        {
+            input_buffer->offset--;
+        }
         goto fail;
     }
 
     /* step back to character in front of the first element */
-    input_buffer->offset--;
+    if (input_buffer->offset > 0)
+    {
+        input_buffer->offset--;
+    }
     /* loop through the comma separated array elements */
     do
     {
@@ -1920,11 +1932,11 @@ static cJSON_bool parse_object(cJSON * const item _Noescape, parse_buffer * cons
     }
     while (can_access_at_index(input_buffer, 0) && (buffer_at_offset(input_buffer)[0] == ','));
 
+    set_tail(item, current_item);
     if (cannot_access_at_index(input_buffer, 0) || (buffer_at_offset(input_buffer)[0] != '}'))
     {
         goto fail; /* expected end of object */
     }
-    set_tail(item, current_item);
 
 success:
     input_buffer->depth--;
@@ -1945,6 +1957,8 @@ static cJSON_bool print_object(const cJSON * const item, printbuffer * const out
 {
     unsigned char *output_pointer = NULL;
     size_t length = 0;
+    size_t tabs = 0;
+    size_t i = 0;
     cJSON *current_item = item->child;
 
     if (output_buffer == NULL)
@@ -1965,11 +1979,11 @@ static cJSON_bool print_object(const cJSON * const item, printbuffer * const out
         return false;
     }
 
-    *output_pointer++ = '{';
+    output_pointer[0] = '{';
     output_buffer->depth++;
-    if (output_buffer->format)
+    if (length > 1)
     {
-        *output_pointer++ = '\n';
+        output_pointer[1] = '\n';
     }
     output_buffer->offset += length;
 
@@ -1977,17 +1991,17 @@ static cJSON_bool print_object(const cJSON * const item, printbuffer * const out
     {
         if (output_buffer->format)
         {
-            size_t i;
-            output_pointer = ensure(output_buffer, output_buffer->depth);
+            const size_t depth = output_buffer->depth;
+            output_pointer = ensure(output_buffer, depth);
             if (output_pointer == NULL)
             {
                 return false;
             }
-            for (i = 0; i < output_buffer->depth; i++)
+            for (i = 0; i < depth; i++)
             {
-                *output_pointer++ = '\t';
+                output_pointer[i] = '\t';
             }
-            output_buffer->offset += output_buffer->depth;
+            output_buffer->offset += depth;
         }
 
         /* print key */
@@ -2003,10 +2017,10 @@ static cJSON_bool print_object(const cJSON * const item, printbuffer * const out
         {
             return false;
         }
-        *output_pointer++ = ':';
-        if (output_buffer->format)
+        output_pointer[0] = ':';
+        if (length > 1)
         {
-            *output_pointer++ = '\t';
+            output_pointer[1] = '\t';
         }
         output_buffer->offset += length;
 
@@ -2026,34 +2040,35 @@ static cJSON_bool print_object(const cJSON * const item, printbuffer * const out
         }
         if (current_item->next)
         {
-            *output_pointer++ = ',';
+            output_pointer[0] = ',';
         }
 
-        if (output_buffer->format)
+        if (output_buffer->format && (length > 0))
         {
-            *output_pointer++ = '\n';
+            output_pointer[length - 1] = '\n';
         }
-        *output_pointer = '\0';
+        output_pointer[length] = '\0';
         output_buffer->offset += length;
 
         current_item = current_item->next;
     }
 
-    output_pointer = ensure(output_buffer, output_buffer->format ? (output_buffer->depth + 1) : 2);
+    tabs = output_buffer->format ? (output_buffer->depth - 1) : 0;
+    if (tabs >= CJSON_NESTING_LIMIT)
+    {
+        return false;
+    }
+    output_pointer = ensure(output_buffer, tabs + 2);
     if (output_pointer == NULL)
     {
         return false;
     }
-    if (output_buffer->format)
+    for (i = 0; i < tabs; i++)
     {
-        size_t i;
-        for (i = 0; i < (output_buffer->depth - 1); i++)
-        {
-            *output_pointer++ = '\t';
-        }
+        output_pointer[i] = '\t';
     }
-    *output_pointer++ = '}';
-    *output_pointer = '\0';
+    output_pointer[tabs] = '}';
+    output_pointer[tabs + 1] = '\0';
     output_buffer->depth--;
 
     return true;

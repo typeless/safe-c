@@ -44,11 +44,9 @@ static void assert_is_string(cJSON *string_item)
 
 static void assert_parse_string(cJSON *item, const char *string, const char *expected)
 {
-    parse_buffer buffer = { 0, 0, 0, 0 };
-    /* strlen runs first: a call between the two dependent assignments is rejected */
     const size_t buffer_length = strlen(string) + sizeof("");
-    buffer.content = (const unsigned char*)__unsafe_null_terminated_to_indexable(string);
-    buffer.length = buffer_length;
+    const unsigned char *const content = (const unsigned char*)__unsafe_null_terminated_to_indexable(string);
+    parse_buffer buffer = { content, buffer_length, 0, 0 };
 
     TEST_ASSERT_TRUE_MESSAGE(parse_string(item, &buffer), "Couldn't parse string.");
     assert_is_string(item);
@@ -59,11 +57,9 @@ static void assert_parse_string(cJSON *item, const char *string, const char *exp
 
 static void assert_not_parse_string(cJSON *item, const char * const string)
 {
-    parse_buffer buffer = { 0, 0, 0, 0 };
-    /* strlen runs first: a call between the two dependent assignments is rejected */
     const size_t buffer_length = strlen(string) + sizeof("");
-    buffer.content = (const unsigned char*)__unsafe_null_terminated_to_indexable(string);
-    buffer.length = buffer_length;
+    const unsigned char *const content = (const unsigned char*)__unsafe_null_terminated_to_indexable(string);
+    parse_buffer buffer = { content, buffer_length, 0, 0 };
 
     TEST_ASSERT_FALSE_MESSAGE(parse_string(item, &buffer), "Malformed string should not be accepted.");
     assert_is_invalid(item);
@@ -118,6 +114,17 @@ static void parse_string_should_not_overflow_with_closing_backslash(void)
     reset(item);
 }
 
+static void parse_string_should_not_parse_short_utf16_literals(void)
+{
+    cJSON item[1] = {0};
+    assert_not_parse_string(item, "\"\\u\"");
+    reset(item);
+    assert_not_parse_string(item, "\"\\u20A\"");
+    reset(item);
+    assert_not_parse_string(item, "\"\\uD83D\\u\"");
+    reset(item);
+}
+
 static void parse_string_should_parse_bug_94(void)
 {
     cJSON item[1] = {0};
@@ -135,6 +142,7 @@ int CJSON_CDECL main(void)
     RUN_TEST(parse_string_should_parse_utf16_surrogate_pairs);
     RUN_TEST(parse_string_should_not_parse_non_strings);
     RUN_TEST(parse_string_should_not_parse_invalid_backslash);
+    RUN_TEST(parse_string_should_not_parse_short_utf16_literals);
     RUN_TEST(parse_string_should_parse_bug_94);
     RUN_TEST(parse_string_should_not_overflow_with_closing_backslash);
     return UNITY_END();

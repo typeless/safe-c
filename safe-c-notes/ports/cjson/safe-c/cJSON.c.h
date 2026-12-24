@@ -1,9 +1,23 @@
-/* What Safe C is told about cJSON.c's own static functions. Passed with
- * '-include' for cJSON.c only. */
+/* What Safe C is told about cJSON.c's own structs and static functions.
+ * Passed with '-include' for cJSON.c only. */
 #include <stddef.h>
 #include "../safec.h"
+#include "../cJSON.h"
 #pragma clang safe_c types
 
 struct internal_hooks;
 
+struct _View parse_buffer
+{
+    const unsigned char *__counted_by(length) content;
+    size_t length;
+    size_t offset;
+    size_t depth;
+} _Invariant(offset <= length);
+
 static void release(const struct internal_hooks * const hooks, void *_Owned _Nullable __sized_by_or_null(0) pointer);
+static cJSON *_Owned _Nullable cJSON_New_Item(const struct internal_hooks * const hooks) _Writes();
+static unsigned char *_Owned _Nullable __counted_by_or_null(size) allocate_bytes(const struct internal_hooks * const hooks, size_t size) _Writes();
+static char *_Owned __null_terminated end_string(unsigned char *_Owned __counted_by(length + 1) bytes, size_t length) _Writes(bytes);
+static unsigned char utf16_literal_to_utf8(const unsigned char *__counted_by(input_length) const input_pointer, const size_t input_length, unsigned char *__counted_by(4) const output, unsigned char *output_length) _Pre(6 <= input_length) _Writes(output, output_length);
+static unsigned parse_hex4(const unsigned char *__counted_by(4) const input) _Writes();
