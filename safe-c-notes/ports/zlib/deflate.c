@@ -266,6 +266,8 @@ local void set_buffers(deflate_state *s, uInt w_size, uInt hash_size,
                        Bytef *__bidi_indexable window,
                        Posf *__bidi_indexable prev, Posf *__bidi_indexable head,
                        Bytef *__bidi_indexable pending) {
+    s->pending = 0;
+    s->sym_next = 0;
     s->window = window;
     s->window_size = (ulg)2L*w_size;
     s->prev = prev;
@@ -1108,6 +1110,7 @@ uLong ZEXPORT deflateBound(z_streamp strm, uLong sourceLen) {
  * pending_buf.
  */
 local void putShortMSB(deflate_state *s, uInt b) {
+    need_room(s, 2)
     put_byte(s, (Byte)(b >> 8));
     put_byte(s, (Byte)(b & 0xff));
 }
@@ -1239,6 +1242,7 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
     if (s->status == GZIP_STATE) {
         /* gzip header */
         strm->adler = crc32(0L, Z_NULL, 0);
+        need_room(s, 10)
         put_byte(s, 31);
         put_byte(s, 139);
         put_byte(s, 8);
@@ -1263,6 +1267,7 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
         }
         else {
             gz_headerp head = gzhead_of(s);
+            need_room(s, 9)
             put_byte(s, (head->text ? 1 : 0) +
                      (head->hcrc ? 2 : 0) +
                      (head->extra == Z_NULL ? 0 : 4) +
@@ -1295,7 +1300,7 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
                                           head->extra_len & 0xffff);
             ulg beg = s->pending;   /* start of bytes to update crc */
             ulg left = (head->extra_len & 0xffff) - s->gzindex;
-            while (s->pending + left > s->pending_buf_size) {
+            while (left > s->pending_buf_size - s->pending) {
                 ulg copy = s->pending_buf_size - s->pending;
                 zmemcpy(s->pending_buf + s->pending,
                         extra + s->gzindex, copy);
@@ -1334,6 +1339,7 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
                         return Z_OK;
                     }
                     beg = 0;
+                    need_room(s, 1)
                 }
                 val = name[s->gzindex++];
                 put_byte(s, val);
@@ -1359,6 +1365,7 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
                         return Z_OK;
                     }
                     beg = 0;
+                    need_room(s, 1)
                 }
                 val = comment[s->gzindex++];
                 put_byte(s, val);
@@ -1369,13 +1376,14 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
     }
     if (s->status == HCRC_STATE) {
         if (gzhead_of(s)->hcrc) {
-            if (s->pending + 2 > s->pending_buf_size) {
+            if (s->pending_buf_size - s->pending < 2) {
                 flush_pending(strm);
                 if (s->pending != 0) {
                     s->last_flush = -1;
                     return Z_OK;
                 }
             }
+            need_room(s, 2)
             put_byte(s, (Byte)(strm->adler & 0xff));
             put_byte(s, (Byte)((strm->adler >> 8) & 0xff));
             strm->adler = crc32(0L, Z_NULL, 0);
@@ -1449,6 +1457,7 @@ int ZEXPORT deflate(z_streamp strm, int flush) {
     /* Write the trailer */
 #ifdef GZIP
     if (s->wrap == 2) {
+        need_room(s, 8)
         put_byte(s, (Byte)(strm->adler & 0xff));
         put_byte(s, (Byte)((strm->adler >> 8) & 0xff));
         put_byte(s, (Byte)((strm->adler >> 16) & 0xff));
@@ -1546,6 +1555,11 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
     zmemcpy(ds->head, ss->head, ds->hash_size * sizeof(Pos));
 
     ds->pending_out = ds->pending_buf + (ss->pending_out - ss->pending_buf);
+    /* Safe C: these never trap, the sizes are the same */
+    if (ss->pending > ds->pending_buf_size) __builtin_trap();
+    ds->pending = ss->pending;
+    if (ss->sym_next > ds->sym_end) __builtin_trap();
+    ds->sym_next = ss->sym_next;
     zmemcpy(ds->pending_out, ss->pending_out, ss->pending);
 #ifdef LIT_MEM
     zmemcpy(ds->d_buf, ss->d_buf, ss->sym_next * sizeof(ush));
@@ -1902,6 +1916,7 @@ local block_state deflate_stored(deflate_state *s, int flush) {
         _tr_stored_block(s, Z_NULL, 0L, last);
 
         /* Replace the lengths in the dummy stored block with len. */
+        if (s->pending < 4) __builtin_trap();   /* Safe C: never */
         s->pending_buf[s->pending - 4] = (Bytef)len;
         s->pending_buf[s->pending - 3] = (Bytef)(len >> 8);
         s->pending_buf[s->pending - 2] = (Bytef)~len;
