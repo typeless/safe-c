@@ -34,7 +34,8 @@ int element_read(const struct jpeg *z, int k) {
 struct jpeg shared_jpeg;
 
 // CHECK-LABEL: core global_element_read
-// CHECK-NOT: struct-invariant
+// CHECK: assume le __int128 0, [[E:%[0-9]+]] struct-invariant
+// CHECK-NEXT: assume lt __int128 [[E]], 4 struct-invariant
 // CHECK: ret
 int global_element_read(void) { return shared_jpeg.order[2]; }
 

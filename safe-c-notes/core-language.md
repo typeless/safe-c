@@ -32,7 +32,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 |---|---|
 | `_Pre(cond)` | each call proves it; the body starts with it |
 | `_Post(cond)` | `return` names the result; each return proves it; a caller knows it after the call |
-| `_Invariant(cond)` after a struct | each write to a field it names keeps it; every such struct satisfies it. `f[]` names every element of an array field |
+| `_Invariant(cond)` after a struct | each write to a field it names keeps it; every such struct satisfies it, however it is reached. `f[]` names every element of an array field |
 | `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
 | `_Terminated(p)` in a `_Post` | the bytes at `p` hold a 0 |
 | `_Writes(p, q)` | the call writes only what `p` and `q` point to; `_Writes()` lists nothing. Each is a parameter, a global pointer or array, or the address of a global or of its field: `_Writes(&count, &state.pos)` |
@@ -133,6 +133,11 @@ result. A pointer carries its bounds.
 A construct the lowering does not know becomes a call of an unknown function that gets the address of each operand, so it
 ends facts and never adds one.
 
+An initializer that can read its own variable starts with a call that writes the whole variable: codegen has filled it
+with zero bytes by then. The variable is named in the initializer, or a `goto` back past the declaration sets it again
+while its address is taken. The write is repeated after a label, a jump and an empty block, where control may have
+come from outside the initializer.
+
 Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `terminated(p)`, `apart(p, q)` and
 `when t: c`, which says that `c` holds wherever the test `t` does. The test is a comparison or `nonnull(p)`.
 
@@ -140,7 +145,9 @@ Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `termi
 
 A state per block, joined where blocks meet and widened at loop heads. It holds:
 
-- cells: what each slot or field place holds;
+- cells: what each place holds. A place is an offset in a slot, past an index's bytes where there is one, or an offset
+  from a pointer value, where `p + i * size` is one value while `p` and `i` keep theirs; a load names what its place
+  holds until a write may reach it;
 - difference bounds `x - y <= c` between registers, places and names;
 - pointers as a base and an offset, with a hull of the arms where branches meet;
 - facts that hold while a pointer is not null, or while a stored comparison is true;

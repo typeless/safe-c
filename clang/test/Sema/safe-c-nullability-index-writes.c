@@ -45,7 +45,6 @@ char call(struct arr *t) {
     return 0;
   if (i < 0 || i > 3)
     return 0;
-  // expected-error@+3 {{cannot prove '0 <= i && i < 4'}}
   // expected-error@+2 {{dereference of nullable pointer}}
   // default-error@+1 {{dereference of nullable pointer}}
   return *t->a[i].name;
@@ -58,7 +57,6 @@ char store_through(struct arr *t) {
     return 0;
   if (i < 0 || i > 3)
     return 0;
-  // expected-error@+3 {{cannot prove '0 <= i && i < 4'}}
   // expected-error@+2 {{dereference of nullable pointer}}
   // default-error@+1 {{dereference of nullable pointer}}
   return *t->a[i].name;
@@ -71,7 +69,6 @@ char increment_through(struct arr *t) {
     return 0;
   if (i < 0 || i > 3)
     return 0;
-  // expected-error@+3 {{cannot prove '0 <= i && i < 4'}}
   // expected-error@+2 {{dereference of nullable pointer}}
   // default-error@+1 {{dereference of nullable pointer}}
   return *t->a[i].name;
@@ -85,7 +82,6 @@ char local_array(void) {
     return 0;
   if (i < 0 || i > 3)
     return 0;
-  // expected-error@+3 {{cannot prove '0 <= i && i < 4'}}
   // expected-error@+2 {{dereference of nullable pointer}}
   // default-error@+1 {{dereference of nullable pointer}}
   return *t.a[i].name;
@@ -98,7 +94,6 @@ char call_after(struct arr *t) {
   bump(&i);
   if (i < 0 || i > 3)
     return 0;
-  // expected-error@+3 {{cannot prove '0 <= i && i < 4'}}
   // expected-error@+2 {{dereference of nullable pointer}}
   // default-error@+1 {{dereference of nullable pointer}}
   return *t->a[i].name;

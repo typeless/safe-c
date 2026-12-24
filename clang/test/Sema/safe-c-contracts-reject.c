@@ -182,7 +182,7 @@ int r3(int i, int n) _Pre(i < n);  // expected-error {{'r3' gets a contract afte
 // Every struct starts satisfying its invariant.
 void w_uninit(void) {
   struct ring c; // expected-error {{'c' holds 'struct ring', which has an invariant}}
-  struct ring d = {.pos = d.pos}; // expected-error {{'d' is read in its own initializer}} expected-error {{Safe C cannot prove 'd.pos < 64' for this initializer}}
+  struct ring d = {.pos = d.pos}; // expected-error {{'d' is read in its own initializer}}
   (void)c; (void)d;
 }
 _Thread_local struct one zero_global; // expected-error {{'struct one' starts as zero bytes here, which break its invariant 'lo < hi'}}

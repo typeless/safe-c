@@ -113,7 +113,7 @@ int inv_read(struct ring *r) { return r->pos; }
 struct ring shared_ring;
 
 // CHECK-LABEL: core inv_global_read
-// CHECK-NOT: struct-invariant
+// CHECK: assume le __int128 {{%[0-9]+}}, 64 struct-invariant
 // CHECK: ret
 int inv_global_read(void) { return shared_ring.pos; }
 
@@ -123,7 +123,7 @@ int inv_global_read(void) { return shared_ring.pos; }
 void inv_global_write(void) { shared_ring.pos = 3; }
 
 // CHECK-LABEL: core inv_element_read
-// CHECK-NOT: struct-invariant
+// CHECK: assume le __int128 {{%[0-9]+}}, 64 struct-invariant
 // CHECK: ret
 int inv_element_read(struct ring *__counted_by(2) rs) { return rs[1].len; }
 
