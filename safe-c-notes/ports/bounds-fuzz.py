@@ -26,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CLANG = os.environ.get("CLANG", str(HERE / "../../build.noindex/bin/clang"))
 FUNCTIONS = 40
 INPUTS = 40
-ACCESS = re.compile(r"^(if|for|\{|\*|x \+=|s =|set|[pqtbeahz]\[|[pqt]->).*;$")
+ACCESS = re.compile(r"^(if|for|\{|\*|x \+=|s =|set|[pqtbeahzuv]\[|[pqt]->).*;$")
 
 Shape = collections.namedtuple("Shape", "declarations setup rules")
 Result = collections.namedtuple("Result", "findings accepted stops timeouts")
@@ -197,7 +197,7 @@ int i = {k}, j = input(), x = 0;""", {
                    "{i} = {p} - h;", "touch(&{i});",
                    "{i} = go(0) ? {i} : {k};"],
         "site": ["{p}->v = {i};", "{p}->a[{i}] = 1;", "{p}->a[{k}] = 1;",
-                 "x += {p}->v;", "s = &{node};", "h[{i}].next = s;",
+                 "x += {p}->v;", "{ s = &{node}; if (s) x += s->v; }", "h[{i}].next = s;",
                  "set(&{node}, {i});", "x += total(&{node});",
                  "h[{i}].v = 1;", "h[{i}].a[{k}] = 1;", "h[{k}].next = &{node};",
                  "{ struct N *__single one = &{node}; one->v = 1; }",
@@ -207,6 +207,59 @@ int i = {k}, j = input(), x = 0;""", {
 }
 
 
+SHAPES["steps"] = Shape("", """int n = {size};
+char *b = resize(n);
+if (!b) return;
+int a[24] = {0};
+int *v = a, *u = a + {k};
+char *p = b, *q = b + n;
+{type#1} m = input(), h = input();
+{type#1} i = 0, j = 0;
+{type} k = 0, d = 0;""", {
+    "size": ["4", "8", "16", "24", "200", "300"],
+    "type": NUMBER_TYPES,
+    "c": ["2", "2", "3", "4", "7", "8", "16", "64", "128"],
+    "k": ["0", "0", "1", "2", "3", "7", "8"],
+    "one": ["1", "1", "1", "2", "3"],
+    "i": ["i", "j"],
+    "x": ["i", "j", "k", "d", "m", "h"],
+    "limit": ["{k}", "m", "h", "n / {c}", "n >> 1", "24 / {c}", "h / {c}", "m - {k}"],
+    "term": ["{c} * {x}", "{x} * {c}", "{c} * {x} + {k}", "{c} * {x} - {k}",
+             "{x} * {c} + {x}", "({type})({c} * {x})", "{c} * ({x} + {k})",
+             "{x} / {c}", "({x} << 1)", "{x}"],
+    "cond": ["{x} < {limit}", "{x} <= {limit}", "{x} >= 0", "{term} < n",
+             "{term} <= n", "n >= {c} * {x}", "n >= {term}", "{x} < {k}",
+             "q - p >= {c}", "{x} != {k}", "go(0)"],
+    "step": ["v += {c};", "p += {c};", "k += {c};", "k += {c};", "u += {k};",
+             "p -= {c};", "k -= {c};", "d += {k};"],
+    "compound": FLOW["compound"] + [
+        "for ({i#1} = {k}; {i#1} < {limit} && ++fuel < 60; {i#1} += {one}) "
+        "{\n{access}\n{block}{step}\n}",
+        "for ({i#1} = 0; {i#1} < {limit} && ++fuel < 60; {i#1}++) "
+        "{\n{access}\n{step}\n{step}\n}",
+        "k = {k}; p = b; v = a;\n"
+        "for ({i#1} = 0; {i#1} < {limit} && ++fuel < 60; ++{i#1}) "
+        "{\n{access}\n{access}\nk += {c}; p += {c}; v += {c};\n}",
+        "k = {c}; p = q;\n"
+        "for ({i#1} = {limit}; {i#1} > {k} && ++fuel < 60; --{i#1}) "
+        "{\n{access}\nk -= {c}; p -= {c};\n{access}\n}",
+        "k = {k}; p = b; v = a;\n"
+        "for ({i#1} = {limit}; {i#1} > {k} && ++fuel < 60; --{i#1}) "
+        "{\n{access}\n{access}\nk += {c}; p += {c}; v += {c};\n}",
+        "if (h > 0 && h < 64 && n >= {c#1} * h) {\nk = 0; p = b;\n"
+        "for ({i#1} = h - 1; {i#1} >= 0 && ++fuel < 60; --{i#1}) "
+        "{\n{site}\np[{k}] = 1;\np += {c#1}; k += {c#1};\n}\n}",
+        "if ({cond} && {x} >= 0 && {cond}) {\n{block}}",
+    ],
+    "assign": ["{x} = {term};", "{x} = {limit};", "{x} = input();", "{x} = {k};",
+               "p = b;", "v = a;", "u = v;", "{step}", "if ({cond}) {step}",
+               "p = b + {term};", "{x}++;"],
+    "site": ["v[0] = 1;", "v[{k}] = 1;", "u[{k}] = 1;", "p[0] = 1;", "p[{k}] = 1;",
+             "p[-1] = 1;", "b[k] = 1;", "b[k + {k}] = 1;", "b[{term}] = 1;",
+             "a[{term}] = 1;", "b[{term} + {k}] = 1;"],
+    "access": ["{site}", "{site}", "if ({cond}) {site}", "if ({cond} && {cond}) {site}",
+               "if ({x} >= 0 && {cond}) {site}"],
+})
 SHAPES["memory"] = Shape("""struct M { int n, m; int a[4]; };
 static void put(int *to, int v) { *to = v; }
 static void fill(struct M *to, int v) { to->n = v; to->a[1] = v; }""", """struct M h[2] = {0};
@@ -295,6 +348,74 @@ int x = 0;""", {
                "if (text({r#1})) { {change} {change} x += length({r#1}); }",
                "{w#1}[3] = 0; {change} if ({cond}) x += length({w#1});",
                "x += length({r});"],
+})
+
+
+SHAPES["carried"] = Shape("""struct W { char *__indexable up; char *__bidi_indexable any; };
+static char *__indexable from(char *__indexable p) { return p; }
+static char *__bidi_indexable around(char *__bidi_indexable p) { return p; }
+static int *__indexable ints(int *__indexable p) { return p; }""", """char a[8] = {0}, b[4] = {0};
+struct W w = {a, b};
+char *__indexable p = from(a), *__indexable q = from({buf} + {k});
+char *__bidi_indexable u = around({buf} + {k}), *__bidi_indexable v = around(b - {k});
+int e[5] = {0};
+char *__bidi_indexable _Nullable z = 0;
+int *__indexable t = ints(e + {k});
+{type} n = input(), m = {k};
+long room = 0;""", {
+    "buf": ["a", "b"],
+    "k": ["0", "0", "1", "2", "3", "4", "6", "9"],
+    "type": NUMBER_TYPES,
+    "x": ["n", "m"],
+    "up": ["p", "q", "w.up"],
+    "any": ["u", "v", "w.any"],
+    "r": ["{up}", "{up}", "{any}"],
+    "low": ["__ptr_lower_bound({r})"],
+    "size": ["__ptr_upper_bound({r#1}) - {r#1}"],
+    "within": ["__ptr_upper_bound({r}) - {r} >= {k}",
+               "__ptr_upper_bound({r}) - {r} > {x}",
+               "(__SIZE_TYPE__)(__ptr_upper_bound({r}) - {r}) >= {k}",
+               "(unsigned)(__ptr_upper_bound({r}) - {r}) > {k}",
+               "{r} < __ptr_upper_bound({r})", "{r} <= __ptr_upper_bound({r})",
+               "{r} != __ptr_upper_bound({r})", "{r} >= __ptr_lower_bound({r})",
+               "{r} > __ptr_lower_bound({r})"],
+    "part": ["(__ptr_upper_bound({r}) - {r}) / 4", "room / 4", "{x} / 4",
+             "__ptr_upper_bound(t) - t", "__ptr_upper_bound(t) - t",
+             "room >> 1", "(room - {k}) / 3"],
+    "is": [">", ">=", "==", "!="],
+    "cond": ["{within}", "{within}", "{part} >= {k}", "{part} > {x}", "{part} == {k}",
+             "t < __ptr_upper_bound(t)", "room >= {k}", "{x} >= 0", "{x} < {k}",
+             "{r} == {r}", "go(0)"],
+    "assign": ["{up} = from({buf} + {k});", "{up} = from({up});", "{up} = {up};",
+               "{up} = from({any});", "{up} = {any};", "{up} += {k};",
+               "{up} += {x};", "{up}++;", "{any} = around({r});",
+               "{any} = around({buf} - {k});", "{any} = {any};", "{any} -= {k};",
+               "{any} += {k};", "{any} += {x};", "{any} = around(__ptr_lower_bound({r}));",
+               "{any} = around(__ptr_upper_bound({r}));",
+               "room = __ptr_upper_bound({r}) - {r};", "{x} = input();",
+               "{x} = {k};", "{x} = __ptr_upper_bound({r}) - {r};",
+               "z = {r};", "z = {buf};", "z = {buf} + {k};", "z = 0;",
+               "if ({cond}) z = {buf};", "t = ints(e + {k});", "t = ints(t);", "t += {k};", "t++;",
+               "room = {part};", "{x} = {part};"],
+    "change": ["{assign}", ";", ";", ";"],
+    "site": ["{r}[0] = 1;", "{r}[{k}] = 1;", "{r}[{x}] = 1;", "{any}[-1] = 1;",
+             "t[0] = 1;", "t[{k}] = 1;", "t[{x}] = 1;"],
+    "access": [
+        "z = 0;\nif ({cond}) z = {buf};\nif ({cond}) z = {buf};\n"
+        "if (z && __ptr_upper_bound(z) - z {is} {k}) {site}",
+        "if (z && __ptr_upper_bound(z) - z {is} {k#1}) { {change} {site} }",
+        "if (z && z >= __ptr_lower_bound(z) && __ptr_upper_bound(z) - z > {k#1}) { z[{k#1}] = 1; }",
+        "if (__ptr_upper_bound(t) - t > {k#1}) { {change} t[{k#1}] = 1; }",
+        "if ({x#1} >= 0 && __ptr_upper_bound(t) - t > {x#1}) { {change} t[{x#1}] = 1; }",
+        "if (__ptr_upper_bound({r#1}) - {r#1} > {k#1}) { {change} {r#1}[{k#1}] = 1; }",
+        "if ((__SIZE_TYPE__)(__ptr_upper_bound({r#1}) - {r#1}) > {k#1}) "
+        "{ {change} {r#1}[{k#1}] = 1; }",
+        "if ({r#1} >= __ptr_lower_bound({r#1}) && {r#1} < __ptr_upper_bound({r#1})) "
+        "{ {change} {r#1}[0] = 1; }",
+        "if ({x#1} >= 0 && {x#1} < __ptr_upper_bound({r#1}) - {r#1}) "
+        "{ {change} {r#1}[{x#1}] = 1; }",
+        "if ({cond} && {cond}) {site}", "if ({cond}) {site}",
+    ],
 })
 
 
