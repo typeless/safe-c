@@ -36,7 +36,8 @@ configured to compile any of it.
 | GIF: `color_table` is a copy of the palette in use, not a pointer into the same struct; `stbi__process_gif_raster` and `stbi__gif_load_next` return status codes, not `g->out` or the context's address as an end marker | a struct cannot point into itself; a pointer used as a flag |
 | Loaders return `stbi_uc *_Owned __indexable`; `stbi__malloc` is `alloc_size`, and the `stbi__malloc_mad*` helpers return bytes | the bounds travel with every buffer; `void *` does not say what it holds |
 | The failure reason is a `_Static` pointer in a `_Thread_local` struct; the three global flags are `_Atomic` | a global may not hold a pointer except as a field; any thread may set the flags |
-| JPEG: `_Invariant`s on the context, on a component and on a scan entry say that `img_n` is 0 to 4 and that `tq`, `hd`, `ha` and the scan order are 0 to 3; `_Pre` bounds the bit counts. Each value is tested before it is stored. `order[4]` holds one-field structs, because an invariant is about a struct's fields, not an array's elements | 99 of 460 checks at run time go away |
+| JPEG: `_Invariant`s on the context and on a component say that `img_n` is 0 to 4 and that `tq`, `hd` and `ha` are 0 to 3; `_Pre` bounds the bit counts. Each value is tested before it is stored | 99 of 460 checks at run time go away |
+| Element ranges, `field[]` in an `_Invariant`: the JPEG scan order is 0 to 3 and a Huffman table's code sizes are at most 16; zlib's code lengths, now a struct (`stbi__zlengths`), are at most 15; the GIF code table's `prefix` is at most 4096. `stbi__zbuild_huffman` takes that struct and `from`, `end`, not a pointer into it; two `memset`s of code lengths became an initializer and a loop; `stbi__zreceive`'s results are masked to their width | 17 more checks go away, among them every one on the index that walks the GIF prefix chain. A pointer into the array, or `memset`, could store any value, so the invariant allows neither. The masks change nothing |
 | `stbi__errpuc` is a function returning a typed null | the macro made a pointer from an integer |
 | `stbi__free_jpeg_components` frees all four components; `stbi__do_png` and it are `_Empties` | so the checker knows the struct is empty when it is freed |
 | An empty IDAT chunk before any data reads nothing (`idata` stays null) | found by the fuzz test: the first version of the port rejected it |
@@ -55,9 +56,8 @@ original, now stops the program.
 
 ## Cost
 
-`diff -u orig/stb_image.h stb_image.h`: 1,025 lines added, 1,015 removed (of 7,812). Of the added lines, 116 are comments,
-72 differ from the line they replace only in annotations, and 837 are other changes (most of them annotated too).
-Annotations in the added lines: 171 `_Nullable`, 137 `__indexable`, 101 `_Owned`, 41 `__counted_by(_or_null)`, 32 `_Take`,
+`diff -u orig/stb_image.h stb_image.h`: 1,100 lines added, 1,062 removed (of 7,812).
+Annotations in the added lines: 171 `_Nullable`, 137 `__indexable`, 101 `_Owned`, 40 `__counted_by(_or_null)`, 32 `_Take`,
 17 `__unsafe_indexable`, 9 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `__unsafe` function.
 
 Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, all at -O2, on this Mac, arm64):

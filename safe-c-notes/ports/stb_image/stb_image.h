@@ -1915,7 +1915,7 @@ typedef struct
    stbi_uc  size[257];
    unsigned int maxcode[18];
    int    delta[17];   // old 'firstsymbol' - old 'firstcode'
-} stbi__huffman;
+} _Invariant(size[] <= 16) stbi__huffman;
 
 // Safe C port: what the entropy decoder changes, apart from the tables it
 // reads, so that the decoder can be handed this part to change and the
@@ -1977,15 +1977,14 @@ typedef struct
    int            rgb;
 
    int scan_n;
-   // Safe C port: a struct, so that each entry carries its range
-   struct stbi__jpeg_order { int n; } _Invariant(0 <= n && n <= 3) order[4];
+   int order[4];
    int restart_interval, todo;
 
 // kernels
    stbi__idct_kernel *idct_block_kernel;
    stbi__ycbcr_kernel *YCbCr_to_RGB_kernel;
    stbi__resample_kernel *resample_row_hv_2_kernel;
-} _Invariant(scan_n <= 4) stbi__jpeg;
+} _Invariant(scan_n <= 4 && 0 <= order[] && order[] <= 3) stbi__jpeg;
 
 static int stbi__build_huffman(stbi__huffman *h, const int *__counted_by(16) count)
 {
@@ -2947,8 +2946,7 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
       if (z->scan_n == 1) {
          int i,j;
          short data[64];
-         const struct stbi__jpeg_order *only = &z->order[0];
-         int n = only->n;
+         int n = z->order[0];
          // non-interleaved data, we just need to process one block at a time,
          // in trivial scanline order
          // number of blocks to do just depends on how many actual "pixels" this
@@ -2982,8 +2980,7 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
             for (i=0; i < z->img_mcu_x; ++i) {
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
-                  const struct stbi__jpeg_order *next = &z->order[k];
-                  int n = next->n;
+                  int n = z->order[k];
                   // scan out an mcu's worth of this component; that's just determined
                   // by the basic H and V specified for the component
                   for (y=0; y < z->img_comp[n].v; ++y) {
@@ -3014,8 +3011,7 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
    } else {
       if (z->scan_n == 1) {
          int i,j;
-         const struct stbi__jpeg_order *only = &z->order[0];
-         int n = only->n;
+         int n = z->order[0];
          // non-interleaved data, we just need to process one block at a time,
          // in trivial scanline order
          // number of blocks to do just depends on how many actual "pixels" this
@@ -3057,8 +3053,7 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
             for (i=0; i < z->img_mcu_x; ++i) {
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
-                  const struct stbi__jpeg_order *next = &z->order[k];
-                  int n = next->n;
+                  int n = z->order[k];
                   // scan out an mcu's worth of this component; that's just determined
                   // by the basic H and V specified for the component
                   for (y=0; y < z->img_comp[n].v; ++y) {
@@ -3243,7 +3238,7 @@ static int stbi__process_scan_header(stbi__context *s, stbi__jpeg *z)
       z->img_comp[which].hd = hd;
       if (ha > 3) return stbi__err("bad AC huff","Corrupt JPEG");
       z->img_comp[which].ha = ha;
-      z->order[i].n = which;
+      z->order[i] = which;
    }
 
    {
@@ -4174,7 +4169,15 @@ stbi_inline static int stbi__bit_reverse(int v, int bits)
    return stbi__bitreverse16(v) >> (16-bits);
 }
 
-static int stbi__zbuild_huffman(stbi__zhuffman *z, const stbi_uc *__counted_by(num) sizelist, int num)
+// Safe C port: code lengths with their limit; a table is built from the entries
+// 'from' to 'end'-1 (was a pointer to the first one and a count)
+typedef struct
+{
+   stbi_uc len[286+32+137];//padding for maximum single op
+} _Invariant(len[] <= 15) stbi__zlengths;
+
+static int stbi__zbuild_huffman(stbi__zhuffman *z, const stbi__zlengths *sizelist, int from, int end)
+   _Pre(0 <= from && from <= end && end <= 455)
 {
    int i,k=0;
    int code, next_code[16], sizes[17];
@@ -4182,8 +4185,8 @@ static int stbi__zbuild_huffman(stbi__zhuffman *z, const stbi_uc *__counted_by(n
    // DEFLATE spec for generating codes
    memset(sizes, 0, sizeof(sizes));
    memset(z->fast, 0, sizeof(z->fast));
-   for (i=0; i < num; ++i)
-      ++sizes[sizelist[i]];
+   for (i=from; i < end; ++i)
+      ++sizes[sizelist->len[i]];
    sizes[0] = 0;
    for (i=1; i < 16; ++i)
       if (sizes[i] > (1 << i))
@@ -4201,13 +4204,13 @@ static int stbi__zbuild_huffman(stbi__zhuffman *z, const stbi_uc *__counted_by(n
       k += sizes[i];
    }
    z->maxcode[16] = 0x10000; // sentinel
-   for (i=0; i < num; ++i) {
-      int s = sizelist[i];
+   for (i=from; i < end; ++i) {
+      int s = sizelist->len[i];
       if (s) {
          int c = next_code[s] - z->firstcode[s] + z->firstsymbol[s];
-         stbi__uint16 fastv = (stbi__uint16) ((s << 9) | i);
+         stbi__uint16 fastv = (stbi__uint16) ((s << 9) | (i - from));
          z->size [c] = (stbi_uc     ) s;
-         z->value[c] = (stbi__uint16) i;
+         z->value[c] = (stbi__uint16) (i - from);
          if (s <= STBI__ZFAST_BITS) {
             int j = stbi__bit_reverse(next_code[s],s);
             while (j < (1 << STBI__ZFAST_BITS)) {
@@ -4438,49 +4441,51 @@ static int stbi__compute_huffman_codes(stbi__zbuf *a)
 {
    static const stbi_uc length_dezigzag[19] = { 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15 };
    stbi__zhuffman z_codelength;
-   stbi_uc lencodes[286+32+137];//padding for maximum single op
-   stbi_uc codelength_sizes[19];
+   stbi__zlengths lencodes = {{0}};
+   stbi__zlengths codelength_sizes = {{0}};
    int i,n;
 
-   int hlit  = stbi__zreceive(a,5) + 257;
-   int hdist = stbi__zreceive(a,5) + 1;
-   int hclen = stbi__zreceive(a,4) + 4;
+   int hlit  = (stbi__zreceive(a,5) & 31) + 257;
+   int hdist = (stbi__zreceive(a,5) & 31) + 1;
+   int hclen = (stbi__zreceive(a,4) & 15) + 4;
    int ntot  = hlit + hdist;
 
-   memset(codelength_sizes, 0, sizeof(codelength_sizes));
    for (i=0; i < hclen; ++i) {
-      int s = stbi__zreceive(a,3);
-      codelength_sizes[length_dezigzag[i]] = (stbi_uc) s;
+      int s = stbi__zreceive(a,3) & 7;
+      codelength_sizes.len[length_dezigzag[i]] = (stbi_uc) s;
    }
-   if (!stbi__zbuild_huffman(&z_codelength, codelength_sizes, 19)) return 0;
+   if (!stbi__zbuild_huffman(&z_codelength, &codelength_sizes, 0, 19)) return 0;
 
    n = 0;
    while (n < ntot) {
+      _Invariant(0 <= n);
       int c = stbi__zhuffman_decode(a, &z_codelength);
       if (c < 0 || c >= 19) return stbi__err("bad codelengths", "Corrupt PNG");
       if (c < 16)
-         lencodes[n++] = (stbi_uc) c;
+         lencodes.len[n++] = (stbi_uc) c;
       else {
          stbi_uc fill = 0;
          if (c == 16) {
-            c = stbi__zreceive(a,2)+3;
+            c = (stbi__zreceive(a,2) & 3)+3;
             if (n == 0) return stbi__err("bad codelengths", "Corrupt PNG");
-            fill = lencodes[n-1];
+            fill = lencodes.len[n-1];
          } else if (c == 17) {
-            c = stbi__zreceive(a,3)+3;
+            c = (stbi__zreceive(a,3) & 7)+3;
          } else if (c == 18) {
-            c = stbi__zreceive(a,7)+11;
+            c = (stbi__zreceive(a,7) & 127)+11;
          } else {
             return stbi__err("bad codelengths", "Corrupt PNG");
          }
          if (ntot - n < c) return stbi__err("bad codelengths", "Corrupt PNG");
-         memset(lencodes+n, fill, c);
-         n += c;
+         int end = n + c;
+         for (int k = n; k < end; ++k)
+            lencodes.len[k] = fill;
+         n = end;
       }
    }
    if (n != ntot) return stbi__err("bad codelengths","Corrupt PNG");
-   if (!stbi__zbuild_huffman(&a->z_length, lencodes, hlit)) return 0;
-   if (!stbi__zbuild_huffman(&a->z_distance, lencodes+hlit, hdist)) return 0;
+   if (!stbi__zbuild_huffman(&a->z_length, &lencodes, 0, hlit)) return 0;
+   if (!stbi__zbuild_huffman(&a->z_distance, &lencodes, hlit, ntot)) return 0;
    return 1;
 }
 
@@ -4532,8 +4537,8 @@ static int stbi__parse_zlib_header(stbi__zbuf *a)
    return 1;
 }
 
-static const stbi_uc stbi__zdefault_length[STBI__ZNSYMS] =
-{
+static const stbi__zlengths stbi__zdefault_length =
+{{
    8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,
    8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,
    8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8, 8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,
@@ -4543,11 +4548,11 @@ static const stbi_uc stbi__zdefault_length[STBI__ZNSYMS] =
    9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,
    9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9, 9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,
    7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7, 7,7,7,7,7,7,7,7,8,8,8,8,8,8,8,8
-};
-static const stbi_uc stbi__zdefault_distance[32] =
-{
+}};
+static const stbi__zlengths stbi__zdefault_distance =
+{{
    5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5
-};
+}};
 /*
 Init algorithm:
 {
@@ -4579,8 +4584,8 @@ static int stbi__parse_zlib(stbi__zbuf *a, stbi__zout *o, int parse_header)
       } else {
          if (type == 1) {
             // use fixed code lengths
-            if (!stbi__zbuild_huffman(&a->z_length  , stbi__zdefault_length  , STBI__ZNSYMS)) return 0;
-            if (!stbi__zbuild_huffman(&a->z_distance, stbi__zdefault_distance,  32)) return 0;
+            if (!stbi__zbuild_huffman(&a->z_length  , &stbi__zdefault_length  , 0, STBI__ZNSYMS)) return 0;
+            if (!stbi__zbuild_huffman(&a->z_distance, &stbi__zdefault_distance, 0, 32)) return 0;
          } else {
             if (!stbi__compute_huffman_codes(a)) return 0;
          }
@@ -6391,7 +6396,7 @@ typedef struct
    stbi__uint16 prefix[4096 + 1]; // one extra slot as sentinel
    stbi_uc  pal[256][3];
    stbi_uc lpal[256][3];
-} stbi__gif;
+} _Invariant(bgindex < 256 && prefix[] <= 4096) stbi__gif;
 
 static int stbi__gif_test_raw(stbi__context *s)
 {
