@@ -145,6 +145,7 @@ local TCONST static_tree_desc static_bl_desc =
  * IN assertion: there is enough room in pendingBuf.
  */
 #define put_short(s, w) { \
+    need_room(s, 2) \
     put_byte(s, (uch)((w) & 0xff)); \
     put_byte(s, (uch)((ush)(w) >> 8)); \
 }
@@ -172,6 +173,7 @@ local void bi_flush(deflate_state *s) {
         s->bi_buf = 0;
         s->bi_valid = 0;
     } else if (s->bi_valid >= 8) {
+        need_room(s, 1)
         put_byte(s, (Byte)s->bi_buf);
         s->bi_buf >>= 8;
         s->bi_valid -= 8;
@@ -185,6 +187,7 @@ local void bi_windup(deflate_state *s) {
     if (s->bi_valid > 8) {
         put_short(s, s->bi_buf);
     } else if (s->bi_valid > 0) {
+        need_room(s, 1)
         put_byte(s, (Byte)s->bi_buf);
     }
     s->bi_used = ((s->bi_valid - 1) & 7) + 1;
@@ -882,6 +885,7 @@ void ZLIB_INTERNAL _tr_stored_block(deflate_state *s,
     bi_windup(s);        /* align on byte boundary */
     put_short(s, (ush)stored_len);
     put_short(s, (ush)~stored_len);
+    need_room(s, stored_len)
     if (stored_len) {
         if (buf == Z_NULL) __builtin_trap(); /* Safe C: never, see deflate.c */
         zmemcpy(s->pending_buf + s->pending, buf, stored_len);
@@ -932,6 +936,7 @@ local void compress_block(deflate_state *s,
         dist = s->d_buf[sx];
         lc = s->l_buf[sx++];
 #else
+        if (s->sym_end - sx < 3) __builtin_trap();  /* Safe C: never */
         dist = s->sym_buf[sx++] & 0xff;
         dist += (unsigned)(s->sym_buf[sx++] & 0xff) << 8;
         lc = s->sym_buf[sx++];
@@ -1115,9 +1120,11 @@ void ZLIB_INTERNAL _tr_flush_block(deflate_state *s,
  */
 int ZLIB_INTERNAL _tr_tally(deflate_state *s, unsigned dist, unsigned lc) {
 #ifdef LIT_MEM
+    need_sym_room(s, 1)
     s->d_buf[s->sym_next] = (ush)dist;
     s->l_buf[s->sym_next++] = (uch)lc;
 #else
+    need_sym_room(s, 3)
     s->sym_buf[s->sym_next++] = (uch)dist;
     s->sym_buf[s->sym_next++] = (uch)(dist >> 8);
     s->sym_buf[s->sym_next++] = (uch)lc;

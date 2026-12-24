@@ -293,13 +293,27 @@ typedef struct internal_state {
 
 } _Invariant(0 <= level && level <= 9 && 0 <= heap_len
              && heap_len <= HEAP_LAST && 0 <= heap_max
-             && heap_max <= HEAP_LAST && 0 <= heap[] && heap[] <= HEAP_LAST)
+             && heap_max <= HEAP_LAST && 0 <= heap[] && heap[] <= HEAP_LAST
+             && pending <= pending_buf_size && sym_next <= sym_end)
 FAR deflate_state;
 
 /* Output a byte on the stream.
  * IN assertion: there is enough room in pending_buf.
  */
 #define put_byte(s, c) {s->pending_buf[s->pending++] = (Bytef)(c);}
+
+/* Safe C: need_room() is the assertion above, tested once for up to n bytes
+   that follow; need_sym_room() is the same for the n entries of a symbol in the
+   symbol buffer. A plain C build has neither, as stock zlib. */
+#ifdef __SAFE_C__
+#define need_room(s, n) \
+    { if (s->pending_buf_size - s->pending < (n)) __builtin_trap(); }
+#define need_sym_room(s, n) \
+    { if (s->sym_end - s->sym_next < (n)) __builtin_trap(); }
+#else
+#define need_room(s, n)
+#define need_sym_room(s, n)
+#endif
 
 
 #define MIN_LOOKAHEAD (MAX_MATCH+MIN_MATCH+1)
@@ -355,6 +369,7 @@ struct dist_codes {
 #ifdef LIT_MEM
 # define _tr_tally_lit(s, c, flush) \
   { uch cc = (c); \
+    need_sym_room(s, 1) \
     s->d_buf[s->sym_next] = 0; \
     s->l_buf[s->sym_next++] = cc; \
     s->dyn_ltree[cc].Freq++; \
@@ -363,6 +378,7 @@ struct dist_codes {
 # define _tr_tally_dist(s, distance, length, flush) \
   { uch len = (uch)(length); \
     ush dist = (ush)(distance); \
+    need_sym_room(s, 1) \
     s->d_buf[s->sym_next] = dist; \
     s->l_buf[s->sym_next++] = len; \
     dist--; \
@@ -373,6 +389,7 @@ struct dist_codes {
 #else
 # define _tr_tally_lit(s, c, flush) \
   { uch cc = (c); \
+    need_sym_room(s, 3) \
     s->sym_buf[s->sym_next++] = 0; \
     s->sym_buf[s->sym_next++] = 0; \
     s->sym_buf[s->sym_next++] = cc; \
@@ -382,6 +399,7 @@ struct dist_codes {
 # define _tr_tally_dist(s, distance, length, flush) \
   { uch len = (uch)(length); \
     ush dist = (ush)(distance); \
+    need_sym_room(s, 3) \
     s->sym_buf[s->sym_next++] = (uch)dist; \
     s->sym_buf[s->sym_next++] = (uch)(dist >> 8); \
     s->sym_buf[s->sym_next++] = len; \
