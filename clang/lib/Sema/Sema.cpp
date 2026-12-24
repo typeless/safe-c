@@ -1443,7 +1443,10 @@ static void checkUndefinedButUsed(Sema &S) {
                            Func->getIdentifier()->isMangledOpenMPVariantName();
         }
       }
-      if (!S.getLangOpts().OpenMP || !IsImplicitBase)
+      if (S.getLangOpts().SafeC && !S.getLangOpts().CPlusPlus &&
+          isa<FunctionDecl>(VD))
+        S.SafeCDiag(VD->getLocation(), "static-undefined") << VD;
+      else if (!S.getLangOpts().OpenMP || !IsImplicitBase)
         S.Diag(VD->getLocation(), diag::warn_undefined_internal)
             << isa<VarDecl>(VD) << VD;
     } else if (auto *FD = dyn_cast<FunctionDecl>(VD)) {
