@@ -8,7 +8,10 @@ at -O2. The 3 cJSON_Utils tests are not ported (that library is not included).
 unity.c, the test harness, is compiled as plain C.
 
 cJSON.c is passed `-include safe-c/cJSON.c.h`, a types file that says its free
-wrapper reads none of the memory it is given.
+wrapper reads none of the memory it is given, that `offset <= length` in a parse
+buffer, and what five static functions write. With those relations, and with
+indexes and guards that cannot wrap in the parser and printer, 57 of 113 accesses
+still need a check at run time.
 
 ## Cost
 

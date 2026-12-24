@@ -81,6 +81,18 @@ static void parse_with_opts_should_return_parse_end(void)
     cJSON_Delete(item);
 }
 
+static void parse_with_opts_should_point_past_a_key_that_is_not_a_string(void)
+{
+    const char number[] = "{1}";
+    const char comma[] = "{\"a\":1,}";
+    const char *__unsafe_indexable parse_end = NULL;
+
+    TEST_ASSERT_NULL(cJSON_ParseWithOpts(number, &parse_end, false));
+    TEST_ASSERT_EQUAL_PTR(number + 2, parse_end);
+    TEST_ASSERT_NULL(cJSON_ParseWithOpts(comma, &parse_end, false));
+    TEST_ASSERT_EQUAL_PTR(comma + 8, parse_end);
+}
+
 static void parse_with_opts_should_parse_utf8_bom(void)
 {
     cJSON *with_bom = NULL;
@@ -106,6 +118,7 @@ int CJSON_CDECL main(void)
     RUN_TEST(parse_with_opts_should_handle_incomplete_json);
     RUN_TEST(parse_with_opts_should_require_null_if_requested);
     RUN_TEST(parse_with_opts_should_return_parse_end);
+    RUN_TEST(parse_with_opts_should_point_past_a_key_that_is_not_a_string);
     RUN_TEST(parse_with_opts_should_parse_utf8_bom);
 
     return UNITY_END();
