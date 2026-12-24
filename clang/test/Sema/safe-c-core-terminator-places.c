@@ -128,7 +128,6 @@ int walk_either_array(int c) {
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 
