@@ -455,7 +455,15 @@ void Reporter::report(const Verdict &V) {
       Note("bounds-note-check") << Check;
       return;
     }
-    S.SafeCDiag(Loc, "bounds-subscript-unknown") << text(ASE) << Base << Why;
+    const bool HugeIndex =
+        IndexUnsigned && Ctx.getTypeSize(ASE->getIdx()->getType()) >=
+                             Ctx.getTypeSize(Ctx.getSizeType());
+    const unsigned End = V.How == Outcome::Unproven                  ? 1
+                         : V.How == Outcome::LowerFails              ? 3
+                         : V.How == Outcome::UpperFails || HugeIndex ? 4
+                                                                     : 5;
+    S.SafeCDiag(Loc, "bounds-subscript-unknown")
+        << text(ASE) << Base << (Why == 1 ? End : Why);
     NoteWhy(ASE->getBase());
     return;
   }

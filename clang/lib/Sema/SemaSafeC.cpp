@@ -646,7 +646,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-subscript-unknown", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|it does not know where '%1' points in its bounds "
-     "here|it does not know that '%1' holds that much here}2"},
+     "here|it does not know that '%1' holds that much here|it may be before "
+     "the start of what '%1' points to|it may be past the end of what '%1' "
+     "points to|it may be before the start or past the end of what '%1' points "
+     "to}2"},
     {"bounds-deref", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|'%1' may point outside its bounds here|it does not "
