@@ -46,7 +46,7 @@ void* _Owned _Nullable __sized_by_or_null(size) ini_realloc(void* _Nullable _Own
    so the built-in sources are told apart by kind instead, and only a user's
    reader sees a void*. */
 enum { INI_SOURCE_READER, INI_SOURCE_FILE, INI_SOURCE_STRING };
-typedef struct _View {
+typedef struct _View ini_source {
     int kind;
     ini_reader _Nullable reader;          /* INI_SOURCE_READER */
     void* _Nullable stream;
