@@ -102,6 +102,9 @@ typedef unsigned IPos;
  * save space in the various tables. IPos is used only for parameter passing.
  */
 
+/* Safe C: a contract takes the constant, not the product in HEAP_SIZE. */
+enum { HEAP_LAST = HEAP_SIZE - 1 };
+
 typedef struct internal_state {
     z_streamp strm;      /* pointer back to this zlib stream */
     int   status;        /* as the name implies */
@@ -288,7 +291,9 @@ typedef struct internal_state {
     int slid;
     /* True if the hash table has been slid since it was cleared. */
 
-} FAR deflate_state;
+} _Invariant(0 <= level && level <= 9 && 0 <= heap_len
+             && heap_len <= HEAP_LAST)
+FAR deflate_state;
 
 /* Output a byte on the stream.
  * IN assertion: there is enough room in pending_buf.

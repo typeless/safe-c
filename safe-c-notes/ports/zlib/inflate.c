@@ -189,9 +189,9 @@ int ZEXPORT inflateReset(z_streamp strm) {
 
     if (inflateStateCheck(strm)) return Z_STREAM_ERROR;
     state = inflate_state_of(strm);
-    state->wsize = 0;
     state->whave = 0;
     state->wnext = 0;
+    state->wsize = 0;
     return inflateResetKeep(strm);
 }
 
@@ -223,6 +223,9 @@ int ZEXPORT inflateReset2(z_streamp strm, int windowBits) {
         return Z_STREAM_ERROR;
     if (state->window != Z_NULL && state->wbits != (unsigned)windowBits) {
         zfree_bytes(strm, state->window);
+        state->whave = 0;   /* Safe C: no window, so nothing in it */
+        state->wnext = 0;
+        state->wsize = 0;
         state->window = Z_NULL;
         state->walloc = 0;
     }
@@ -262,6 +265,9 @@ int ZEXPORT inflateInit2_(z_streamp strm, int windowBits,
     Tracev((stderr, "inflate: allocated\n"));
     set_state(strm, state);
     state->strm = strm;
+    state->whave = 0;       /* Safe C: as after a reset */
+    state->wnext = 0;
+    state->wsize = 0;
     state->window = Z_NULL;
     state->walloc = 0;
     state->mode = HEAD;     /* to pass state test in inflateReset2() */
@@ -323,16 +329,21 @@ local int updatewindow(z_streamp strm, const Bytef *__counted_by(n) buf,
     state = inflate_state_of(strm);
 
     /* if it hasn't been done already, allocate space for the window */
-    if (state->window == Z_NULL) {
+    /* Safe C: also when the window it has is smaller than wbits says */
+    if (state->window == Z_NULL || state->walloc < 1U << state->wbits) {
         window = zalloc_bytes(strm, 1U << state->wbits);
         if (window == Z_NULL) return 1;
+        if (state->window != Z_NULL) zfree_bytes(strm, state->window);
+        state->whave = 0;   /* Safe C: as after a reset, in this order */
+        state->wnext = 0;
+        state->wsize = 0;
         state->window = window;
         state->walloc = 1U << state->wbits;
     }
 
     /* if window not in use yet, initialize */
     if (state->wsize == 0) {
-        state->wsize = 1U << state->wbits;
+        state->wsize = state->walloc;   /* Safe C: 1U << wbits */
         state->wnext = 0;
         state->whave = 0;
     }
@@ -356,7 +367,9 @@ local int updatewindow(z_streamp strm, const Bytef *__counted_by(n) buf,
         else {
             state->wnext += dist;
             if (state->wnext == state->wsize) state->wnext = 0;
-            if (state->whave < state->wsize) state->whave += dist;
+            /* Safe C: while the window fills, whave is wnext, so dist fits */
+            if (dist <= state->wsize - state->whave) state->whave += dist;
+            else state->whave = state->wsize;
         }
     }
     return 0;
@@ -399,7 +412,8 @@ local int updatewindow(z_streamp strm, const Bytef *__counted_by(n) buf,
     do { \
         put = strm->next_out; \
         left = strm->avail_out; \
-        next = strm->next_in != Z_NULL ? strm->next_in : no_input; \
+        input = strm->next_in != Z_NULL ? strm->next_in : no_input; \
+        next = input; \
         have = strm->avail_in; \
         hold = state->hold; \
         bits = state->bits; \
@@ -428,8 +442,9 @@ local int updatewindow(z_streamp strm, const Bytef *__counted_by(n) buf,
 #define PULLBYTE() \
     do { \
         if (have == 0) goto inf_leave; \
+        hold += (unsigned long)(*next) << bits; \
+        next++; \
         have--; \
-        hold += (unsigned long)(*next++) << bits; \
         bits += 8; \
     } while (0)
 
@@ -543,9 +558,11 @@ local int updatewindow(z_streamp strm, const Bytef *__counted_by(n) buf,
 
 int ZEXPORT inflate(z_streamp strm, int flush) {
     struct inflate_state FAR *state;
-    z_const unsigned char FAR *next;    /* next input */
+    unsigned have = 0;          /* available input */
+    z_const unsigned char FAR *__counted_by(have) next = no_input; /* next input */
+    z_const unsigned char FAR *input; /* Safe C: next_in or no_input */
     unsigned char FAR *put;     /* next output */
-    unsigned have, left;        /* available input and output */
+    unsigned left;              /* available output */
     unsigned long hold;         /* bit buffer */
     unsigned bits;              /* bits in bit buffer */
     unsigned in, out;           /* save starting available input and output */
@@ -1010,7 +1027,8 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                    which CHECK and inf_leave reach back into */
                 put += left - strm->avail_out;
                 left = strm->avail_out;
-                next = strm->next_in != Z_NULL ? strm->next_in : no_input;
+                input = strm->next_in != Z_NULL ? strm->next_in : no_input;
+                next = input;
                 have = strm->avail_in;
                 hold = state->hold;
                 bits = state->bits;
@@ -1266,26 +1284,27 @@ int ZEXPORT inflateGetDictionary(z_streamp strm, Bytef *dictionary,
                                  uInt *dictLength) {
     struct inflate_state FAR *state;
     Bytef FAR *dict;
+    unsigned whave, wnext;
 
     /* check state */
     if (inflateStateCheck(strm)) return Z_STREAM_ERROR;
     state = inflate_state_of(strm);
 
     /* copy dictionary */
-    if (state->whave && dictionary != Z_NULL) {
+    whave = state->whave;
+    wnext = state->wnext;
+    if (whave && dictionary != Z_NULL && state->window != Z_NULL) {
         /* Safe C: zlib.h asks for room for whave bytes at dictionary (32768
            is always enough) and has no way to be told its size */
         __unsafe { /* vouches: the caller's dictionary holds whave bytes */
             dict = __unsafe_forge_bidi_indexable(Bytef FAR *, dictionary,
-                                                 state->whave);
+                                                 whave);
         }
-        zmemcpy(dict, window_of(state) + state->wnext,
-                state->whave - state->wnext);
-        zmemcpy(dict + state->whave - state->wnext,
-                window_of(state), state->wnext);
+        zmemcpy(dict, state->window + wnext, whave - wnext);
+        zmemcpy(dict + (whave - wnext), state->window, wnext);
     }
     if (dictLength != Z_NULL)
-        *dictLength = state->whave;
+        *dictLength = whave;
     return Z_OK;
 }
 
@@ -1370,8 +1389,14 @@ local unsigned syncsearch(unsigned FAR *have,
     return next;
 }
 
+/* Safe C: syncsearch() leaves at most the 4 bytes of the pattern found. */
+local unsigned found_of(unsigned got) _Post(return <= 4) {
+    return got > 4 ? 4 : got;
+}
+
 int ZEXPORT inflateSync(z_streamp strm) {
     unsigned len;               /* number of bytes to look at or looked at */
+    unsigned got;               /* Safe C: state->have while it is searched */
     int flags;                  /* temporary to save header status */
     unsigned long in, out;      /* temporary to save total_in and total_out */
     unsigned char buf[4];       /* to restore bit buffer to byte string */
@@ -1393,15 +1418,18 @@ int ZEXPORT inflateSync(z_streamp strm) {
             state->hold >>= 8;
             state->bits -= 8;
         }
-        state->have = 0;
-        syncsearch(&(state->have), buf, len);
+        got = 0;
+        syncsearch(&got, buf, len);
+        state->have = found_of(got);
     }
 
     /* search available input */
     /* Safe C: next_in is null only with avail_in 0, when there is nothing
        to search */
     if (strm->next_in != Z_NULL) {
-        len = syncsearch(&(state->have), strm->next_in, strm->avail_in);
+        got = state->have;
+        len = syncsearch(&got, strm->next_in, strm->avail_in);
+        state->have = found_of(got);
         strm->avail_in -= len;
         strm->next_in += len;
         strm->total_in += len;
@@ -1442,6 +1470,7 @@ int ZEXPORT inflateCopy(z_streamp dest, z_streamp source) {
     struct inflate_state FAR *state;
     struct inflate_state FAR *copy;
     unsigned char FAR *window;
+    unsigned walloc;
 
     /* check input */
     if (inflateStateCheck(source) || dest == Z_NULL)
@@ -1452,8 +1481,9 @@ int ZEXPORT inflateCopy(z_streamp dest, z_streamp source) {
     copy = zalloc_state(source);
     if (copy == Z_NULL) return Z_MEM_ERROR;
     window = Z_NULL;
+    walloc = state->walloc;     /* Safe C: the window's size, or 0 */
     if (state->window != Z_NULL) {
-        window = zalloc_bytes(source, 1U << state->wbits);
+        window = zalloc_bytes(source, walloc);
         if (window == Z_NULL) {
             zfree_state(source, copy);
             return Z_MEM_ERROR;
@@ -1472,12 +1502,16 @@ int ZEXPORT inflateCopy(z_streamp dest, z_streamp source) {
         copy->distsize = state->distsize;
     }
     copy->next = copy->codes + (state->next - state->codes);
-    if (window != Z_NULL) {
-        zmemcpy(window, window_of(state), state->whave);
+    if (window != Z_NULL && state->window != Z_NULL &&
+        state->wsize <= walloc && copy->wsize <= walloc) {
+        zmemcpy(window, state->window, state->whave);
         copy->window = window;
-        copy->walloc = 1U << state->wbits;
+        copy->walloc = walloc;
     }
     else {
+        copy->whave = 0;
+        copy->wnext = 0;
+        copy->wsize = 0;
         copy->window = Z_NULL;
         copy->walloc = 0;
     }

@@ -122,7 +122,7 @@ struct static_tree_desc_s {
     int     extra_base;          /* base index for extra_bits */
     int     elems;               /* max number of elements in the tree */
     int     max_length;          /* max bit length for the codes */
-};
+} _Invariant(elems <= L_CODES && 0 < max_length && max_length <= MAX_BITS);
 
 #ifdef NO_INIT_GLOBAL_POINTERS
 #  define TCONST
@@ -509,7 +509,8 @@ void ZLIB_INTERNAL _tr_init(deflate_state *s) {
  * when the heap property is re-established (each father smaller than its
  * two sons).
  */
-local void pqdownheap(deflate_state *s, ct_data *__bidi_indexable tree, int k) {
+local void pqdownheap(deflate_state *s, ct_data *__bidi_indexable tree, int k)
+    _Pre(0 < k && k <= HEAP_LAST) {
     int v = s->heap[k];
     int j = k << 1;  /* left son of k */
     while (j <= s->heap_len) {
@@ -543,10 +544,11 @@ local void pqdownheap(deflate_state *s, ct_data *__bidi_indexable tree, int k) {
 local void gen_bitlen(deflate_state *s, tree_desc *desc) {
     ct_data *tree        = desc->dyn_tree;
     int max_code         = desc->max_code;
-    const ct_data *_Nullable stree = desc->stat_desc->static_tree;
-    const intf *extra    = desc->stat_desc->extra_bits;
-    int base             = desc->stat_desc->extra_base;
-    int max_length       = desc->stat_desc->max_length;
+    const static_tree_desc *stat_desc = desc->stat_desc;
+    const ct_data *_Nullable stree = stat_desc->static_tree;
+    const intf *extra    = stat_desc->extra_bits;
+    int base             = stat_desc->extra_base;
+    int max_length       = stat_desc->max_length;
     int h;              /* heap index */
     int n, m;           /* iterate over the tree elements */
     int bits;           /* bit length */
@@ -629,26 +631,29 @@ local void gen_bitlen(deflate_state *s, tree_desc *desc) {
  */
 local void build_tree(deflate_state *s, tree_desc *desc) {
     ct_data *tree         = desc->dyn_tree;
-    const ct_data *_Nullable stree  = desc->stat_desc->static_tree;
-    int elems             = desc->stat_desc->elems;
+    const static_tree_desc *stat_desc = desc->stat_desc;
+    const ct_data *_Nullable stree  = stat_desc->static_tree;
+    int elems             = stat_desc->elems;
     int n, m;          /* iterate over heap elements */
     int max_code = -1; /* largest code with non zero frequency */
     int node;          /* new node being created */
+    int leaves = 0;    /* Safe C: s->heap_len while the leaves are added */
 
     /* Construct the initial heap, with least frequent element in
      * heap[SMALLEST]. The sons of heap[n] are heap[2*n] and heap[2*n + 1].
      * heap[0] is not used.
      */
-    s->heap_len = 0, s->heap_max = HEAP_SIZE;
+    s->heap_max = HEAP_SIZE;
 
     for (n = 0; n < elems; n++) {
         if (tree[n].Freq != 0) {
-            s->heap[++(s->heap_len)] = max_code = n;
+            s->heap[++leaves] = max_code = n;
             s->depth[n] = 0;
         } else {
             tree[n].Len = 0;
         }
     }
+    s->heap_len = leaves;
 
     /* The pkzip format requires that at least one distance code exists,
      * and that at least one bit should be sent even if there is only one
@@ -673,7 +678,7 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
      * frequent nodes.
      */
     node = elems;              /* next internal node of the tree */
-    do {
+    while (s->heap_len >= 2) { /* Safe C: at least 2 here, so as do-while */
         pqremove(s, tree, n);  /* n = node of least frequency */
         m = s->heap[SMALLEST]; /* m = node of next least frequency */
 
@@ -695,7 +700,7 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
         s->heap[SMALLEST] = node++;
         pqdownheap(s, tree, SMALLEST);
 
-    } while (s->heap_len >= 2);
+    }
 
     s->heap[--(s->heap_max)] = s->heap[SMALLEST];
 

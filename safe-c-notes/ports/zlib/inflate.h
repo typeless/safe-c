@@ -132,7 +132,8 @@ struct inflate_state {
     int sane;                   /* if false, allow invalid distance too far */
     int back;                   /* bits back of last unprocessed length/lit */
     unsigned was;               /* initial length of match */
-};
+} _Invariant(whave <= wsize && wnext <= wsize && wsize <= walloc && have <= 320
+             && ncode <= 19 && nlen <= 288 && ndist <= 32);
 
 /* Safe C: zlib.h declares strm->state as a pointer to struct internal_state,
    which is never defined, so applications cannot see inside it. inflate
