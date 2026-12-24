@@ -161,6 +161,15 @@ struct bf {
   int b;
 } _Invariant(a < b); // expected-error {{'a' cannot be in an '_Invariant': it is a bit-field}}
 
+// A constant product, quotient, shift or bit operation counts as its value.
+struct sized { int n; } _Invariant(0 <= n && n < 2 * 4 + (16 >> 2) - 8 / 2); // expected-note {{the invariant is written here}}
+struct scaled { int n, m; } _Invariant(0 <= n && n < 2 * m); // expected-error {{'2 * m' cannot be in an '_Invariant'}}
+struct divided { int n; } _Invariant(0 <= n && n < 8 / 0); // expected-error {{'8 / 0' cannot be in an '_Invariant'}} expected-warning 0+ {{division by zero}}
+int sized_make(void) {
+  struct sized s = {7}, t = {8}; // expected-error {{Safe C cannot prove '8 < 2 * 4 + (16 >> 2) - 8 / 2' for this initializer}}
+  return s.n + t.n;
+}
+
 // Redeclarations.
 int r1(int i, int n) _Pre(i < n); // expected-note {{previous declaration is here}}
 int r1(int i, int n) _Pre(i <= n); // expected-error {{conflicting types for 'r1'}}
