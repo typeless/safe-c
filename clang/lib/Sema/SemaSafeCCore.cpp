@@ -118,6 +118,10 @@ class Lowering {
   SafeCTableRanges TableRanges;
   std::optional<NullabilitySafetyOptions> Nullability;
   llvm::SmallDenseSet<unsigned, 4> ThreadVariables;
+  /// For a statement, the locals whose initializers evaluate it and may read
+  /// the local: codegen has filled the object with zero bytes by then.
+  using BeingSetLocals = llvm::SmallVector<const VarDecl *, 1>;
+  llvm::DenseMap<const Stmt *, BeingSetLocals> SetBy;
 
 public:
   Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM)
@@ -139,9 +143,27 @@ public:
     for (const ParmVarDecl *P : Params)
       F.Regs.push_back(RegInfo{static_cast<const Decl *>(P)});
     llvm::DenseSet<const VarDecl *> AddressTaken;
+    llvm::SmallSetVector<const VarDecl *, 2> ReadWhileSet;
+    llvm::SmallVector<const Decl *, 2> BeingSet;
+    bool HasGoto = false;
     std::function<void(const Stmt *)> FindAddressTaken = [&](const Stmt *S) {
       if (!S)
         return;
+      HasGoto |= isa<GotoStmt>(S);
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(S);
+          DRE && llvm::is_contained(BeingSet, DRE->getDecl()))
+        ReadWhileSet.insert(cast<VarDecl>(DRE->getDecl()));
+      if (const auto *DS = dyn_cast<DeclStmt>(S)) {
+        const size_t Outer = BeingSet.size();
+        for (const Decl *D : DS->decls())
+          if (const auto *VD = dyn_cast<VarDecl>(D);
+              VD && VD->hasLocalStorage() && VD->getInit())
+            BeingSet.push_back(VD);
+        for (const Stmt *C : S->children())
+          FindAddressTaken(C);
+        BeingSet.truncate(Outer);
+        return;
+      }
       if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(S)) {
         const Expr *Base = ASE->getBase()->IgnoreParens();
         if (const auto *ICE = dyn_cast<ImplicitCastExpr>(Base);
@@ -166,6 +188,10 @@ public:
         FindAddressTaken(C);
     };
     FindAddressTaken(F.D->getBody());
+    if (HasGoto)
+      ReadWhileSet.insert_range(safec::setAgainByGoto(F.D->getBody()));
+    for (const VarDecl *VD : ReadWhileSet)
+      setsWith(VD, VD->getInit());
     llvm::StringMap<const FieldDecl *> FieldOfPlace;
     llvm::StringMap<QualType> TypeOfPlace;
     Unsequenced = safeCUnsequenced(
@@ -819,11 +845,58 @@ private:
     Returned.reset();
     const BinaryOperator *Branch = branchComparison(B);
     const UnaryOperator *Not = branchNot(B);
-    for (const CFGElement &El : B)
-      if (auto CS = El.getAs<CFGStmt>();
-          !CS || (CS->getStmt() != Branch && CS->getStmt() != Not))
+    BeingSetLocals Setting = beingSetBefore(B);
+    for (const CFGElement &El : B) {
+      auto CS = El.getAs<CFGStmt>();
+      BeingSetLocals Now = beingSetAt(El);
+      for (const VarDecl *VD : Now)
+        if (!llvm::is_contained(Setting, VD))
+          emit(Call{newReg(src(VD)),
+                    Unknown{src(VD)},
+                    {},
+                    writesObject(slotAddr(slotFor(VD, VD->getType()), src(VD)),
+                                 ObjectWrite::Always)});
+      Setting = std::move(Now);
+      if (!CS || (CS->getStmt() != Branch && CS->getStmt() != Not))
         lowerElement(El);
+    }
     terminate(B);
+  }
+  /// The locals in SetBy whose initializers evaluate El.
+  BeingSetLocals beingSetAt(const CFGElement &El) const {
+    auto CS = El.getAs<CFGStmt>();
+    return CS ? SetBy.lookup(CS->getStmt()) : BeingSetLocals();
+  }
+  /// Those whose initializers evaluate the last element before B on every way
+  /// into B, so that their writes are done. A jump can leave an initializer
+  /// and enter it again.
+  BeingSetLocals beingSetBefore(const CFGBlock &B) const {
+    if (SetBy.empty() || B.getLabel() || B.pred_empty())
+      return {};
+    std::optional<BeingSetLocals> Out;
+    for (const CFGBlock *Pred : B.preds()) {
+      if (!Pred || Pred->empty() ||
+          isa_and_nonnull<GotoStmt, IndirectGotoStmt, BreakStmt, ContinueStmt>(
+              Pred->getTerminatorStmt()))
+        return {};
+      BeingSetLocals Last = beingSetAt(Pred->back());
+      if (!Out)
+        Out = std::move(Last);
+      else
+        llvm::erase_if(*Out, [&](const VarDecl *VD) {
+          return !llvm::is_contained(Last, VD);
+        });
+    }
+    return *Out;
+  }
+  void setsWith(const VarDecl *VD, const Stmt *St) {
+    if (!St)
+      return;
+    SetBy[St].push_back(VD);
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(St))
+      setsWith(VD, OVE->getSourceExpr());
+    for (const Stmt *C : St->children())
+      setsWith(VD, C);
   }
 
   /// The comparison of two integers or pointers that B's condition is, not
@@ -1192,49 +1265,6 @@ private:
     return A;
   }
 
-  /// E reads and writes no memory but the values of scalar variables.
-  static bool readsNoMemory(const Expr *E) {
-    E = E->IgnoreParens();
-    auto ChildrenReadNoMemory = [&] {
-      return llvm::all_of(E->children(), [](const Stmt *C) {
-        return !C || (isa<Expr>(C) && readsNoMemory(cast<Expr>(C)));
-      });
-    };
-    if (const auto *L = dyn_cast<InitListExpr>(E))
-      return llvm::all_of(L->inits(), readsNoMemory) &&
-             (!L->hasArrayFiller() || readsNoMemory(L->getArrayFiller()));
-    if (isa<ImplicitValueInitExpr, IntegerLiteral, CharacterLiteral,
-            FloatingLiteral>(E))
-      return true;
-    if (const auto *CE = dyn_cast<CastExpr>(E)) {
-      if (CE->getCastKind() == CK_ArrayToPointerDecay)
-        if (const auto *DRE =
-                dyn_cast<DeclRefExpr>(CE->getSubExpr()->IgnoreParens()))
-          return isa<VarDecl>(DRE->getDecl()) &&
-                 DRE->getType()->isConstantArrayType();
-      const auto *EC = dyn_cast<ExplicitCastExpr>(CE);
-      return (!EC || !EC->getTypeAsWritten()->isVariablyModifiedType()) &&
-             readsNoMemory(CE->getSubExpr());
-    }
-    if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
-      return !TE->getTypeOfArgument()->isVariablyModifiedType();
-    if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
-      return isa<EnumConstantDecl>(DRE->getDecl()) ||
-             (isa<VarDecl>(DRE->getDecl()) && DRE->getType()->isScalarType() &&
-              !DRE->getType().isVolatileQualified());
-    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
-      return OVE->getSourceExpr() && readsNoMemory(OVE->getSourceExpr());
-    if (const auto *BO = dyn_cast<BinaryOperator>(E))
-      return !BO->isAssignmentOp() && ChildrenReadNoMemory();
-    if (const auto *UO = dyn_cast<UnaryOperator>(E))
-      return !UO->isIncrementDecrementOp() && UO->getOpcode() != UO_Deref &&
-             UO->getOpcode() != UO_AddrOf && ChildrenReadNoMemory();
-    if (isa<ConditionalOperator, BoundsCheckExpr, MaterializeSequenceExpr,
-            AssumptionExpr, BoundsSafetyPointerPromotionExpr, GetBoundExpr>(E))
-      return ChildrenReadNoMemory();
-    return false;
-  }
-
   /// An initializer of a struct with an _Invariant of its own, whose values
   /// are constants and the values of variables of scalar type, is lowered
   /// into a staging slot, checked there, and copied to A: the check reads
@@ -1246,7 +1276,7 @@ private:
     const RecordDecl *RD = ILE->getType()->getAsRecordDecl();
     llvm::SmallVector<Leaf, 8> Ls;
     if (Static || !RD || safeCInvariantIn(Ctx, ILE->getType()) != RD ||
-        !readsNoMemory(ILE) || !leaves(T, 0, UnionLeaves::Refused, Ls)) {
+        !safec::readsNoMemory(ILE) || !leaves(T, 0, UnionLeaves::Refused, Ls)) {
       storeInitList(A, T, ILE, Static);
       return;
     }
@@ -1318,7 +1348,7 @@ private:
           unknown(I, {I});
       }
     }
-    if (!Static && !readsNoMemory(ILE))
+    if (!Static && !safec::readsNoMemory(ILE))
       emit(Call{newReg(src(ILE)),
                 Unknown{ILE},
                 {},

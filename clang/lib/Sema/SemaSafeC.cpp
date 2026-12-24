@@ -836,6 +836,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"invariant-self-init", SafeCRule::ContractNotProven,
      "'%0' is read in its own initializer, before it holds a value its "
      "invariant is true of"},
+    {"invariant-set-again", SafeCRule::ContractNotProven,
+     "a 'goto' back past this declaration sets '%0' again, and its "
+     "initializer could read the old '%0' through a pointer while its "
+     "invariant does not hold; compute the values before the declaration"},
     {"invariant-address", SafeCRule::ContractNotProven,
      "the address of '%0' would let it change without the check its struct's "
      "invariant needs; copy it to a local"},
@@ -3083,8 +3087,18 @@ public:
         }
         llvm::append_range(Work, St->children());
       }
+      HasInvariantLocal |= VD->hasLocalStorage();
     }
     return true;
+  }
+
+  bool HasInvariantLocal = false;
+  void checkSetAgain() {
+    if (!HasInvariantLocal)
+      return;
+    for (const VarDecl *VD : safec::setAgainByGoto(Body))
+      if (safeCInvariantIn(S.Context, VD->getType()))
+        S.SafeCDiag(VD->getLocation(), "invariant-set-again") << VD->getName();
   }
 
   bool VisitSwitchStmt(SwitchStmt *SS) {
@@ -3894,6 +3908,7 @@ void clang::checkSafeCPointerKindsIn(Sema &S, Stmt *Body) {
         }
       }
     C.TraverseStmt(Body);
+    C.checkSetAgain();
   }
 }
 

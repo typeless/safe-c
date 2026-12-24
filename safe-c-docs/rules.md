@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (188; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (189; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -231,6 +231,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `invariant-init` | Safe C cannot prove '%0' for this initializer of %1, as its invariant requires |
 | `invariant-init-unknown` | Safe C cannot read this initializer of %0 to prove its invariant; initialize each field by name |
 | `invariant-self-init` | '%0' is read in its own initializer, before it holds a value its invariant is true of |
+| `invariant-set-again` | a 'goto' back past this declaration sets '%0' again, and its initializer could read the old '%0' through a pointer while its invariant does not hold; compute the values before the declaration |
 | `invariant-uninit` | '%0' holds %1, which has an invariant: give it an initializer that satisfies it |
 | `invariant-union` | %0 holds %1, which has an invariant, so it cannot be in a union: a write to another member would change its fields without the check |
 | `invariant-volatile` | this copies %0, which holds an invariant, out of volatile memory, where its fields can change without the check; read the fields one by one into a struct whose invariant is then checked, or drop volatile |

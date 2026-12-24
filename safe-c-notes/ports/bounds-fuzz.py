@@ -417,6 +417,41 @@ long room = 0;""", {
         "if ({cond} && {cond}) {site}", "if ({cond}) {site}",
     ],
 })
+SHAPES["again"] = Shape("""struct P { int a, n; };
+static int get(struct P *p) { return p->a; }
+static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};
+int c = input();
+struct P other = {{k}, {k}}, *q = &other;
+int *s = b;""", {
+    "k": ["0", "1", "2", "3", "4"],
+    "body": ["goto set;\ntop:;\nstruct P t = {t};\nint v[4] = {v};\n"
+             "int n = {last};\n{block}set:;\nn = {k};\n{store}\n{store}\n"
+             "{block}{fact}\n{fact}\n{access}\n"
+             "if ({cond} && ++fuel < 40) goto top;\n"],
+    "t": ["{{init}, {init}}", "{{init}, {k}}", "{.n = {init}}", "t", "*q",
+          "{{k}, {k}}"],
+    "v": ["{{last}, {last}, {k}, {k}}", "{{k}, {last}}", "{[2] = {last}}", "{0}"],
+    "init": ["b[{early}]", "b[{early} - {k}]", "{early}", "{k}", "get(q)",
+             "sum(s)", "(go(0) ? b[{early}] : {k})", "({ c = {early}; b[c]; })",
+             "({ if (go(0) && ++fuel < 40) goto top; b[{early}]; })",
+             "({ if (go(0)) goto set; b[{early}]; })",
+             "({ for (;;) { c = b[{early}]; break; } c; })",
+             "({ __label__ in, again; goto in; again:; int m = b[m - {k}]; in: m = {k};"
+             " if (go(0) && ++fuel < 40) goto again; (int)sizeof(t) + m; })"],
+    "last": ["b[{late}]", "b[{late} - {k}]", "{late}", "{init}",
+             "(go(0) ? b[{late}] : {k})"],
+    "early": ["t.a", "t.n", "q->a", "q->n", "s[0]", "c"],
+    "late": ["{early}", "v[1]", "v[2]"],
+    "held": ["{late}", "{late}", "n"],
+    "store": ["t.a = {k}; t.n = {k};", "v[0] = {k}; v[1] = {k}; v[2] = {k};",
+              "n = {k};", "q = &t;", "s = v;", "s = &v[1];", "s = &n;"],
+    "fact": ["if ({held#1} < 0 || {held#1} > 3) goto out;",
+             "if ({held#1} != {k}) goto out;", "{store}"],
+    "cond": ["go(0)", "go(0)", "{held} < {k}"],
+    "assign": ["{store}", "{store}", "{fact}", "c = {held};", "touch(s);"],
+    "access": ["b[{held}] = 1;", "b[{held} - {k}] = 1;",
+               "if ({held#1} >= 0 && {held#1} < 4) { {assign} b[{held#1}] = 1; }"],
+})
 
 
 def expand(text, rules, rng, depth=0):
