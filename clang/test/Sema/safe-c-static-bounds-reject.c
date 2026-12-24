@@ -479,3 +479,35 @@ __bounds_proven int compound_value_ok(const int *__counted_by(n) a, int n, int i
     return 0;
   return a[i -= 1];
 }
+int *_Owned _Nullable __counted_by_or_null(n) make_ints(unsigned n);
+__bounds_proven void write_past(unsigned n, unsigned i) {
+  int *_Owned _Nullable p = make_ints(n);
+  if (!p)
+    return;
+  p[i] = 1; // expected-error {{Safe C cannot prove 'p[i]' is in bounds: it may be past the end of what 'p' points to}} expected-note {{index the object}}
+  free(p);
+}
+__bounds_proven void write_before(int i) {
+  int *_Owned _Nullable p = make_ints(4);
+  if (!p)
+    return;
+  if (i < 4)
+    p[i] = 1; // expected-error {{Safe C cannot prove 'p[i]' is in bounds: it may be before the start of what 'p' points to}} expected-note {{index the object}}
+  p[i] = 1; // expected-error {{Safe C cannot prove 'p[i]' is in bounds: it may be before the start or past the end of what 'p' points to}} expected-note {{index the object}}
+  free(p);
+}
+__bounds_proven int read_before(unsigned i) {
+  int a[8] = {0};
+  int *q = a - 1;
+  if (i < 4)
+    return q[i]; // expected-error {{Safe C cannot prove 'q[i]' is in bounds: it may be before the start of what 'q' points to}} expected-note {{index the object}}
+  return 0;
+}
+__bounds_proven int read_past(size_t n, size_t i) {
+  int *_Owned _Nullable p = make_ints(4);
+  if (!p)
+    return 0;
+  int r = p[i]; // expected-error {{Safe C cannot prove 'p[i]' is in bounds: it may be past the end of what 'p' points to}} expected-note {{index the object}}
+  free(p);
+  return r;
+}
