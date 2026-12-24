@@ -12,4 +12,3 @@ void tested(_Atomic int *_Nullable p) {
   if (p)
     atomic_store(p, 1);
 }
-// expected-note@* {{above stopped the ownership check}}

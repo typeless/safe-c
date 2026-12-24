@@ -236,7 +236,6 @@ const char *_Nullable __null_terminated get(void) { return setlocale(LC_NUMERIC,
 #include <stdlib.h>
 struct job2 { size_t n; char *_Owned _Nullable __counted_by(n) buf; };
 void f(struct job2 *j) { char *__counted_by(64) b = j->buf ? j->buf : 0; b[0] = 1; } // expected-error {{dereference of nullable pointer}} expected-note {{}}
-// expected-note@* {{above stopped the ownership check}}
 
 //--- round8.c
 // Round 8 of the blind attack.

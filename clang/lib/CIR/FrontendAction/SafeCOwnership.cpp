@@ -5250,8 +5250,9 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   // ClangIR is not built from an AST with errors: even Safe C's own safety
   // errors (a bounds error) can leave nodes it asserts on. So an error from
   // Sema skips the check, and says so (issue 351: it was skipped silently, and
-  // a file looked cleaner than it was).
-  if (unsigned N = Diags.getNumErrors()) {
+  // a file looked cleaner than it was). A bound or a null
+  // pointer that is not proven is an error in an AST that is whole.
+  if (unsigned N = Diags.getNumErrors() - CI.getSema().NumUnprovenErrors) {
     // (A note is dropped with the diagnostic before it, if that was.)
     Diags.setLastDiagnosticIgnored(false);
     Diags.Report(Diags.getCustomDiagID(
@@ -5516,7 +5517,10 @@ void Consumer::HandleTranslationUnit(ASTContext &Ctx) {
   // A function's '__unsafe' turns its ownership checks off. One whose body
   // would pass them anyway gets a warning, so a function that only needed a cast
   // does not silently lose them for every later edit. The trials run after
-  // every checked function, which may rely on an '__unsafe' callee.
+  // every checked function, which may rely on an '__unsafe' callee. As for a
+  // block's '__unsafe', an unproven error means no warning.
+  if (CI.getSema().NumUnprovenErrors)
+    Trials.clear();
   SmallVector<std::pair<const FunctionDecl *, bool>, 8> Passed;
   for (auto [F, Def] : Trials) {
     unsigned Errors = 0;

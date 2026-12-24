@@ -4109,6 +4109,20 @@ static void NullabilitySafetyTUAnalysis(Sema &S, TranslationUnitDecl *TU,
 
 } // anonymous namespace
 
+namespace {
+/// Counts the errors issued in its scope as NumUnprovenErrors.
+class CountUnprovenErrors {
+  Sema &S;
+  const unsigned Errors = S.getDiagnostics().getNumErrors();
+
+public:
+  explicit CountUnprovenErrors(Sema &S) : S(S) {}
+  ~CountUnprovenErrors() {
+    S.NumUnprovenErrors += S.getDiagnostics().getNumErrors() - Errors;
+  }
+};
+} // namespace
+
 void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     TranslationUnitDecl *TU) {
   if (!TU)
@@ -4176,8 +4190,10 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // the warnings are enabled: diagnostic state at an invalid SourceLocation
   // reflects only the command line and would miss warnings re-enabled by a
   // pragma. Each diagnostic is still filtered at its own location.
-  if (S.getLangOpts().NullabilitySafety)
+  if (S.getLangOpts().NullabilitySafety) {
+    CountUnprovenErrors Count(S);
     NullabilitySafetyTUAnalysis(S, TU, OnlyCleanBodies);
+  }
 
   if (ownership::shouldRunSelfContainmentInference(S.getDiagnostics()))
     ownership::inferClassSelfContainment(S.getASTContext());
@@ -4431,6 +4447,7 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // which the analyses above asked for under -fsafe-c (thread safety).
   if (S.getLangOpts().SafeC &&
       !(S.getDiagnostics().hasErrorOccurred() && usesInvalidDecl(D))) {
+    CountUnprovenErrors Count(S);
     std::optional<AnalysisDeclContext> BoundsAC;
     if (!P.enableThreadSafetyAnalysis && !P.enableCheckUnreachable &&
         !P.enableConsumedAnalysis && !EnableLifetimeSafetyAnalysis) {

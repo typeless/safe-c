@@ -312,7 +312,7 @@ char *__null_terminated _Nullable parse(const char *__null_terminated s,
 #include <time.h>
 void f(const time_t *t, struct tm *tm, const char *__null_terminated s) {
   struct timespec ts = {0, 1};
-  nanosleep(0, &ts); // expected-error {{nonnull parameter 'rqtp'}}
+  nanosleep(0, &ts); // expected-error {{nonnull parameter 'rqtp'}} expected-error {{'nanosleep' has no ownership contract}}
   clock_gettime(0, 0); // expected-error {{nonnull parameter 'tp'}}
   (void)gmtime_r(t, tm)->tm_year; // expected-error {{nullable}}
   (void)localtime_r(t, tm)->tm_year; // expected-error {{nullable}}
