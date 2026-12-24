@@ -33,7 +33,8 @@ const char inflate_copyright[] =
 
 /*
    Build a set of tables to decode the provided canonical Huffman code.
-   The code lengths are lens[0..codes-1].  The result starts at *table,
+   The code lengths are lens->len[from..end-1] (Safe C: a struct and its
+   indices, so that their limit is known here).  The result starts at *table,
    whose indices are 0..2^bits-1.  work is a writable array of at least
    lens shorts, which is used as a work area.  type is the type of code
    to be generated, CODES, LENS, or DISTS.  On return, zero is success,
@@ -47,27 +48,28 @@ const char inflate_copyright[] =
 #include <c_contracts.h>
 #endif
 int ZLIB_INTERNAL inflate_table(codetype type,
-                                unsigned short FAR *__counted_by(codes) lens,
-                                unsigned codes, code FAR *__bidi_indexable FAR *table,
+                                const struct code_lens FAR *lens, unsigned from,
+                                unsigned end, code FAR *__bidi_indexable FAR *table,
                                 unsigned FAR *bits,
-                                unsigned short FAR *__counted_by(codes) work)
+                                unsigned short FAR *__counted_by(288) work)
 #ifdef CONTRACTS
     /* What the doc-comment above entitles a caller to provide, written as a
-       contract rather than as a harness. `codes` is bounded and the root fixed
+       contract rather than as a harness. `end` is bounded and the root fixed
        at 3 bits to keep the symbolic state tractable; the loops run to MAXBITS
-       whatever `codes` is, so the shape of the proof does not depend on it. */
+       whatever `end` is, so the shape of the proof does not depend on it. */
     c_pre (type == LENS)
     /* Pinned, not ranged. A 'forall' whose bound is symbolic contributes
        nothing and does not say so -- codes in [1,5] gives 29 of 338 failed,
        26 of them artefacts of lens[] being unconstrained. See
        proofs/CHECKER-GAPS.md gap 6. */
-    c_pre (codes == 5)
-    c_pre (c_fresh(lens, codes * sizeof(unsigned short)))
+    c_pre (end == 5)
+    c_pre (from == 0)
+    c_pre (c_fresh(lens, sizeof(struct code_lens)))
     /* MAXBITS is 15; a longer code is a caller error, and zlib's own callers
        cannot produce one. This is the clause that needed a quantifier -- it was
        five hand-written indices before 'forall' landed. */
-    c_pre (c_forall(i, 0, codes, lens[i] <= 15))
-    c_pre (c_fresh(work, codes * sizeof(unsigned short)))
+    c_pre (c_forall(i, 0, end, lens->len[i] <= 15))
+    c_pre (c_fresh(work, end * sizeof(unsigned short)))
     c_pre (c_fresh(bits, sizeof(unsigned)))
     c_pre (*bits == 3)
     c_pre (c_fresh(table, sizeof(code FAR *)))
@@ -146,8 +148,8 @@ int ZLIB_INTERNAL inflate_table(codetype type,
     /* accumulate lengths for codes (assumes lens[] all in 0..MAXBITS) */
     for (len = 0; len <= MAXBITS; len++)
         count[len] = 0;
-    for (sym = 0; sym < codes; sym++)
-        count[lens[sym]]++;
+    for (sym = from; sym < end; sym++)
+        count[lens->len[sym]]++;
 
     /* bound code lengths, force root to be within code lengths */
     root = *bits;
@@ -183,8 +185,9 @@ int ZLIB_INTERNAL inflate_table(codetype type,
         offs[len + 1] = offs[len] + count[len];
 
     /* sort symbols by length, by symbol order within each length */
-    for (sym = 0; sym < codes; sym++)
-        if (lens[sym] != 0) work[offs[lens[sym]]++] = (unsigned short)sym;
+    for (sym = from; sym < end; sym++)
+        if (lens->len[sym] != 0)
+            work[offs[lens->len[sym]]++] = (unsigned short)(sym - from);
 
     /*
        Create and fill in decoding tables.  In this loop, the table being
@@ -291,7 +294,7 @@ int ZLIB_INTERNAL inflate_table(codetype type,
         sym++;
         if (--(count[len]) == 0) {
             if (len == max) break;
-            len = lens[work[sym]];
+            len = lens->len[from + work[sym]];
         }
 
         /* create new sub-table if needed */
@@ -360,25 +363,26 @@ local z_once_t built = Z_ONCE_INIT;
 local void buildtables(void) {
     unsigned sym, bits;
     static code *next;
-    unsigned short lens[288], work[288];
+    struct code_lens lens = {{0}};
+    unsigned short work[288];
 
     /* literal/length table */
     sym = 0;
-    while (sym < 144) lens[sym++] = 8;
-    while (sym < 256) lens[sym++] = 9;
-    while (sym < 280) lens[sym++] = 7;
-    while (sym < 288) lens[sym++] = 8;
+    while (sym < 144) lens.len[sym++] = 8;
+    while (sym < 256) lens.len[sym++] = 9;
+    while (sym < 280) lens.len[sym++] = 7;
+    while (sym < 288) lens.len[sym++] = 8;
     next = fixed;
     lenfix = next;
     bits = 9;
-    inflate_table(LENS, lens, 288, &(next), &(bits), work);
+    inflate_table(LENS, &lens, 0, 288, &(next), &(bits), work);
 
     /* distance table */
     sym = 0;
-    while (sym < 32) lens[sym++] = 5;
+    while (sym < 32) lens.len[sym++] = 5;
     distfix = next;
     bits = 5;
-    inflate_table(DISTS, lens, 32, &(next), &(bits), work);
+    inflate_table(DISTS, &lens, 0, 32, &(next), &(bits), work);
 }
 #else /* !BUILDFIXED */
 #  include "inffixed.h"

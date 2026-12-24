@@ -63,10 +63,17 @@ typedef enum {
     DISTS
 } codetype;
 
+/* Safe C: the code lengths, so that inflate_table() knows they are at most
+   MAXBITS, which it only assumed */
+struct code_lens {
+    unsigned short len[320];
+} _Invariant(len[] <= 15);
+
 int ZLIB_INTERNAL inflate_table(codetype type,
-                                unsigned short FAR *__counted_by(codes) lens,
-                                unsigned codes, code FAR *__bidi_indexable FAR *table,
+                                const struct code_lens FAR *lens, unsigned from,
+                                unsigned end, code FAR *__bidi_indexable FAR *table,
                                 unsigned FAR *bits,
-                                unsigned short FAR *__counted_by(codes) work);
+                                unsigned short FAR *__counted_by(288) work)
+    _Pre(from <= end && end <= 320);
 struct inflate_state;
 void ZLIB_INTERNAL inflate_fixed(struct inflate_state FAR *state);

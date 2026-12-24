@@ -25,7 +25,8 @@ header of declarations for the plain C files. Speed is 0.96x to 0.99x stock.
 | `state->window` | `walloc`, new: bytes allocated | `inflate.h` |
 | `state->lencode`, `state->distcode` | `lensize`, `distsize` | `inflate.h` |
 | `state->next` (where the next table is built) | the bounds of `codes[]` | `inflate.h`, `__bidi_indexable` |
-| `inflate_table()`'s `lens`, `work` | `codes` | `inftrees.h` |
+| `inflate_table()`'s `lens` | 320, the size of its struct; `from` <= `end` <= 320 | `inftrees.h` |
+| `inflate_table()`'s `work` | 288, the most codes a table has | `inftrees.h` |
 | `inflate_fast()`'s `beg` (output start of this `inflate()` call) | `start` | `inffast.h`, new parameter |
 
 `zlib.h` is also read by plain C callers. It includes the vendored `safec.h`, which defines the marks as nothing for other
@@ -41,7 +42,8 @@ are set (see [Deflate](#deflate)).
 | Allocation goes through `zalloc_bytes()` (window) and `zalloc_state()`; frees through `zfree_bytes()`, `zfree_state()` | zalloc returns a `void *` of a size Safe C cannot see. These give it that size, once. `zalloc_state()` zeroes the state with a struct assignment, not `memset` on a `void *` |
 | Pointer fields and their counts are set together (`lencode` and `lensize`, `window` and `walloc`, `head->extra` and `extra_max`, ...) | a counted pointer is checked against its count when it is stored. Where zlib sets a header pointer to null and leaves its count alone, the count is stored again unchanged |
 | `inflate()` keeps `put`'s bounds from the start of the call: after `inflate_fast()` it moves `put` on by what was written instead of reloading it from `strm->next_out` | the check value (`CHECK`, `inf_leave`) and `updatewindow()` read back over this call's output. A pointer reloaded from `next_out` only knows the space ahead of it |
-| `struct inflate_state` has an `_Invariant`: `whave`, `wnext` <= `wsize` <= `walloc`, `have` <= 320, `ncode` <= 19, `nlen` <= 288, `ndist` <= 32 | proven at each write. With the next row, 41 of inflate.c's 68 checks at run time go away |
+| `struct inflate_state` has an `_Invariant`: `whave`, `wnext` <= `wsize` <= `walloc`, `have` <= 320, `ncode` <= 19, `nlen` <= 288, `ndist` <= 32 | proven at each write. With the row on `next`, 41 of inflate.c's 68 checks at run time go away |
+| The code lengths are `struct code_lens`, whose `_Invariant` says that each is at most 15; `inflate_table()` takes the struct and `from`, `end`, not a pointer into it | its comment says "lens[] are in the range 0..MAXBITS. The caller must assure this", and now the compiler proves it. 3 of inftrees.c's 20 checks go away |
 | `inflate()`'s `next` is `__counted_by(have)`; `PULLBYTE()` reads, then moves both | `have == 0` is then the bounds test |
 | `wsize` is set from `walloc`, not from `1U << wbits` again; where the window is null, `whave`, `wnext` and `wsize` are set to 0 first; `inflateSync()` searches with a local count | the same values, in an order that keeps the invariant |
 | `updatewindow()` allocates the window again when it is smaller than `1U << wbits` | `wsize` is then always `1U << wbits`, and at most what was allocated |
@@ -116,7 +118,7 @@ system libz is about three times faster than either: it is a different, vectoriz
 Ported: `deflate.c` (the API, the window and hash chains, `longest_match()`, the stored, fast, slow, RLE and Huffman-only
 compressors, the gzip header) and `trees.c` (Huffman trees, the bit writer). They compile under `-fsafe-c` with ownership off,
 as inflate does. `compress.c` is not ported (see below) and stays plain C. `orig/` keeps the pristine `deflate.c`, `deflate.h`
-and `trees.c`.
+and `trees.c`, and `trees.h`, which the port changes.
 
 Result: every buffer access in the two files is checked against a size that travels with the pointer. What is trusted is
 seven `__unsafe` blocks in the default build (eight with `LIT_MEM`): the allocations, freeing the state, and the two places
@@ -137,7 +139,7 @@ where zlib's API hands over memory with no size (the gzip header strings when no
 | `s->sym_buf` (`d_buf`, `l_buf` with `LIT_MEM`) | `sym_end` | `deflate.h` |
 | `tree_desc.dyn_tree` | the bounds of `dyn_ltree`, `dyn_dtree` or `bl_tree` | `deflate.h`, `__bidi_indexable` |
 | `static_tree_desc.static_tree`, `extra_bits` | the bounds of the static table | `trees.c`, `__bidi_indexable` |
-| `_length_code`, `_dist_code` | 256 and 512, their sizes in `trees.h` | `deflate.h` (were `[]`) |
+| `_length_code`, `_dist_code.code` | 256 and 512, their sizes in `trees.h` | `deflate.h` (were `[]`) |
 | the tree arguments of `gen_codes()`, `pqdownheap()`, `scan_tree()`, `send_tree()`, `compress_block()` | the bounds of the tree passed | `trees.c`, `__bidi_indexable` |
 | `gen_codes()`'s `bl_count` | `MAX_BITS + 1` | `trees.c` |
 | `_tr_flush_block()`, `_tr_stored_block()`'s `buf` | `stored_len` | `deflate.h` |
@@ -161,6 +163,7 @@ sizes are taken on trust. One that sets them (a Safe C caller, or one that reuse
 | Allocation goes through `zalloc_bytes()` (window, `pending_buf`), `zalloc_pos()` (`prev`, `head`) and `zalloc_state()`; freeing through `zfree_raw()` and `zfree_state()` | as for inflate: these give zalloc's `void *` its size once. Same calls to `zalloc` with the same arguments, in the same order |
 | `deflateInit2_()` and `deflateCopy()` allocate the four buffers into locals and store them with their counts in `set_buffers()` once all four are there. On failure `alloc_failed()` frees what was got, in `deflateEnd()`'s order, and sets `strm->state` to null | a counted field is stored together with its count. The buffer fields are never null, so no reader tests them; stock zlib called `deflateEnd()` on a half-built state instead. Same return codes and `msg` |
 | `deflate_state` and `static_tree_desc` have `_Invariant`s (`level` is 0 to 9, `heap_len` is below `HEAP_SIZE`, `elems` is at most `L_CODES`, `max_length` is 1 to `MAX_BITS`); `build_tree()` counts the leaves in a local, and its `do` loop is a `while` (it always starts with 2 or more) | 26 checks at run time go away |
+| `heap[]` holds 0 to `HEAP_LAST`, and `_dist_code`, now a struct, holds less than `D_CODES`; `build_tree()` counts `heap_max` in a local, and its loop also tests `top > 2 && node <= HEAP_LAST` | trees.c needs 129 checks instead of 143, deflate.c 213 instead of 216. The two tests always hold: each pass adds a node, takes one from the heap and two from `top`, but a contract cannot say that a sum of two variables stays below a constant |
 | `lm_init()` no longer sets `window_size` | it is the window's count, set with it; the value (2 * `w_size`) is the same |
 | `deflateCopy()` copies `z_stream` and the state with struct assignments, not `zmemcpy` | a struct assignment keeps each pointer with its bounds |
 | `read_buf()` moves `next_in` and `avail_in` together, after the copy | a counted pointer is stored with its count |
