@@ -17,17 +17,22 @@ struct json_object_t {
     size_t         count;
     size_t         item_capacity;
     size_t         cell_capacity;
-};
+} _Invariant(count <= item_capacity);
 
 struct json_array_t {
     JSON_Value  * _Unchecked _Nullable wrapping_value;
     JSON_Slot   *_Owned _Nullable __counted_by_or_null(capacity) items;
     size_t       count;
     size_t       capacity;
-};
+} _Invariant(count <= capacity);
 
 static void parson_free(void *_Owned _Nullable __sized_by_or_null(0) bytes);
-static void release_names(JSON_Name *_Owned _Nullable __sized_by_or_null(0) p);
-static void release_slots(JSON_Slot *_Owned _Nullable __sized_by_or_null(0) p);
+static void release_names(JSON_Name *_Owned _Nullable __sized_by_or_null(0) p) _Writes(p);
+static void release_slots(JSON_Slot *_Owned _Nullable __sized_by_or_null(0) p) _Writes(p);
 
 static int num_bytes_in_utf8_sequence(unsigned char c) _Post(return >= 0 && return <= 4);
+
+static void *_Owned _Nullable parson_malloc(size_t size) _Writes();
+static JSON_Name *_Owned _Nullable __counted_by_or_null(n) new_names(size_t n) _Writes();
+static JSON_Slot *_Owned _Nullable __counted_by_or_null(n) new_slots(size_t n) _Writes();
+static char *_Owned _Nullable __counted_by_or_null(n) new_bytes(size_t n) _Writes();
