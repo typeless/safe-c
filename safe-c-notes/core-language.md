@@ -65,6 +65,7 @@ row ::= { eff, ... }                  only these effects
 eff ::= target p : T [zeros]          what p points to, written as a T, or as nothing but zeros
       | object p | escaped-object p   the whole object at p: a union member's store, an array too large to list; or
                                       only if some memory may hold its address
+      | ends x | changes p            ownership's, below
 ```
 
 A call with no `_Writes` has the row `any`, except its arguments that are pointers to const. `store T p, v` writes the bytes
@@ -74,6 +75,41 @@ One rule says what stays true after a row: a fact holds unless some effect may c
 not change a slot whose address does not escape, a place its type cannot hold (an `int` write leaves a pointer field, and
 a store of a pointer leaves an `int`), or, for a string's 0, anything when it writes only zeros. A write of `void` or of
 an incomplete struct may change anything. The empty row ends no fact.
+
+## Ownership
+
+Ownership is two more facts and two more effects, under the same rule: a fact holds unless some effect of the row ends it.
+
+| Fact | Meaning |
+|---|---|
+| `owns x` | this function frees, moves or returns what `x` holds. At a return, one that is left is a leak |
+| `live p in x` | `p` points into what `x` owns or, for a parameter `x`, points to. It may be copied freely |
+
+| Effect | Ends |
+|---|---|
+| `ends x`: `x` is given away | `owns x`, and each `live p in x` |
+| `changes p`: something `p` reaches may be freed or moved | each `live q in x`, where `p` points into `x`, except `p` itself, what `p` came from, and pointers into other fields |
+
+So an instruction is one triple, `{owns, live, bounds} code {...} ! row`:
+
+| Code | Triple |
+|---|---|
+| `drop(x)`, for a `T *_Owned` | `{owns x} drop(x) {} ! ends x` |
+| `touch(p)`, for a `T *` where `T` holds a pointer, and `p` is not from a `const T *` | `{live p in x} touch(p) {live p in x} ! changes p, any` |
+| `bump(&p->v)`, for an `int *` | `{live p in x} bump(&p->v) {live p in x} ! any` |
+| `peek(p)`, for a `const T *` | `{live p in x} peek(p) {live p in x} ! any except p` |
+| `t = _Take(p->next)` | `{live p in x} t = _Take(p->next) {owns t} ! changes p, target p->next` |
+
+If a call `changes p`, no other argument points into the same `x`, unless the two are in different fields.
+
+- The effects come from the types a program writes; there is no annotation for them. `const` alone does not decide: a
+  function that calls back may change what a `const void *` it passes on points to.
+- `ends` and `changes` are apart from the writes. `_Writes(b)` says which bytes a call writes, not what it frees.
+- How often a pointer is used (a usage count, a coeffect) would state `owns` and not when a `live` ends.
+
+The core states this and does not check it. The ownership check does (clang/lib/CIR/FrontendAction/SafeCOwnership.cpp), on
+ClangIR, with more: leaks, pools, views, which function frees. So the printed core shows no `ends` or `changes`. It runs
+where the only errors are a bound, a contract or a nonnull pointer that is not proven. Any other error stops it.
 
 ## The core language
 
@@ -151,8 +187,8 @@ or that keeps no copy of it, does not make the slot escape.
 1. The lowering, from the CFG and AST to the core.
 2. That the C++ prover's rules for one instruction, for a branch and for an edge match the Lean ones (below). The search
    for the states is not trusted.
-3. Ownership: no access through a pointer to a dead frame or a freed block. Safe C's ownership rules are meant to keep
-   this, so a proof from a build with ownership off is not sound.
+3. Ownership: each access is through a pointer that is `live`, so not to a dead frame or a freed block. The ownership
+   check decides this, so a proof from a build with ownership off is not sound.
 4. `__unsafe` code hands checked code no pointer to a `_Thread_variable`. Checked code cannot make one.
 5. Safe C's cast rules: no integer load reads the bytes of a stored pointer, and `__unsafe` code hands checked code no
    `char *` into memory that holds pointers. The typed write rows rest on this. Checked code cannot cast `const` away,
@@ -173,11 +209,13 @@ safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
 | BoundsCoreSound.lean | `bounds_sound`: an accepted program reaches no failing check |
 | BoundsCoreHoles.lean | for each switch, a program that goes wrong with it off |
 | BoundsCoreRows.lean | effect rows, the frame rule, and the triple `{A} code {B} ! row` |
+| CoreRow.lean | `holds_after`: after a row, exactly the ownership facts hold that no effect of it ends; and what a `free`, a move, a store, a `_Take` and a call end in Core.lean's checker, whose accepted programs reach no use after free (`core_sound`), is what their rows end. The preconditions, new borrows, joins, and a call that takes an owner only if it succeeds are not stated as rows |
 | BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
 
 The model has one integer width, fixed-size slots and no types on memory; in the frame rule, which types a cell may hold is a
 parameter. So variable length arrays, `or`, `xor`, `lower`, `upper`, pointer differences and indirect calls are outside it.
-The theorem is about the rules, not about the C++ code: tests cover that link.
+The ownership model is apart from the bounds one, and has no fields that are separate, no pools and no callbacks.
+The theorems are about the rules, not about the C++ code: tests cover that link.
 
 ## Tests
 

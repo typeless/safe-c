@@ -21,6 +21,7 @@ import SafeC.Core
 import SafeC.CoreInv
 import SafeC.CoreSound
 import SafeC.CoreCall
+import SafeC.CoreRow
 import SafeC.CoreHoles
 import SafeC.CoreIndirect
 import SafeC.CoreView
