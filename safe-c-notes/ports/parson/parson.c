@@ -566,7 +566,12 @@ static JSON_Status json_object_grow_and_rehash(JSON_Object * object) {
     JSON_Name *_Nullable _Owned names = new_names(item_capacity);
     JSON_Slot *_Nullable _Owned values = new_slots(item_capacity);
     size_t *_Nullable _Owned cell_ixs = new_sizes(item_capacity);
-    if (cells == NULL || hashes == NULL || names == NULL || values == NULL || cell_ixs == NULL) {
+    size_t *_Nullable _Owned old_cells = NULL;
+    unsigned long *_Nullable _Owned old_hashes = NULL;
+    JSON_Name *_Nullable _Owned old_names = NULL;
+    JSON_Slot *_Nullable _Owned old_values = NULL;
+    size_t *_Nullable _Owned old_cell_ixs = NULL;
+    if (object->count > item_capacity || cells == NULL || hashes == NULL || names == NULL || values == NULL || cell_ixs == NULL) {
         parson_free(cells);
         parson_free(hashes);
         release_names(names);
@@ -591,11 +596,11 @@ static JSON_Status json_object_grow_and_rehash(JSON_Object * object) {
             values[i].value = _Take(object->values[i].value);
         }
     }
-    parson_free(_Take(object->cells));
-    parson_free(_Take(object->hashes));
-    release_names(_Take(object->names));
-    release_slots(_Take(object->values));
-    parson_free(_Take(object->cell_ixs));
+    old_cells = _Take(object->cells);
+    old_hashes = _Take(object->hashes);
+    old_names = _Take(object->names);
+    old_values = _Take(object->values);
+    old_cell_ixs = _Take(object->cell_ixs);
     object->cells = cells;
     object->cell_capacity = cell_capacity;
     object->hashes = hashes;
@@ -603,6 +608,11 @@ static JSON_Status json_object_grow_and_rehash(JSON_Object * object) {
     object->values = values;
     object->cell_ixs = cell_ixs;
     object->item_capacity = item_capacity;
+    parson_free(old_cells);
+    parson_free(old_hashes);
+    release_names(old_names);
+    release_slots(old_values);
+    parson_free(old_cell_ixs);
     return JSONSuccess;
 }
 
@@ -660,7 +670,8 @@ static JSON_Status json_object_add(JSON_Object * object, char *_Owned __null_ter
     }
     cell_ix = json_object_get_cell_ix(object, name, name_len, hash, &found);
     if (object->cells == NULL || object->names == NULL || object->values == NULL
-        || object->cell_ixs == NULL || object->hashes == NULL) {
+        || object->cell_ixs == NULL || object->hashes == NULL
+        || object->count >= object->item_capacity || cell_ix >= object->cell_capacity) {
         release_string(name);
         json_value_free(value);
         return JSONFailure; /* won't happen: the capacity is not 0 here */
@@ -704,6 +715,8 @@ static JSON_Status json_object_remove_internal(JSON_Object * object, const char 
     size_t k = 0;
     char *_Nullable _Owned __null_terminated last_name = NULL;
     JSON_Value *_Nullable _Owned last_value = NULL;
+    char *_Nullable _Owned __null_terminated removed_name = NULL;
+    JSON_Value *_Nullable _Owned removed_value = NULL;
 
     hash = hash_string(name, strlen(name));
     found = PARSON_FALSE;
@@ -713,9 +726,15 @@ static JSON_Status json_object_remove_internal(JSON_Object * object, const char 
         return JSONFailure;
     }
 
+    if (cell >= object->cell_capacity) {
+        return JSONFailure; /* won't happen: the cell was found */
+    }
     item_ix = object->cells[cell];
-    json_value_free(_Take(object->values[item_ix].value));
-    release_string(_Take(object->names[item_ix].chars));
+    if (item_ix >= object->count) {
+        return JSONFailure; /* won't happen: a used cell holds an item's index */
+    }
+    removed_value = _Take(object->values[item_ix].value);
+    removed_name = _Take(object->names[item_ix].chars);
     last_item_ix = object->count - 1;
     if (item_ix < last_item_ix) {
         last_name = _Take(object->names[last_item_ix].chars);
@@ -744,6 +763,8 @@ static JSON_Status json_object_remove_internal(JSON_Object * object, const char 
         }
     }
     object->cells[i] = OBJECT_INVALID_IX;
+    json_value_free(removed_value);
+    release_string(removed_name);
     return JSONSuccess;
 }
 
@@ -795,7 +816,7 @@ static JSON_Status json_array_reserve(JSON_Array * array) {
 
 /* Takes value in every case: it is freed if adding fails. */
 static JSON_Status json_array_add(JSON_Array * array, JSON_Value *_Owned value) {
-    if (json_array_reserve(array) != JSONSuccess || array->items == NULL) {
+    if (json_array_reserve(array) != JSONSuccess || array->items == NULL || array->count >= array->capacity) {
         json_value_free(value);
         return JSONFailure;
     }
@@ -808,7 +829,7 @@ static JSON_Status json_array_add(JSON_Array * array, JSON_Value *_Owned value) 
 static JSON_Status json_array_resize(JSON_Array * array, size_t new_capacity) {
     JSON_Slot *_Nullable _Owned new_items = NULL;
     size_t i = 0;
-    if (new_capacity == 0) {
+    if (new_capacity == 0 || new_capacity < array->count) {
         return JSONFailure;
     }
     new_items = new_slots(new_capacity);
@@ -2091,15 +2112,17 @@ void json_free_serialized_string(char *_Nullable _Owned __null_terminated string
 
 static void json_array_remove_at(JSON_Array * array, size_t ix) {
     size_t i = 0;
-    if (array->items == NULL) {
+    JSON_Value *_Nullable _Owned removed = NULL;
+    if (array->items == NULL || ix >= array->count) {
         return;
     }
-    json_value_free(_Take(array->items[ix].value));
+    removed = _Take(array->items[ix].value);
     for (i = ix; i + 1 < array->count; i++) {
         JSON_Value *_Nullable _Owned next = _Take(array->items[i + 1].value);
         array->items[i].value = next;
     }
     array->count -= 1;
+    json_value_free(removed);
 }
 
 JSON_Status json_array_remove(JSON_Array * _Nullable array, size_t ix) {
@@ -2127,13 +2150,15 @@ static void json_value_reject(JSON_Value *_Owned _Nullable value) {
 }
 
 static JSON_Status json_array_put(JSON_Array * array, size_t ix, JSON_Value *_Owned value) {
+    JSON_Value *_Nullable _Owned replaced = NULL;
     if (has_parent(value) || ix >= array->count || array->items == NULL) {
         json_value_reject(value);
         return JSONFailure;
     }
-    json_value_free(_Take(array->items[ix].value));
+    replaced = _Take(array->items[ix].value);
     value->parent = array->wrapping_value;
     array->items[ix].value = value;
+    json_value_free(replaced);
     return JSONSuccess;
 }
 
@@ -2167,10 +2192,8 @@ JSON_Status json_array_replace_null(JSON_Array * _Nullable array, size_t i) {
 
 static void json_array_clear_items(JSON_Array * array) {
     size_t i = 0;
-    if (array->items != NULL) {
-        for (i = 0; i < array->count; i++) {
-            json_value_free(_Take(array->items[i].value));
-        }
+    for (i = 0; array->items != NULL && i < array->count; i++) {
+        json_value_free(_Take(array->items[i].value));
     }
     array->count = 0;
 }
@@ -2217,19 +2240,23 @@ static JSON_Status json_object_put(JSON_Object * object, const char *name _Noesc
     size_t cell_ix = 0;
     size_t item_ix = 0;
     char *_Nullable _Owned __null_terminated key_copy = NULL;
+    JSON_Value *_Nullable _Owned replaced = NULL;
 
     hash = hash_string(name, strlen(name));
     found = PARSON_FALSE;
     cell_ix = json_object_get_cell_ix(object, name, strlen(name), hash, &found);
     if (found) {
-        if (object->cells == NULL || object->values == NULL) {
+        if (object->cells != NULL && cell_ix < object->cell_capacity) {
+            item_ix = object->cells[cell_ix];
+        }
+        if (object->cells == NULL || object->values == NULL || item_ix >= object->count) {
             json_value_free(value);
             return JSONFailure; /* won't happen */
         }
-        item_ix = object->cells[cell_ix];
-        json_value_free(_Take(object->values[item_ix].value));
+        replaced = _Take(object->values[item_ix].value);
         value->parent = object->wrapping_value;
         object->values[item_ix].value = value;
+        json_value_free(replaced);
         return JSONSuccess;
     }
     key_copy = parson_strdup(name);
@@ -2342,11 +2369,11 @@ JSON_Status json_object_dotremove(JSON_Object * _Nullable object, const char *na
 
 static void json_object_clear_items(JSON_Object * object) {
     size_t i = 0;
-    if (object->names != NULL && object->values != NULL) {
-        for (i = 0; i < object->count; i++) {
-            release_string(_Take(object->names[i].chars));
-            json_value_free(_Take(object->values[i].value));
-        }
+    for (i = 0; object->names != NULL && object->values != NULL && i < object->count; i++) {
+        char *_Nullable _Owned __null_terminated name = _Take(object->names[i].chars);
+        JSON_Value *_Nullable _Owned value = _Take(object->values[i].value);
+        release_string(name);
+        json_value_free(value);
     }
     object->count = 0;
     if (object->cells != NULL) {
