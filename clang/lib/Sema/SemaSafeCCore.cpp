@@ -89,8 +89,12 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
   return Ctx.getTypeSizeInChars(T).getQuantity();
 }
 
-/// No object holds more bytes: the premise for a counted parameter's count.
-constexpr uint64_t LargestObjectBytes = uint64_t(1) << 61;
+/// How far past its end an __indexable pointer may be: each step of one and
+/// each conversion to one is checked against it, so a parameter, a load and a
+/// call's result rely on it. And how far past its end an address surely did not
+/// wrap.
+constexpr uint64_t IndexablePastBytes = SafeCLargestObjectBytes * 2;
+constexpr uint64_t NearPastBytes = SafeCLargestObjectBytes * 64;
 
 class Lowering {
   Sema &S;
@@ -692,7 +696,7 @@ private:
   }
 
   /// A count N of elements of ElementBytes bytes each is at least 0 and
-  /// covers at most LargestObjectBytes bytes.
+  /// covers at most SafeCLargestObjectBytes bytes.
   /// Whether a constant count names more bytes than any object holds,
   /// so that no run reaches a non-null pointer with that count.
   bool exceedsLargestObject(const Expr *N, const Operand &ElementBytes) {
@@ -705,7 +709,7 @@ private:
       return true;
     unsigned Width = C.getBitWidth() + K->getBitWidth();
     llvm::APInt Bytes = C.zext(Width) * K->zext(Width);
-    return Bytes.ugt(LargestObjectBytes);
+    return Bytes.ugt(SafeCLargestObjectBytes);
   }
 
   /// The length of the string P points to, which is less than the bytes of
@@ -718,9 +722,9 @@ private:
     emit(Length{L, std::move(P)});
     QualType T = Ctx.getSizeType();
     assumeTypeRange(L, T);
-    emit(
-        Assume{Compare{Cmp::Lt, T, L, constant(T, int64_t(LargestObjectBytes))},
-               AssumeSource::StringLength});
+    emit(Assume{
+        Compare{Cmp::Lt, T, L, constant(T, int64_t(SafeCLargestObjectBytes))},
+        AssumeSource::StringLength});
     return L;
   }
 
@@ -735,7 +739,7 @@ private:
     const auto *K = std::get_if<llvm::APSInt>(&ElementBytes);
     if (!K || K->isNegative() || K->isZero())
       return Range;
-    uint64_t Most = LargestObjectBytes / K->getZExtValue();
+    uint64_t Most = SafeCLargestObjectBytes / K->getZExtValue();
     llvm::APSInt TypeMost = llvm::APSInt::getMaxValue(
         Ctx.getIntWidth(UT), !UT->isSignedIntegerOrEnumerationType());
     if (TypeMost.getActiveBits() <= 64 && TypeMost.getZExtValue() <= Most)
@@ -1698,6 +1702,9 @@ private:
       return lower(AE->getWrappedExpr());
     if (const auto *GB = dyn_cast<GetBoundExpr>(E)) {
       Operand P = lower(GB->getSubExpr());
+      if (GB->getSubExpr()->getType()->isIndexablePointerType() &&
+          GB->getBoundKind() == GetBoundExpr::BK_Lower)
+        return P;
       Reg R = newReg(src(E));
       if (GB->getSubExpr()->getType()->isPointerTypeWithBounds())
         emit(Bound{R,
@@ -1889,12 +1896,15 @@ private:
       Operand P = lower(Sub);
       QualType Src = Sub->getType();
       if (Src->isPointerTypeWithBounds()) {
+        F.RaisesLower |=
+            Src->isIndexablePointerType() && T->isBidiIndexablePointerType();
         if (T->isSinglePointerType() && !T->isBoundsAttributedType())
           checkUnlessNull(P, Src, checkedPointeeSize(Src), CheckKind::ToSingle,
                           CE);
         else if (T->isIndexablePointerType() &&
-                 Src->isBidiIndexablePointerType())
+                 Src->isBidiIndexablePointerType()) {
           check(NotBelow{P}, CheckKind::ToIndexable, CE);
+        }
         return P;
       }
       if (!Src->isSinglePointerType() || !T->isPointerTypeWithBounds())
@@ -1939,9 +1949,11 @@ private:
 
   Operand pointeeSize(QualType PtrT, Source Src) {
     QualType P = PtrT->getPointeeType();
-    if (P.isNull() || P->isIncompleteType() || P->isFunctionType())
+    if (P.isNull())
       return sizeConstant(0);
-    return byteSize(P, Src);
+    if (P->isVoidType() || P->isFunctionType())
+      return sizeConstant(1);
+    return P->isIncompleteType() ? sizeConstant(0) : byteSize(P, Src);
   }
 
   /// A bounds check's condition, one conjunct at a time: `P <= upper(P)` and
@@ -2178,9 +2190,7 @@ private:
     if (T->isPointerType() &&
         !(T->isValueTerminatedType() && UO->isIncrementOp()) &&
         T->isIndexablePointerType())
-      check(Compare{Down ? Cmp::Le : Cmp::Ge, Ctx.IntTy, constant(Ctx.IntTy, 1),
-                    constant(Ctx.IntTy, 0)},
-            CheckKind::IndexableArith, UO);
+      checkIndexableStep(UO, Down, T, constant(Ctx.IntTy, 1), Ctx.IntTy, New);
     emit(
         Store{T.getUnqualifiedType(), A,
               Unsequenced.Stores.count(UO) ? unsequencedValue(UO, T, New) : New,
@@ -2722,7 +2732,7 @@ private:
                               LeftPtr ? R->getType() : L->getType(),
                               K == BO_Sub, src(BO));
       emitArithChecks(BO, LeftPtr ? LV : RV, LeftPtr ? L : R, LeftPtr ? RV : LV,
-                      LeftPtr ? R->getType() : L->getType());
+                      LeftPtr ? R->getType() : L->getType(), V);
       return V;
     }
     if (K == BO_Sub && L->getType()->isPointerType() &&
@@ -2738,19 +2748,42 @@ private:
     return op(*OK, T, LV, RV, src(BO));
   }
 
-  /// The checks on P stepped by Step, of type StepT: a terminated pointer's
-  /// terminator, and an __indexable pointer's step not going below its start.
+  /// The checks on P stepped by Step, of type StepT, to New: a terminated
+  /// pointer's terminator, and an __indexable pointer's step.
   void emitArithChecks(const BinaryOperator *BO, Operand P, const Expr *PE,
-                       Operand Step, QualType StepT) {
+                       Operand Step, QualType StepT, Operand New) {
     if (BO->getType()->isIntegerType())
       return;
-    if (PE->getType()->isValueTerminatedType()) {
+    if (PE->getType()->isValueTerminatedType())
       checkTerminatedStep(P, PE->getType(), BO);
-    } else if (PE->getType()->isIndexablePointerType()) {
-      bool Down = BO->getOpcode() == BO_Sub || BO->getOpcode() == BO_SubAssign;
-      check(Compare{Down ? Cmp::Le : Cmp::Ge, StepT, Step, constant(StepT, 0)},
-            CheckKind::IndexableArith, BO);
-    }
+    else if (PE->getType()->isIndexablePointerType())
+      checkIndexableStep(
+          BO, BO->getOpcode() == BO_Sub || BO->getOpcode() == BO_SubAssign,
+          PE->getType(), Step, StepT, New);
+  }
+
+  /// The checks on E, which steps an __indexable pointer of type PtrT by Step,
+  /// of type StepT, to New: it does not go below its start, nor so far past its
+  /// end that its bytes wrap around to there.
+  void checkIndexableStep(const Expr *E, bool Down, QualType PtrT, Operand Step,
+                          QualType StepT, Operand New) {
+    check(Compare{Down ? Cmp::Le : Cmp::Ge, StepT, Step, constant(StepT, 0)},
+          CheckKind::IndexableArith, E);
+    const QualType Element = PtrT->getPointeeType();
+    const uint64_t Most =
+        Element->isVoidType() ? SafeCLargestObjectBytes
+        : Element->isConstantSizeType()
+            ? SafeCLargestObjectBytes /
+                  std::max<uint64_t>(
+                      Ctx.getTypeSizeInChars(Element).getQuantity(), 1)
+            : 0;
+    if (llvm::APSInt::getMaxValue(Ctx.getIntWidth(StepT),
+                                  StepT->isUnsignedIntegerOrEnumerationType())
+            .ugt(Most))
+      check(Compare{Down ? Cmp::Ge : Cmp::Le, StepT, Step,
+                    constant(StepT, Down ? -int64_t(Most) : int64_t(Most))},
+            CheckKind::IndexableArith, E);
+    check(NotBelow{New}, CheckKind::IndexableArith, E);
   }
 
   Operand lowerAssign(const BinaryOperator *BO) {
@@ -2825,7 +2858,7 @@ private:
     if (Ptr) {
       New = pointerStep(Old, T, RV, R->getType(),
                         CAO->getOpcode() == BO_SubAssign, src(CAO));
-      emitArithChecks(CAO, Old, L, RV, R->getType());
+      emitArithChecks(CAO, Old, L, RV, R->getType(), New);
     } else {
       QualType CT = CAO->getComputationLHSType();
       QualType RT = CAO->getComputationResultType();
@@ -3441,7 +3474,7 @@ private:
         emit(Assume{
             When{NonNull{R},
                  Compare{Cmp::Le, SizeT, Args[VariableAt],
-                         constant(SizeT, int64_t(LargestObjectBytes /
+                         constant(SizeT, int64_t(SafeCLargestObjectBytes /
                                                  K->getLimitedValue()))}},
             AssumeSource::LibraryFact});
         break;
@@ -3912,13 +3945,15 @@ struct ScaledTerm {
 /// the steps from offset 0, the first variable) and the size by a term it is
 /// at least. Origin is a variable equal to the address the offset counts from,
 /// where one is known: the pointer's address is Origin + Offset, also where it
-/// is null.
+/// is null. Where MayHoldMore, the bounds may be larger than the size says, so
+/// their upper end is not known.
 struct PointerValue {
   Interval Offset;
   llvm::APInt Size;
   llvm::SmallVector<ScaledTerm, 2> OffsetTerms = {};
   std::optional<ScaledTerm> SizeTerm = std::nullopt;
   std::optional<unsigned> Origin = std::nullopt;
+  bool MayHoldMore = false;
 };
 
 /// What the prover names of a pointer that differs between a join's arms: its
@@ -4030,7 +4065,7 @@ constexpr unsigned Zero = 0;
 /// kept. This bound holds a 64-bit type's range and the difference of two such
 /// values.
 constexpr unsigned FactBits = 67;
-static_assert(65 - __builtin_clzll(LargestObjectBytes) <= FactBits,
+static_assert(65 - __builtin_clzll(SafeCLargestObjectBytes) <= FactBits,
               "a count source's range must be a fact the prover keeps");
 
 static llvm::cl::opt<bool> SafeCBoundsJoin(
@@ -4056,6 +4091,8 @@ constexpr unsigned UnsettledBudget = 4;
 
 /// The most forms one linear proof visits.
 constexpr unsigned LinearFuel = 16384;
+/// How many forms a search takes before it is worth looking up.
+constexpr unsigned RepeatedFuel = 64;
 
 /// One linear proof's search: the forms it may still visit, and each form
 /// it failed for with the most steps it had left then (a form fails again
@@ -4070,7 +4107,8 @@ struct LinearSearch {
   std::optional<llvm::SmallVector<std::pair<uint64_t, llvm::APInt>, 0>> OfSums;
 };
 
-/// A numbered term: Kind, an `add` or a `sub`, of X and Y in Type.
+/// A numbered term: Kind, an `add`, a `sub`, or a `mul` by the constant X, of X
+/// and Y in Type.
 struct Numbered {
   Arith Kind;
   QualType Type;
@@ -4200,7 +4238,7 @@ struct Reach {
 
 /// Where an address register points, as a constant offset in bytes from a
 /// place's root: a slot's start, or a pointer variable that no slot's
-/// address derives. An offset is at most LargestObjectBytes either way, so
+/// address derives. An offset is at most SafeCLargestObjectBytes either way, so
 /// that it and a size never overflow; an address further off has none.
 struct SlotAt {
   int64_t Offset;
@@ -4452,6 +4490,14 @@ class Prover {
   std::vector<std::optional<Term>> Reads;
   std::vector<std::optional<Term>> Converted;
   std::vector<std::optional<Product>> Products;
+  /// Divided by the constant By, rounded towards 0.
+  struct Quotient {
+    Term Divided;
+    llvm::APInt By;
+    QualType Type;
+  };
+  /// The quotient each register is, stated where a comparison reads it.
+  std::vector<std::optional<Quotient>> Quotients;
   /// The numbered term an integer `add` or `sub` register is
   /// stated equal to where it is defined, one per operation, type and operand
   /// terms; each term's operands, and the terms over each variable.
@@ -4550,12 +4596,33 @@ class Prover {
   llvm::DenseMap<unsigned, Operand> ReturnedFrom;
   llvm::DenseMap<unsigned, std::array<unsigned, 3>> CarriedBounds;
   llvm::DenseSet<unsigned> AddressOffsets;
+  /// Where each lower bound that a function may have raised is, from where
+  /// the pointer's bounds start.
+  llvm::DenseMap<unsigned, unsigned> RaisedLower;
+  /// The size a pointer that carries its bounds came with, by the name of
+  /// where they start.
+  llvm::DenseMap<unsigned, unsigned> CarriedSizes;
+  bool ReadsBounds = false;
   /// The size of the object or the `narrow` each register starts, which is
   /// where its bytes end.
   llvm::DenseMap<unsigned, Term> EndOf;
   /// For each loop head, the pairs its widening kept a bound of that the state
   /// before did not have: once each, so that the visits end.
   std::vector<std::set<uint64_t>> Entered;
+  /// The pairs of a stepped name and the product of a counter that steps with
+  /// it whose difference a join took from the arms that enter the loop, as a
+  /// guess the later visits and Edge confirm or drop; each is guessed once.
+  llvm::DenseSet<uint64_t> Guessed;
+  /// The pairs of a stepped name and a counter whose guess did not last.
+  llvm::DenseSet<uint64_t> Unrelated;
+  /// The sums of a stepped name and the product of a counter that steps the
+  /// other way, which stay what they are at the loop's entry, by the name.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 1>> Balanced;
+  /// The long searches that found no proof, so that a later pass does not
+  /// repeat them: a clash of two hashes loses a proof and makes none.
+  mutable std::set<size_t> FailedLinear;
+  /// The products each block's balanced sums start from.
+  llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> StartsFrom;
   /// For each loop head, how often a pair's bound its widening dropped was
   /// stated again.
   std::vector<llvm::DenseMap<uint64_t, unsigned>> Dropped;
@@ -4568,6 +4635,8 @@ class Prover {
     llvm::APInt By;
   };
   llvm::DenseMap<unsigned, Compared> ComparedBy;
+  /// The variables a comparison of the function names.
+  llvm::DenseSet<unsigned> ComparedNames;
   /// The operands of the bitwise and or or the block being run computed as a
   /// value: an and that is not 0 has no operand that is 0, and an or that is 0
   /// has no other.
@@ -4586,10 +4655,11 @@ public:
       : F(F), Ctx(F.D->getASTContext()), Ghosts(ghostsOf(F)),
         NumRegs(F.Regs.size() + Ghosts.size()), Values(NumRegs),
         DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
-        Products(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
-        SlotsOf(NumRegs), SlotIn(NumRegs), Escaped(F.Slots.size()),
-        Retained(F.Slots.size()), Copied(F.Slots.size()),
-        KeptAt(F.Slots.size()), HasNames(F.Blocks.size()), In(F.Blocks.size()),
+        Products(NumRegs), Quotients(NumRegs), NumberedOf(NumRegs),
+        Address(NumRegs), SlotsOf(NumRegs), SlotIn(NumRegs),
+        Escaped(F.Slots.size()), Retained(F.Slots.size()),
+        Copied(F.Slots.size()), KeptAt(F.Slots.size()),
+        HasNames(F.Blocks.size()), In(F.Blocks.size()),
         Changes(F.Blocks.size()), Preds(F.Blocks.size()),
         LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
@@ -4598,39 +4668,49 @@ public:
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
+  /// Gives R, a pointer that carries its bounds, names for where it is in them
+  /// and for their size, where the function reads a pointer's bounds or checks
+  /// that one is not below them. The names are R's own: they are forgotten
+  /// where R is.
+  void carryBounds(State &St, Reg R, QualType Ty) {
+    if (!ReadsBounds || !Ty->isPointerTypeWithBounds())
+      return;
+    auto &[Offset, Size, Origin] = CarriedBounds[R.Id];
+    if (!Origin)
+      for (unsigned *Name : {&Offset, &Size, &Origin}) {
+        *Name = NumRegs + 1 + NameBlock.size();
+        NameBlock.push_back(~0u);
+      }
+    CarriedSizes[Origin] = Size;
+    const llvm::APInt None(ProofBits, 0), One(ProofBits, 1),
+        Most(ProofBits, SafeCLargestObjectBytes),
+        Least = -llvm::APInt(ProofBits, IndexablePastBytes);
+    PointerValue Start{exactly(None), Least, {}, ScaledTerm{Size, One}, Origin};
+    if (Ty->isBidiIndexablePointerType()) {
+      Start.Offset = {};
+      Start.OffsetTerms = {ScaledTerm{Offset, One}};
+      AddressOffsets.insert(Offset);
+    }
+    Values[R.Id] = std::move(Start);
+    le(St, Term(Least), Term(Size), None);
+    le(St, Term(Size), Term(Most), None);
+  }
   /// The state at the entry. Where the function computes a pointer's bounds, a
   /// parameter that carries its own counts from the start of its bounds: its
   /// offset is how far its address is from there, and its size is theirs.
   State entry() {
     State St;
-    const bool ComputesBounds = llvm::any_of(F.Blocks, [](const Block &B) {
+    ReadsBounds = llvm::any_of(F.Blocks, [](const Block &B) {
       return llvm::any_of(B.Insts, [](const Instruction &I) {
-        return std::holds_alternative<Bound>(I);
+        const auto *C = std::get_if<Check>(&I);
+        return std::holds_alternative<Bound>(I) ||
+               (C && std::holds_alternative<NotBelow>(C->Fact));
       });
     });
-    for (unsigned R = 0; ComputesBounds && R < F.NumParams; ++R) {
-      const auto *Of = dyn_cast<const Decl *>(F.Regs[R].Of);
-      const auto *D = Of ? dyn_cast<ValueDecl>(Of) : nullptr;
-      if (!D || !D->getType()->isPointerTypeWithBounds())
-        continue;
-      auto &[Offset, Size, Origin] = CarriedBounds[R];
-      if (!Origin)
-        for (unsigned *Name : {&Offset, &Size, &Origin}) {
-          *Name = NumRegs + 1 + NameBlock.size();
-          NameBlock.push_back(~0u);
-        }
-      const llvm::APInt None(ProofBits, 0), One(ProofBits, 1);
-      PointerValue Start{
-          exactly(None), None, {}, ScaledTerm{Size, One}, Origin};
-      if (D->getType()->isBidiIndexablePointerType()) {
-        Start.Offset = {};
-        Start.OffsetTerms = {ScaledTerm{Offset, One}};
-        AddressOffsets.insert(Offset);
-      }
-      Values[R] = std::move(Start);
-      le(St, Term(None), Term(Size), None);
-      le(St, Term(Size), Term(llvm::APInt(ProofBits, LargestObjectBytes)),
-         None);
+    for (unsigned R = 0; R < F.NumParams; ++R) {
+      const auto *Of = dyn_cast_if_present<const Decl *>(F.Regs[R].Of);
+      if (const auto *D = Of ? dyn_cast<ValueDecl>(Of) : nullptr)
+        carryBounds(St, Reg{R}, D->getType());
     }
     return St;
   }
@@ -5215,13 +5295,17 @@ private:
     return std::nullopt;
   }
   /// P's offset is how far its address is from where P counts from: it is in
-  /// bounds, so that its address did not wrap, or it is a parameter's own.
+  /// near them, so that its address did not wrap, it is at an end of them, or
+  /// it is where a pointer that carries its bounds is.
   bool isAddressOffset(const State &St, const PointerValue &P) const {
+    if (atStart(P) || (P.SizeTerm && P.OffsetTerms.size() == 1 &&
+                       P.OffsetTerms.front() == *P.SizeTerm))
+      return true;
     if (P.OffsetTerms.size() == 1 && P.OffsetTerms.front().K.isOne())
       if (const auto *V = std::get_if<unsigned>(&P.OffsetTerms.front().T);
           V && AddressOffsets.count(*V))
         return true;
-    return within(St, P, Term(llvm::APInt(ProofBits, 0)));
+    return isNear(St, P);
   }
   /// The values of two pointers that count from one address, each at the
   /// distance its offset says: they are ordered, and as far apart, as their
@@ -5265,7 +5349,9 @@ private:
       Before.C += SO->Shift - AO->Shift;
       At.Size = Start.Size;
       At.SizeTerm = Start.SizeTerm;
-      return provesLinear(*S, Before) && within(*S, At, One);
+      At.MayHoldMore = Start.MayHoldMore;
+      return notBelow(*S, Start) && provesLinear(*S, Before) &&
+             within(*S, At, One);
     });
   }
   /// X K Y, of type Ty, between the integers X and Y, the pointer X and null,
@@ -5340,6 +5426,40 @@ private:
       return Measured{*K + Shift, llvm::APInt(ProofBits, 0)};
     return Measured{*Base, Shift};
   }
+  /// The range of the product Of in St, where it does not wrap in its type.
+  std::optional<Interval> productRange(const State &St,
+                                       const Numbered &Of) const {
+    const std::optional<Interval> Range = typeRange(Ctx, Of.Type);
+    const std::optional<llvm::APInt> L = lo(St, Of.Y), H = hi(St, Of.Y);
+    if (!Range || !L || !H)
+      return std::nullopt;
+    const llvm::APInt &K = std::get<llvm::APInt>(Of.X);
+    if (!fitsFact(K))
+      return std::nullopt;
+    const Interval Is{K * *L, K * *H};
+    if (Is.Lo->slt(*Range->Lo) || Is.Hi->sgt(*Range->Hi))
+      return std::nullopt;
+    return Is;
+  }
+  /// The variables M is a constant step from in St, each with the step.
+  llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2>
+  steps(const State &St, const Measured &M) const {
+    const unsigned V = std::get<unsigned>(M.Base);
+    llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2> Out{{V, M.Shift}};
+    if (!isName(V) && Shifted[V - 1]) {
+      const llvm::APInt &By = Shifted[V - 1]->K;
+      Term From = through(Term(Shifted[V - 1]->Source));
+      if (const auto *W = std::get_if<unsigned>(&From);
+          W && provesLE(St, Term(V), From, By) &&
+          provesLE(St, From, Term(V), -By))
+        Out.push_back({*W, M.Shift + By});
+    }
+    if (auto Of = ConversionsOf.find(V); Of != ConversionsOf.end())
+      for (unsigned W : Of->second)
+        if (equal(St, V, W))
+          Out.push_back({W, M.Shift});
+    return Out;
+  }
   /// X K Y in type Ty as a term St knows plus a constant: from the numbered
   /// term over the operands, or over what each is a constant step from
   /// (Lean's carried_sum, carried_difference).
@@ -5357,6 +5477,13 @@ private:
       }
       unsigned V = std::get<unsigned>(M.Base);
       std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
+      if (auto Op = NumberedOperands.find(V); (!L || !H) &&
+                                              Op != NumberedOperands.end() &&
+                                              Op->second.Kind == Arith::Mul)
+        if (std::optional<Interval> Of = productRange(St, Op->second)) {
+          L = Of->Lo;
+          H = Of->Hi;
+        }
       if (!L || !H || (*L + M.Shift).slt(*Range->Lo) ||
           (*H + M.Shift).sgt(*Range->Hi))
         return std::nullopt;
@@ -5370,35 +5497,38 @@ private:
       return L && H && *L == *H ? std::optional(*L + M.Shift) : std::nullopt;
     };
     const std::optional<llvm::APInt> CX = Constant(X), CY = Constant(Y);
+    if (K == Arith::Mul && (!CX || !fitsFact(*CX)))
+      return std::nullopt;
+    if (CY && K == Arith::Mul)
+      return Fits({*CX * *CY, llvm::APInt(ProofBits, 0)});
     if (CY)
       return Fits({X.Base, K == Arith::Add ? X.Shift + *CY : X.Shift - *CY});
     if (CX && K == Arith::Add)
       return Fits({Y.Base, Y.Shift + *CX});
-    if (CX)
+    if (CX && K != Arith::Mul)
       return std::nullopt;
-    auto Steps = [&](const Measured &M) {
-      const unsigned V = std::get<unsigned>(M.Base);
-      llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2> Out{{V, M.Shift}};
-      if (!isName(V) && Shifted[V - 1]) {
-        const llvm::APInt &By = Shifted[V - 1]->K;
-        Term From = through(Term(Shifted[V - 1]->Source));
-        if (const auto *W = std::get_if<unsigned>(&From);
-            W && provesLE(St, Term(V), From, By) &&
-            provesLE(St, From, Term(V), -By))
-          Out.push_back({*W, M.Shift + By});
-      }
-      if (auto Of = ConversionsOf.find(V); Of != ConversionsOf.end())
-        for (unsigned W : Of->second)
-          if (equal(St, V, W))
-            Out.push_back({W, M.Shift});
-      return Out;
-    };
-    for (const auto &[XV, XBy] : Steps(X))
-      for (const auto &[YV, YBy] : Steps(Y))
+    if (K == Arith::Mul) {
+      for (const auto &[V, By] : steps(St, Y))
+        if (auto It = Numbers.find(numberKey(K, Ty, *CX, V));
+            It != Numbers.end()) {
+          const Measured Is{It->second, *CX * By};
+          const std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
+          auto InRange = [&](const llvm::APInt &At) {
+            return At.sge(*Range->Lo) && At.sle(*Range->Hi);
+          };
+          if (By.isZero() ||
+              (L && H && InRange(*CX * *L) && InRange(*CX * *H) &&
+               InRange(*CX * (*L + By)) && InRange(*CX * (*H + By))))
+            return Is;
+        }
+      return std::nullopt;
+    }
+    for (const auto &[XV, XBy] : steps(St, X))
+      for (const auto &[YV, YBy] : steps(St, Y))
         if (auto It = Numbers.find(numberKey(K, Ty, Term(XV), YV));
             It != Numbers.end()) {
           Measured Is{It->second, K == Arith::Add ? XBy + YBy : XBy - YBy};
-          if (XBy.isZero() && YBy.isZero())
+          if (Is.Shift.isZero())
             return Is;
           if (std::optional<Measured> M = Fits(Is))
             return M;
@@ -5425,7 +5555,7 @@ private:
     }
     if (P.SizeTerm) {
       std::optional<llvm::APInt> L = Least(*P.SizeTerm);
-      P.Size = L && !L->isNegative() ? *L : llvm::APInt(ProofBits, 0);
+      P.Size = L ? *L : -llvm::APInt(ProofBits, IndexablePastBytes);
     }
     return P;
   }
@@ -5585,12 +5715,28 @@ private:
         return false;
     return true;
   }
+  /// What a quotient D's divisor times D is, against what was divided, stated
+  /// in St; false if St becomes contradictory.
+  bool divides(State &St, const Term &D) {
+    const auto *V = std::get_if<unsigned>(&D);
+    if (!V || *V == Zero || isName(*V) || !Quotients[*V - 1])
+      return true;
+    const Quotient &Of = *Quotients[*V - 1];
+    const Term Whole(numbered(Arith::Mul, Of.Type, Of.By, *V));
+    const llvm::APInt None(ProofBits, 0), One(ProofBits, 1);
+    const bool RoundsDown = provesLE(St, Term(None), Of.Divided, None) ||
+                            provesLE(St, Term(One), D, None);
+    return le(St, Whole, Of.Divided, RoundsDown ? None : Of.By - 1) &&
+           le(St, Of.Divided, Whole, Of.By - 1);
+  }
   /// X K Y holds in St, and what it says of the operands of the numbered terms
-  /// that X or Y names, is an operand of, or is bounded against; false if St
-  /// becomes contradictory.
+  /// that X, Y or what one of them is a quotient of names, is an operand of, or
+  /// is bounded against; false if St becomes contradictory.
   bool compare(State &St, Cmp K, const Term &X, const Term &Y,
                const llvm::APInt &By = llvm::APInt(ProofBits, 0)) {
-    if (!order(St, K, X, Y, By))
+    if (!divides(St, X) || !divides(St, Y))
+      return false;
+    if (!order(St, K, X, Y, By) || !divides(St, X) || !divides(St, Y))
       return false;
     llvm::SmallSetVector<unsigned, 8> Touched;
     auto Touch = [&](unsigned V) {
@@ -5601,7 +5747,12 @@ private:
       else if (NumberedOf[V - 1] && equal(St, V, *NumberedOf[V - 1]))
         Touched.insert(*NumberedOf[V - 1]);
     };
-    for (const Term &T : {X, Y}) {
+    llvm::SmallVector<Term, 4> Asked{X, Y};
+    for (const Term &T : {X, Y})
+      if (const auto *V = std::get_if<unsigned>(&T);
+          V && *V != Zero && !isName(*V) && Quotients[*V - 1])
+        Asked.push_back(Quotients[*V - 1]->Divided);
+    for (const Term &T : Asked) {
       const auto *V = std::get_if<unsigned>(&T);
       if (!V || *V == Zero)
         continue;
@@ -5635,6 +5786,18 @@ private:
                      const std::optional<llvm::APInt> &C) {
       return !C || provesLE(St, A, B, *C) || le(St, A, B, *C);
     };
+    if (Op.Kind == Arith::Mul) {
+      const std::optional<Interval> Is = productRange(St, Op);
+      const Term None(llvm::APInt(ProofBits, 0));
+      if (!Is)
+        return true;
+      if (!State(Term(N), None, Is->Hi) || !State(None, Term(N), -*Is->Lo))
+        return false;
+      auto Over = NumberedOver.find(N);
+      return Over == NumberedOver.end() ||
+             llvm::all_of(Over->second,
+                          [&](unsigned M) { return operands(St, M); });
+    }
     auto Below = [](std::optional<llvm::APInt> Least) {
       if (Least)
         Least = -*Least;
@@ -5815,12 +5978,21 @@ private:
         M->erase(K);
     }
   }
+  /// The numbered term a register's value is equal to, else its variable.
+  unsigned numberedAs(const Term &T) const {
+    const unsigned V = std::get<unsigned>(T);
+    if (V == Zero || isName(V) || !NumberedOf[V - 1] ||
+        !equal(*S, V, *NumberedOf[V - 1]))
+      return V;
+    return *NumberedOf[V - 1];
+  }
   void define(Reg R, Value V) {
     Values[R.Id] = std::move(V);
     DefinedIn[R.Id] = Cur;
     Reads[R.Id].reset();
     Converted[R.Id].reset();
     Products[R.Id].reset();
+    Quotients[R.Id].reset();
     NumberedOf[R.Id].reset();
     Address[R.Id] = std::monostate();
   }
@@ -6064,11 +6236,12 @@ private:
     AddressOf At;
     if (const auto *Base = std::get_if<Reg>(&I.LHS);
         K && (*K == Arith::Add || *K == Arith::Sub) && Base && B && B->Lo &&
-        B->Hi && *B->Lo == *B->Hi && B->Lo->abs().ule(LargestObjectBytes)) {
+        B->Hi && *B->Lo == *B->Hi &&
+        B->Lo->abs().ule(SafeCLargestObjectBytes)) {
       int64_t Step = (*K == Arith::Add ? 1 : -1) * B->Lo->getSExtValue();
       auto InAnObject = [](int64_t Offset) {
-        return Offset >= -int64_t(LargestObjectBytes) &&
-               Offset <= int64_t(LargestObjectBytes);
+        return Offset >= -int64_t(SafeCLargestObjectBytes) &&
+               Offset <= int64_t(SafeCLargestObjectBytes);
       };
       if (const auto *Sa = std::get_if<SlotAt>(&Address[Base->Id]);
           Sa && SlotsOf[I.Result.Id].size() == 1) {
@@ -6121,7 +6294,8 @@ private:
                        P->Size,
                        {},
                        P->SizeTerm,
-                       std::nullopt};
+                       std::nullopt,
+                       P->MayHoldMore};
       if (std::optional<Term> Base = term(I.LHS))
         Sum.Origin = originOf(*Base, *P);
       bool StepZero = B->Lo && B->Hi && B->Lo->isZero() && B->Hi->isZero();
@@ -6250,6 +6424,16 @@ private:
       if (Factor && std::holds_alternative<unsigned>(*Factor) && Scale &&
           Scale->isStrictlyPositive())
         Products[I.Result.Id] = Product{*Factor, *Scale, I.Type};
+      if (S && Products[I.Result.Id] && Scale->sgt(1) &&
+          typeRange(Ctx, I.Type)) {
+        const unsigned N =
+            numbered(Arith::Mul, I.Type, *Scale, numberedAs(*Factor));
+        NumberedOf[I.Result.Id] = N;
+        const llvm::APInt Equal(ProofBits, 0);
+        if (!le(*S, Term(I.Result.Id + 1), Term(N), Equal) ||
+            !le(*S, Term(N), Term(I.Result.Id + 1), Equal))
+          S.reset();
+      }
       if (S && Factor && std::holds_alternative<unsigned>(*Factor) && Scale &&
           Scale->sge(1)) {
         unsigned F = std::get<unsigned>(*Factor);
@@ -6281,10 +6465,26 @@ private:
       llvm::APInt ZeroBits(ProofBits, 0);
       Term Least(llvm::APInt(ProofBits, *K == Arith::Div));
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS);
-          X && Y && provesLE(*S, Term(ZeroBits), *X, ZeroBits) &&
-          provesLE(*S, Least, *Y, ZeroBits) &&
-          !le(*S, Term(I.Result.Id + 1), *X, ZeroBits))
-        S.reset();
+          X && Y && provesLE(*S, Least, *Y, ZeroBits)) {
+        const bool RoundsDown = provesLE(*S, Term(ZeroBits), *X, ZeroBits);
+        std::optional<llvm::APInt> By;
+        if (const auto *C = std::get_if<llvm::APInt>(&*Y))
+          By = *K == Arith::Div ? *C
+               : C->ult(Ctx.getIntWidth(I.Type))
+                   ? llvm::APInt(ProofBits, 1).shl(*C)
+                   : ZeroBits;
+        if (RoundsDown && !le(*S, Term(I.Result.Id + 1), *X, ZeroBits)) {
+          S.reset();
+        } else if (By && By->sgt(1) && fitsFact(*By) &&
+                   (RoundsDown || *K == Arith::Div)) {
+          Quotients[I.Result.Id] = Quotient{*X, *By, I.Type};
+          const std::optional<Interval> Range = typeRange(Ctx, I.Type);
+          const Term Result(I.Result.Id + 1), ZeroTerm(ZeroBits);
+          if (!le(*S, Result, ZeroTerm, Range->Hi->sdiv(*By)) ||
+              !le(*S, ZeroTerm, Result, -Range->Lo->sdiv(*By)))
+            S.reset();
+        }
+      }
     }
     if (S && K && *K == Arith::And && typeRange(Ctx, I.Type))
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS); X && Y) {
@@ -6341,13 +6541,7 @@ private:
         const auto *V = T ? std::get_if<unsigned>(&*T) : nullptr;
         if (!V || *V == Zero)
           return std::nullopt;
-        if (!isName(*V))
-          if (const std::optional<unsigned> &N = NumberedOf[*V - 1];
-              N &&
-              provesLE(*S, Term(*V), Term(*N), llvm::APInt(ProofBits, 0)) &&
-              provesLE(*S, Term(*N), Term(*V), llvm::APInt(ProofBits, 0)))
-            return *N;
-        return *V;
+        return numberedAs(*T);
       };
       std::optional<Term> X;
       if (std::optional<Term> T = term(I.LHS);
@@ -6385,7 +6579,9 @@ private:
         S && K && *K == Arith::Div && Bytes && OneAddress[Bytes->Id])
       if (std::optional<Term> Unit = term(I.RHS))
         if (const auto *By = std::get_if<llvm::APInt>(&*Unit))
-          difference(I.Result, I.Type, *OneAddress[Bytes->Id], *By);
+          if (!difference(I.Result, I.Type, *OneAddress[Bytes->Id], *By))
+            difference(*Bytes, I.Type, *OneAddress[Bytes->Id],
+                       llvm::APInt(ProofBits, 1));
     if (!Source || !S)
       return;
     Shift Sh{I.Result.Id + 1, std::get<unsigned>(*Source), Step, I.Type};
@@ -6418,14 +6614,15 @@ private:
     return Out;
   }
   /// Result is the distance in units of Unit bytes of two pointers that count
-  /// from one address: the difference of their offsets.
-  void difference(Reg Result, QualType Ty,
+  /// from one address: the difference of their offsets. False if
+  /// those are not stated as such units.
+  bool difference(Reg Result, QualType Ty,
                   const std::pair<PointerValue, PointerValue> &Of,
                   const llvm::APInt &Unit) {
     std::optional<Measured> X = measured(*S, Of.first, Measure::Offset, Unit),
                             Y = measured(*S, Of.second, Measure::Offset, Unit);
     if (!X || !Y)
-      return;
+      return false;
     const unsigned V = Result.Id + 1;
     llvm::APInt By = X->Shift - Y->Shift;
     const auto *XV = std::get_if<unsigned>(&X->Base);
@@ -6437,10 +6634,10 @@ private:
     if ((Most && !le(*S, Term(V), None, *Most + By)) ||
         (Least && !le(*S, None, Term(V), *Least - By))) {
       S.reset();
-      return;
+      return true;
     }
     if (XV && YV && *XV == *YV)
-      return;
+      return true;
     if (!YV) {
       By -= std::get<llvm::APInt>(Y->Base);
       if (!le(*S, Term(V), X->Base, By) || !le(*S, X->Base, Term(V), -By))
@@ -6450,16 +6647,17 @@ private:
         if (By.isZero())
           Converted[Result.Id] = X->Base;
       }
-      return;
+      return true;
     }
     const unsigned N = numbered(Arith::Sub, Ty, X->Base, *YV);
     LinearSearch Search;
     if (!By.isZero() && !exact(*S, NumberedOperands.find(N)->second, 0, Search))
-      return;
+      return true;
     if (By.isZero())
       NumberedOf[Result.Id] = N;
     if (!le(*S, Term(V), Term(N), By) || !le(*S, Term(N), Term(V), -By))
       S.reset();
+    return true;
   }
   /// Whether D is an End less Offset, or, where Offset is a constant, an End.
   bool isPastEnd(const Term &Offset, unsigned D) const {
@@ -6669,7 +6867,23 @@ private:
     }
     PointerValue At{
         exactly(llvm::APInt(ProofBits, 0)), P->Size, {}, P->SizeTerm, Origin};
-    if (I.Which == BoundOf::Upper) {
+    At.MayHoldMore = P->MayHoldMore;
+    if (I.Which == BoundOf::Lower && F.RaisesLower) {
+      unsigned &Raised = RaisedLower[I.Result.Id];
+      if (!Raised) {
+        Raised = NumRegs + 1 + NameBlock.size();
+        NameBlock.push_back(~0u);
+      }
+      const llvm::APInt None(ProofBits, 0);
+      At.Offset = {};
+      At.OffsetTerms = {ScaledTerm{Raised, llvm::APInt(ProofBits, 1)}};
+      define(I.Result, std::move(At));
+      isAtMostPast(*P, {Term(Raised), None}, IndexablePastBytes);
+      return;
+    }
+    if (I.Which == BoundOf::Upper && P->MayHoldMore)
+      At.Offset = {P->Size, std::nullopt};
+    else if (I.Which == BoundOf::Upper) {
       At.Offset = {P->Size, P->Size};
       if (P->SizeTerm) {
         At.Offset.Hi.reset();
@@ -6687,6 +6901,8 @@ private:
     }
     define(I.Result, {});
     Reads[I.Result.Id] = Held;
+    if (!Held)
+      carryBounds(*S, I.Result, I.Type);
     if (P && !Held && std::holds_alternative<FieldPlace>(*P)) {
       Tracked.insert(I.Result.Id + 1);
       WidestHeld = std::max(WidestHeld, int64_t(sizeOfFixed(Ctx, I.Type)));
@@ -6924,7 +7140,8 @@ private:
   }
   /// Ghost is a new count of bytes of one object.
   void defineCount(unsigned Ghost) {
-    const llvm::APInt Least(ProofBits, 1), Most(ProofBits, LargestObjectBytes);
+    const llvm::APInt Least(ProofBits, 1),
+        Most(ProofBits, SafeCLargestObjectBytes);
     forget({Ghost + 1});
     define(Reg{Ghost}, Interval{Least, Most});
     Tracked.insert(Ghost + 1);
@@ -7012,6 +7229,13 @@ private:
         End = Measured{Term(llvm::APInt(ProofBits, Size->Bytes)), None};
     }
     defineCount(Ghost);
+    if (auto Of = CarriedSizes.find(At->Zero.Origin);
+        Of != CarriedSizes.end() &&
+        (!le(*S, Term(None), At->Offset.Base, At->Offset.Shift) ||
+         !le(*S, E, Term(Of->second), None))) {
+      S.reset();
+      return;
+    }
     if (!le(*S, At->Offset.Base, E, -(At->Offset.Shift + One)) ||
         (End && !le(*S, E, End->Base, End->Shift))) {
       S.reset();
@@ -7163,6 +7387,10 @@ private:
     for (const Reach &E : reachesOf(I))
       apply(E);
     define(I.Result, {});
+    if (const auto *Of =
+            dyn_cast_if_present<const Stmt *>(F.Regs[I.Result.Id].Of))
+      if (const auto *Made = dyn_cast<CallExpr>(Of))
+        carryBounds(*S, I.Result, Made->getType());
     if (!I.Kept.empty() && I.Kept.front() == ArgAddress::Returned)
       ReturnedFrom.insert_or_assign(I.Result.Id, I.Args.front());
   }
@@ -7187,6 +7415,11 @@ private:
       holdsZeroFrom(T->Pointer, Ghosts.at(&Fact));
       return;
     }
+    if (const auto *B = std::get_if<NotBelow>(&Fact)) {
+      if (const auto Is = offsetOf(B->Pointer))
+        isAtMostPast(Is->first, Is->second, IndexablePastBytes);
+      return;
+    }
     if (const auto *B = std::get_if<InBounds>(&Fact)) {
       std::optional<Term> T = term(B->Pointer);
       if (const auto *Var = T ? std::get_if<unsigned>(&*T) : nullptr;
@@ -7194,6 +7427,8 @@ private:
         if (!notZero(*S, *Var))
           S.reset();
       }
+      if (carriedHolds(*B))
+        return;
       if (std::optional<PointerValue> P = assumedBounds(B->Pointer, B->Size))
         Values[std::get<Reg>(B->Pointer).Id] = std::move(*P);
       else
@@ -7285,6 +7520,61 @@ private:
       return PointerValue{
           exactly(llvm::APInt(ProofBits, 0)), *Count->Lo, {}, ScaledTerm{Size}};
     return std::nullopt;
+  }
+  /// The same rule for a pointer that carries its bounds and a constant size:
+  /// it states where the pointer is in them. False where the rule does not
+  /// apply.
+  bool carriedHolds(const InBounds &B) {
+    const std::optional<Term> P = term(B.Pointer), N = term(B.Size);
+    const auto *Bytes = N ? std::get_if<llvm::APInt>(&*N) : nullptr;
+    const std::optional<Position> At =
+        S && P && Bytes ? positionOf(*S, *P) : std::nullopt;
+    const auto Of =
+        At ? CarriedSizes.find(At->Zero.Origin) : CarriedSizes.end();
+    if (Of == CarriedSizes.end())
+      return false;
+    if (!le(*S, Term(llvm::APInt(ProofBits, 0)), At->Offset.Base,
+            At->Offset.Shift) ||
+        !le(*S, At->Offset.Base, Term(Of->second),
+            -(At->Offset.Shift + *Bytes)))
+      S.reset();
+    return true;
+  }
+  /// P is where a check lets a step or a conversion take an __indexable
+  /// pointer: not below its bounds, and near their end.
+  bool lands(const PointerValue &P) const {
+    return notBelow(*S, P) && isPastBy(*S, P, IndexablePastBytes);
+  }
+  /// At, the offset of a pointer with the bounds P, is not below them, nor more
+  /// than Past bytes past their end.
+  void isAtMostPast(const PointerValue &P, const Measured &At,
+                    std::optional<uint64_t> Past) {
+    const llvm::APInt None(ProofBits, 0), One(ProofBits, 1),
+        Largest(ProofBits, SafeCLargestObjectBytes);
+    if (!le(*S, Term(None), At.Base, At.Shift)) {
+      S.reset();
+      return;
+    }
+    if (!Past)
+      return;
+    const llvm::APInt Most(ProofBits, *Past);
+    const std::optional<Measured> Size =
+        P.MayHoldMore ? std::nullopt : measured(*S, P, Measure::Size, One);
+    if (!le(*S, At.Base, Term(None), Largest + Most - At.Shift) ||
+        (Size && !le(*S, At.Base, Size->Base, Size->Shift - At.Shift + Most)))
+      S.reset();
+  }
+  /// A pointer's own bounds and offset, where its value states them.
+  std::optional<std::pair<PointerValue, Measured>>
+  offsetOf(const Operand &Pointer) const {
+    const Value V = value(Pointer);
+    const auto *P = std::get_if<PointerValue>(&V);
+    const std::optional<Measured> At =
+        S && P ? measured(*S, *P, Measure::Offset, llvm::APInt(ProofBits, 1))
+               : std::nullopt;
+    if (!At)
+      return std::nullopt;
+    return std::pair(*P, *At);
   }
   /// The same rule for a pointer whose term is not its own register (a load
   /// of a held cell, or an unchanged narrow of one): the state records that
@@ -7436,8 +7726,13 @@ private:
     if (S) {
       llvm::SmallVector<unsigned, 32> Defined;
       for (const Instruction &I : F.Blocks[B].Insts)
-        if (std::optional<Reg> R = result(I))
+        if (std::optional<Reg> R = result(I)) {
           Defined.push_back(R->Id + 1);
+          if (auto Of = CarriedBounds.find(R->Id); Of != CarriedBounds.end())
+            Defined.append(Of->second.begin(), Of->second.end());
+          if (auto Of = RaisedLower.find(R->Id); Of != RaisedLower.end())
+            Defined.push_back(Of->second);
+        }
       forget(Defined);
     }
     Pending.clear();
@@ -7565,6 +7860,9 @@ private:
   /// than each (static-bounds.md, Loops); an equality states both orders.
   void addThresholds(Cmp K, const Term &X, const Term &Y,
                      const llvm::APInt &By = llvm::APInt(ProofBits, 0)) {
+    for (const Term &T : {X, Y})
+      if (const auto *V = std::get_if<unsigned>(&T))
+        ComparedNames.insert(*V);
     auto Base = [&](Term T) -> std::pair<Term, llvm::APInt> {
       const auto *V = std::get_if<unsigned>(&T);
       if (V && *V != Zero && !isName(*V) && Shifted[*V - 1])
@@ -7696,9 +7994,10 @@ private:
   }
 
   /// The variables a block entered from Arms can still read: its live
-  /// registers, what Arms' cells and conditional facts hold, and each variable
-  /// that states one of these. The key of a set in Where is none by itself: no
-  /// test can reach the set of a value that nothing else reads.
+  /// registers, what Arms' cells and conditional facts hold, each variable that
+  /// states one of these, and each product that is a lower bound of one. The
+  /// key of a set in Where is none by itself: no test can reach the set of a
+  /// value that nothing else reads.
   llvm::DenseSet<unsigned> readable(unsigned B,
                                     llvm::ArrayRef<const State *> Arms) const {
     llvm::DenseSet<unsigned> Out;
@@ -7719,6 +8018,11 @@ private:
     };
     for (unsigned R : LiveIn[B])
       Add(R + 1);
+    llvm::SmallDenseMap<unsigned, llvm::SmallVector<unsigned, 1>, 4> AtLeast;
+    for (const auto &[Key, C] : Arms[0]->Bounds)
+      if (auto It = NumberedOperands.find(factLeft(Key));
+          It != NumberedOperands.end() && It->second.Kind == Arith::Mul)
+        AtLeast[factRight(Key)].push_back(factLeft(Key));
     for (const State *A : Arms) {
       for (const auto &Held : A->Cells)
         if (isLive(B, Held.first))
@@ -7768,6 +8072,9 @@ private:
             Add(G);
         }
       }
+      if (auto It = AtLeast.find(V); It != AtLeast.end())
+        for (unsigned N : It->second)
+          Add(N);
       if (auto It = NumberedOperands.find(V); It != NumberedOperands.end()) {
         AddTerm(It->second.X);
         Add(It->second.Y);
@@ -7908,7 +8215,7 @@ private:
     auto Carry = [&](const Numbered &Of, const Phi *X, const Phi *Y) {
       Term XT = X ? Term(X->Name) : Of.X;
       unsigned YV = Y ? Y->Name : Of.Y;
-      if (!std::holds_alternative<unsigned>(XT))
+      if (std::holds_alternative<unsigned>(XT) == (Of.Kind == Arith::Mul))
         return;
       unsigned T = numbered(Of.Kind, Of.Type, XT, YV);
       if (!Tried.insert(T).second)
@@ -7953,6 +8260,10 @@ private:
           const Numbered Of = NumberedOperands.find(N)->second;
           if (Of.X == Term(Of.Y))
             continue;
+          if (Of.Kind == Arith::Mul) {
+            Carry(Of, nullptr, &P);
+            continue;
+          }
           const bool Left = Of.X == Term(W);
           const Term Other = Left ? Term(Of.Y) : Of.X;
           auto With = [&](const Phi *Q) {
@@ -7989,6 +8300,10 @@ private:
         if (E && Below.insert(K).second)
           Paired.insert(K);
       }
+      if (Named->Origin && CarriedSizes.contains(*Named->Origin))
+        addThreshold(
+            factKey(std::get<unsigned>(Offset.T), Zero),
+            llvm::APInt(ProofBits, SafeCLargestObjectBytes).sdiv(Offset.K));
       std::optional<Measured> Size =
           measured(*Arms[0], *Named, Measure::Size, Offset.K);
       if (!Size)
@@ -7996,10 +8311,202 @@ private:
       const unsigned O = std::get<unsigned>(Offset.T);
       const auto *Of = std::get_if<unsigned>(&Size->Base);
       const uint64_t K = factKey(O, Of ? *Of : Zero);
-      addThreshold(K, Of ? Size->Shift : std::get<llvm::APInt>(Size->Base));
+      const llvm::APInt Limit =
+          Of ? Size->Shift : std::get<llvm::APInt>(Size->Base);
+      addThreshold(K, Limit);
+      if (Named->Origin && CarriedSizes.contains(*Named->Origin)) {
+        const llvm::APInt Past(ProofBits, IndexablePastBytes);
+        addThreshold(K, Limit + Past.sdiv(Offset.K));
+      }
       if (Of && Below.insert(K).second)
         Paired.insert(K);
     }
+    auto StepOf = [&](const Phi &P, unsigned I) -> std::optional<llvm::APInt> {
+      if (std::holds_alternative<unsigned>(P.Held[I]))
+        for (const auto &[V, By] : steps(*Arms[I], {P.Held[I], P.Shift[I]}))
+          if (V == P.Name && !By.isZero())
+            return By;
+      return std::nullopt;
+    };
+    struct Guess {
+      unsigned X, Y;
+      llvm::APInt By;
+    };
+    llvm::SmallVector<Guess, 2> Guesses;
+    auto Scale = [&](const Phi &Counter,
+                     const llvm::APInt &K) -> std::optional<Phi> {
+      if (K.isOne())
+        return Counter;
+      const QualType Ty = Ctx.getPointerDiffType();
+      Phi Scaled{numbered(Arith::Mul, Ty, K, Counter.Name), {}, {}};
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        std::optional<Measured> Is =
+            carried(*Arms[I], Arith::Mul, Ty, {K, NoShift},
+                    {Counter.Held[I], Counter.Shift[I]});
+        if (!Is)
+          return std::nullopt;
+        Scaled.Held.push_back(Is->Base);
+        Scaled.Shift.push_back(Is->Shift);
+      }
+      if (Tried.insert(Scaled.Name).second)
+        Sums.push_back(Scaled);
+      return Scaled;
+    };
+    auto Lost = [&](unsigned X, unsigned Y) {
+      return Guessed.contains(factKey(X, Y)) && In[B] &&
+             (!boundOf(In[B]->Bounds, X, Y) || !boundOf(In[B]->Bounds, Y, X));
+    };
+    auto Balance = [&](const Phi &P, const Phi &Counter, const llvm::APInt &K,
+                       const llvm::APInt &Fall) {
+      const QualType Ty = Ctx.getPointerDiffType();
+      if (!K.isOne())
+        for (unsigned I = 0; I < Arms.size(); ++I)
+          if (!StepOf(Counter, I) &&
+              std::holds_alternative<unsigned>(Counter.Held[I]))
+            numbered(Arith::Mul, Ty, K,
+                     steps(*Arms[I], {Counter.Held[I], Counter.Shift[I]})
+                         .back()
+                         .first);
+      const std::optional<Phi> Scaled = Scale(Counter, K);
+      if (!Scaled)
+        return;
+      const unsigned T = numbered(Arith::Add, Ty, Term(P.Name), Scaled->Name);
+      Carry(NumberedOperands.find(T)->second, &P, &*Scaled);
+      if (Sums.empty() || Sums.back().Name != T)
+        return;
+      const Phi &Sum = Sums.back();
+      std::optional<Measured> Start;
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        if (Sum.Held[I] == Term(T))
+          continue;
+        if (Start &&
+            (Start->Base != Sum.Held[I] || Start->Shift != Sum.Shift[I]))
+          return;
+        Start = Measured{Sum.Held[I], Sum.Shift[I]};
+      }
+      if (!Start)
+        return;
+      const auto *Of = std::get_if<unsigned>(&Start->Base);
+      const unsigned W = Of ? *Of : Zero;
+      if (Lost(T, W)) {
+        Unrelated.insert(factKey(P.Name, Counter.Name));
+        Sums.pop_back();
+        return;
+      }
+      if (!llvm::is_contained(Balanced[P.Name], T))
+        Balanced[P.Name].push_back(T);
+      const llvm::APInt By =
+          Of ? Start->Shift : std::get<llvm::APInt>(Start->Base) + Start->Shift;
+      if (!fitsFact(By))
+        return;
+      if (auto Op = NumberedOperands.find(W);
+          Op != NumberedOperands.end() && Op->second.Kind == Arith::Mul)
+        StartsFrom[B].insert(W);
+      const llvm::APInt Ahead = K * Fall;
+      addThreshold(factKey(T, W), By);
+      addThreshold(factKey(W, T), -By);
+      addThreshold(factKey(P.Name, T), Ahead);
+      if (Of && IsRead(W))
+        for (uint64_t Key : {factKey(T, W), factKey(W, T)})
+          Paired.insert(Key);
+      if (Guessed.insert(factKey(T, W)).second) {
+        Guesses.push_back({T, W, By});
+        Guesses.push_back({W, T, -By});
+        Guesses.push_back({P.Name, T, Ahead});
+      }
+    };
+    auto Relate = [&](const Phi &P, const Phi &Counter, bool Falls) {
+      if (Unrelated.count(factKey(P.Name, Counter.Name)))
+        return false;
+      std::optional<llvm::APInt> K, Step, From;
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        const std::optional<llvm::APInt> By = StepOf(P, I),
+                                         One = StepOf(Counter, I);
+        if (!By || !One)
+          continue;
+        if (!By->srem(*One).isZero() || (K && *K != By->sdiv(*One)))
+          return false;
+        K = By->sdiv(*One);
+        if (!Step || Step->abs().slt(One->abs()))
+          Step = One;
+      }
+      if (!K || K->isZero() || K->isOne())
+        return false;
+      if (K->isNegative() != Falls)
+        return false;
+      if (Falls) {
+        if (IntegerNames.count(P.Name))
+          return false;
+        Balance(P, Counter, -*K, Step->abs());
+        return true;
+      }
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        if (StepOf(P, I) && StepOf(Counter, I))
+          continue;
+        const auto *X = std::get_if<llvm::APInt>(&P.Held[I]),
+                   *Y = std::get_if<llvm::APInt>(&Counter.Held[I]);
+        if (!X || !Y)
+          return false;
+        const llvm::APInt Is = *X + P.Shift[I] - *K * (*Y + Counter.Shift[I]);
+        if (From && *From != Is)
+          return false;
+        From = Is;
+      }
+      if (!From || !fitsFact(*From))
+        return false;
+      const std::optional<Phi> Is = Scale(Counter, *K);
+      if (!Is)
+        return false;
+      const Phi &Scaled = *Is;
+      if (Lost(P.Name, Scaled.Name)) {
+        Unrelated.insert(factKey(P.Name, Counter.Name));
+        return false;
+      }
+      for (uint64_t Key :
+           {factKey(P.Name, Scaled.Name), factKey(Scaled.Name, P.Name)}) {
+        addThreshold(Key, NoShift);
+        Below.insert(Key);
+        Paired.insert(Key);
+      }
+      if (Guessed.insert(factKey(P.Name, Scaled.Name)).second) {
+        Guesses.push_back({P.Name, Scaled.Name, *From});
+        Guesses.push_back({Scaled.Name, P.Name, -*From});
+      }
+      return true;
+    };
+    llvm::SmallVector<std::pair<llvm::APInt, const Phi *>, 4> Counters;
+    for (const Phi &Counter : Phis)
+      if (IntegerNames.count(Counter.Name))
+        for (unsigned I = 0; I < Arms.size(); ++I)
+          if (const std::optional<llvm::APInt> By = StepOf(Counter, I)) {
+            Counters.push_back({By->abs(), &Counter});
+            break;
+          }
+    auto Sorted = [&](bool Largest) {
+      auto By = Counters;
+      llvm::stable_sort(By, [&](const auto &X, const auto &Y) {
+        const bool XCompared = ComparedNames.count(X.second->Name),
+                   YCompared = ComparedNames.count(Y.second->Name);
+        if (XCompared != YCompared)
+          return XCompared;
+        return Largest ? X.first.ugt(Y.first) : X.first.ult(Y.first);
+      });
+      return By;
+    };
+    const auto Smallest = Sorted(false), Largest = Sorted(true);
+    for (const auto *Of : {&Measures, &Phis})
+      for (const Phi &P : *Of)
+        if (Of == &Measures || IntegerNames.count(P.Name))
+          for (bool Falls : {false, true}) {
+            const Phi *Found = nullptr;
+            for (const auto *Order : {&Smallest, &Largest})
+              for (const auto &[By, Counter] : *Order)
+                if (Counter != Found && P.Name != Counter->Name &&
+                    Relate(P, *Counter, Falls)) {
+                  Found = Counter;
+                  break;
+                }
+          }
     for (const auto &[Y, X] : Subtracted) {
       auto AtY = J.Cells.find(Y), AtX = J.Cells.find(X);
       if (AtY == J.Cells.end() || AtX == J.Cells.end())
@@ -8492,6 +8999,9 @@ private:
             return llvm::is_contained(A->Guarded, G);
           }))
         J.Guarded.push_back(G);
+    boundProducts(J, B);
+    for (const Guess &G : Guesses)
+      le(J, G.X, G.Y, G.By);
     return J;
   }
 
@@ -8533,7 +9043,9 @@ private:
       P.Origin = originOf(T, P);
       Pointers.push_back({St, P});
       if (!H) {
-        H = PointerValue{P.Offset, P.Size, {}, std::nullopt, std::nullopt};
+        H = PointerValue{P.Offset,     P.Size,
+                         {},           std::nullopt,
+                         std::nullopt, P.MayHoldMore || P.SizeTerm};
         continue;
       }
       auto Low = [](const std::optional<llvm::APInt> &A,
@@ -8546,6 +9058,7 @@ private:
       };
       H->Offset = Interval{Low(H->Offset.Lo, P.Offset.Lo),
                            High(H->Offset.Hi, P.Offset.Hi)};
+      H->MayHoldMore |= P.MayHoldMore || P.SizeTerm || P.Size != H->Size;
       if (P.Size.slt(H->Size))
         H->Size = P.Size;
     }
@@ -8569,9 +9082,9 @@ private:
         H->Origin = joinedOrigin(NameBlock[N - NumRegs - 1], Of);
       }
     }
-    auto Names = [&](Measure M) {
+    auto Names = [&](Measure M, const llvm::APInt &By) {
       return !MayBeNull && llvm::all_of(Pointers, [&](const auto &P) {
-        return measured(*P.first, P.second, M, Unit).has_value();
+        return measured(*P.first, P.second, M, By).has_value();
       });
     };
     const PointerValue &First = Pointers.front().second;
@@ -8584,7 +9097,7 @@ private:
         !(First.SizeTerm &&
           isNameOf(NameBlock[N - NumRegs - 1], First.SizeTerm->T)))
       H->SizeTerm = First.SizeTerm;
-    else if (Names(Measure::Size)) {
+    else if (Names(Measure::Size, Unit)) {
       const bool First = !MeasureIds.count({N, Measure::Size});
       const unsigned Size = measureName(N, Measure::Size);
       H->SizeTerm = ScaledTerm{Size, Unit};
@@ -8595,10 +9108,18 @@ private:
             addThreshold(factKey(Zero, Size), -(*Least + Is.Shift));
       }
     }
+    if (H->SizeTerm)
+      H->MayHoldMore = llvm::any_of(
+          Pointers, [](const auto &P) { return P.second.MayHoldMore; });
+    const llvm::APInt OffsetUnit =
+        H->Origin && CarriedSizes.contains(*H->Origin)
+            ? llvm::APInt(ProofBits, 1)
+            : Unit;
     bool Exact = H->Offset.Lo && H->Offset.Hi && *H->Offset.Lo == *H->Offset.Hi;
     if ((!Exact || MeasureIds.count({N, Measure::Offset})) &&
-        Names(Measure::Offset))
-      H->OffsetTerms = {ScaledTerm{measureName(N, Measure::Offset), Unit}};
+        Names(Measure::Offset, OffsetUnit))
+      H->OffsetTerms = {
+          ScaledTerm{measureName(N, Measure::Offset), OffsetUnit}};
     if (MayBeNull)
       return Value(
           MaybeNull{std::move(*H), {N}, exactly(llvm::APInt(ProofBits, 0))});
@@ -8662,12 +9183,15 @@ private:
         NewP = &NewM->Bounds;
       if (HeldP && NewP && It->second.index() == Hull->index() &&
           Follows(*HeldP, *NewP)) {
-        if (Same(*HeldP, *NewP) && !(NewP->SizeTerm && !HeldP->SizeTerm &&
-                                     Named(*NewP->SizeTerm, Measure::Size)))
+        if (Same(*HeldP, *NewP) && HeldP->MayHoldMore >= NewP->MayHoldMore &&
+            !(NewP->SizeTerm && !HeldP->SizeTerm &&
+              Named(*NewP->SizeTerm, Measure::Size)))
           return;
         if (!HeldP->SizeTerm && NewP->SizeTerm &&
-            !Named(*NewP->SizeTerm, Measure::Size))
+            !Named(*NewP->SizeTerm, Measure::Size)) {
           NewP->SizeTerm.reset();
+          NewP->MayHoldMore = true;
+        }
         if (HeldP->Origin != NewP->Origin && !MoreArms(*HeldP, *NewP))
           NewP->Origin.reset();
         const std::optional<State> &Before = In[NameBlock[N - NumRegs - 1]];
@@ -8729,12 +9253,13 @@ private:
       for (auto &[K, C] : Now) {
         std::optional<FactBound> Bound =
             boundOf(Was, factLeft(K), factRight(K));
+        if ((!Bound || (C.slt(*Bound) && Dropped[B].contains(K))) &&
+            Thresholds.count(K) && Entered[B].insert(K).second)
+          continue;
         if (Bound && C.sle(*Bound)) {
           C = *Bound;
           continue;
         }
-        if (!Bound && Thresholds.count(K) && Entered[B].insert(K).second)
-          continue;
         std::optional<FactBound> Next;
         if (!Bound && factLeft(K) != Zero && factRight(K) != Zero &&
             (WasConstant.count(factLeft(K)) ||
@@ -8756,8 +9281,10 @@ private:
         else
           Gone.push_back(K);
       }
-      for (uint64_t K : Gone)
+      for (uint64_t K : Gone) {
         Now.erase(K);
+        Dropped[B].try_emplace(K, 0);
+      }
       closeFacts(Now);
       for (uint64_t K : Gone)
         if (Now.count(K) && ++Dropped[B][K] > MaxRestated)
@@ -8794,7 +9321,30 @@ private:
     llvm::erase_if(New.Guarded, [&](const GuardedLE &G) {
       return !llvm::is_contained(Before.Guarded, G);
     });
+    boundProducts(New, B);
     return New;
+  }
+  /// States in St the range of each product of a name of B, and of each that a
+  /// balanced sum of B starts from, that does not wrap.
+  void boundProducts(State &St, unsigned B) {
+    llvm::SmallSetVector<unsigned, 4> Products;
+    for (const auto &[At, Held] : St.Cells)
+      if (isNameOf(B, Held))
+        if (auto Over = NumberedOver.find(std::get<unsigned>(Held));
+            Over != NumberedOver.end())
+          Products.insert(Over->second.begin(), Over->second.end());
+    if (auto Starts = StartsFrom.find(B); Starts != StartsFrom.end())
+      Products.insert(Starts->second.begin(), Starts->second.end());
+    const llvm::APInt None(ProofBits, 0);
+    for (unsigned N : Products) {
+      const Numbered &Of = NumberedOperands.find(N)->second;
+      if (Of.Kind != Arith::Mul)
+        continue;
+      if (const std::optional<Interval> Is = productRange(St, Of)) {
+        le(St, Term(N), Term(None), *Is->Hi);
+        le(St, Term(None), Term(N), -*Is->Lo);
+      }
+    }
   }
   /// The measures N's value names, each with T's as its operand in St.
   llvm::SmallVector<std::pair<unsigned, Measured>, 2>
@@ -8855,6 +9405,19 @@ private:
     return Count && Count->Lo && !Count->Lo->isNegative() && notBelow(St, P) &&
            notPast(St, P, N, *Count);
   }
+  /// P is at or after the lower end of its bounds in St, and no further past
+  /// either end than an address that did not wrap.
+  bool isNear(const State &St, const PointerValue &P) const {
+    return notBelow(St, P) &&
+           ((P.Offset.Hi &&
+             P.Offset.Hi->sle(llvm::APInt(ProofBits, NearPastBytes))) ||
+            isPastBy(St, P, NearPastBytes));
+  }
+  /// P is at most Bytes bytes past the upper end of its bounds in St.
+  bool isPastBy(const State &St, const PointerValue &P, uint64_t Bytes) const {
+    const llvm::APInt Past = -llvm::APInt(ProofBits, Bytes);
+    return notPast(St, P, Term(Past), exactly(Past));
+  }
   /// P is at or after the lower end of its bounds in St.
   bool notBelow(const State &St, const PointerValue &P) const {
     if (P.Offset.Lo && !P.Offset.Lo->isNegative())
@@ -8908,6 +9471,15 @@ private:
       return false;
     return provesLinear(St, L);
   }
+  /// L with K times the mathematical result of N's operation added.
+  static void expand(Linear &L, const Numbered &N, const llvm::APInt &K) {
+    if (N.Kind == Arith::Mul) {
+      L.add(N.Y, K * std::get<llvm::APInt>(N.X));
+      return;
+    }
+    L.add(N.X, K);
+    L.add(N.Y, N.Kind == Arith::Add ? K : -K);
+  }
   /// N's operation does not wrap in its type in St, by two linear proofs
   /// that its mathematical result lies in the type's range.
   bool exact(const State &St, const Numbered &N, unsigned Left,
@@ -8916,13 +9488,10 @@ private:
     if (!Range || !Range->Lo || !Range->Hi)
       return false;
     llvm::APInt One(ProofBits, 1);
-    llvm::APInt Sign = N.Kind == Arith::Add ? One : -One;
     Linear Above, Below;
-    Above.add(N.X, One);
-    Above.add(N.Y, Sign);
+    expand(Above, N, One);
     Above.C -= *Range->Hi;
-    Below.add(N.X, -One);
-    Below.add(N.Y, -Sign);
+    expand(Below, N, -One);
     Below.C += *Range->Lo;
     return searchLinear(St, Below, Left, Search) &&
            searchLinear(St, Above, Left, Search);
@@ -8968,14 +9537,34 @@ private:
   /// the step limit grows from 1 to LinearBudget.
   bool provesLinear(const State &St, const Linear &L) const {
     LinearSearch Search;
+    std::optional<llvm::hash_code> Asked;
     for (unsigned Left = 1; Left <= Steps && Search.Fuel; ++Left) {
+      if (!Asked && LinearFuel - Search.Fuel >= RepeatedFuel) {
+        Asked = askedOf(St, L);
+        if (FailedLinear.count(*Asked))
+          return false;
+      }
       Search.Cut = false;
       if (searchLinear(St, L, Left, Search))
         return true;
       if (!Search.Cut)
-        return false;
+        break;
     }
+    if (Asked)
+      FailedLinear.insert(*Asked);
     return false;
+  }
+  /// What a search for L <= 0 in St starts from: the terms with their
+  /// intervals, the facts, and the number of numbered terms.
+  llvm::hash_code askedOf(const State &St, const Linear &L) const {
+    uint64_t Facts = 0;
+    for (const auto &[Key, D] : St.Bounds)
+      Facts += llvm::hash_combine(Key, llvm::APInt(D));
+    llvm::hash_code Of =
+        llvm::hash_combine(Facts, L.C, NumberedOperands.size(), Steps);
+    for (const auto &[V, K] : L.T)
+      Of = llvm::hash_combine(Of, V, K, lo(St, V), hi(St, V));
+    return Of;
   }
   /// One pass of provesLinear's search, with Left steps left.
   bool searchLinear(const State &St, const Linear &L, unsigned Left,
@@ -9026,14 +9615,14 @@ private:
         Search.Exact.insert(V);
         Linear R = L;
         R.add(V, -K);
-        R.add(It->second.X, K);
-        R.add(It->second.Y, It->second.Kind == Arith::Add ? K : -K);
+        expand(R, It->second, K);
         if (searchLinear(St, R, Left - 1, Search))
           return true;
       }
       if (V != Zero && !isName(V) && Shifted[V - 1] &&
-          !provesLE(St, Term(V), Term(Shifted[V - 1]->Source),
-                    Shifted[V - 1]->K) &&
+          (exactProduct(St, Term(Shifted[V - 1]->Source)) ||
+           !provesLE(St, Term(V), Term(Shifted[V - 1]->Source),
+                     Shifted[V - 1]->K)) &&
           keepsRange(St, *Shifted[V - 1])) {
         Linear R = L;
         R.add(V, -K);
@@ -9042,6 +9631,18 @@ private:
         if (searchLinear(St, R, Left - 1, Search))
           return true;
       }
+      if (auto Of = Balanced.find(V); Of != Balanced.end())
+        for (unsigned T : Of->second) {
+          const Numbered &Sum = NumberedOperands.find(T)->second;
+          if (!L.coef(T).isZero() || !exact(St, Sum, Left - 1, Search))
+            continue;
+          Linear R = L;
+          R.add(V, -K);
+          R.add(T, K);
+          R.add(Sum.Y, -K);
+          if (searchLinear(St, R, Left - 1, Search))
+            return true;
+        }
       if (const Product *P = exactProduct(St, Term(V))) {
         Linear R = L;
         R.add(V, -K);
@@ -9153,6 +9754,13 @@ private:
            provesLE(St, None, Term(Z.Result),
                     Z.Kind == Cmp::Eq ? None - One : None);
   }
+  /// A check or an assume showed that Pointer is null or has Bytes bytes.
+  bool holdsSized(const Operand &Pointer, const Term &Bytes) const {
+    const std::optional<Term> P = term(Pointer);
+    const auto *V = P ? std::get_if<unsigned>(&*P) : nullptr;
+    const auto Held = V ? S->SizedBy.find(*V) : S->SizedBy.end();
+    return Held != S->SizedBy.end() && Held->second == Bytes;
+  }
   bool proves(const Cond &C) const {
     if (const InBounds *B = boundsOrNull(C)) {
       Value P = value(B->Pointer);
@@ -9167,7 +9775,7 @@ private:
       if (M && !M->nullOrInBounds())
         return false;
       const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
-      return Ptr && within(*S, *Ptr, *N);
+      return Ptr && (holdsSized(B->Pointer, *N) || within(*S, *Ptr, *N));
     }
     if (const auto *B = std::get_if<NotBelow>(&C)) {
       Value P = value(B->Pointer);
@@ -9175,8 +9783,9 @@ private:
         return Null->Lo && Null->Hi && Null->Lo->isZero() && Null->Hi->isZero();
       const auto *M = std::get_if<MaybeNull>(&P);
       const auto *Ptr = M ? &M->Bounds : std::get_if<PointerValue>(&P);
-      return Ptr && (!M || M->nullOrInBounds()) && Ptr->Offset.Lo &&
-             !Ptr->Offset.Lo->isNegative();
+      if (!Ptr || (M && !M->nullOrInBounds()))
+        return false;
+      return S && lands(*Ptr);
     }
     if (const auto *R = std::get_if<HasRoom>(&C)) {
       Value P = value(R->Pointer);
@@ -9190,8 +9799,12 @@ private:
     if (const auto *B = std::get_if<InBounds>(&C)) {
       Value P = value(B->Pointer);
       const auto *Ptr = std::get_if<PointerValue>(&P);
-      std::optional<Term> N = term(B->Size);
-      return Ptr && N && S && within(*S, *Ptr, *N);
+      const std::optional<Term> N = term(B->Size), At = term(B->Pointer);
+      if (!Ptr || !N || !At || !S)
+        return false;
+      const auto *V = std::get_if<unsigned>(&*At);
+      return (V && S->NotZero.count(*V) && holdsSized(B->Pointer, *N)) ||
+             within(*S, *Ptr, *N);
     }
     if (const auto *G = std::get_if<When>(&C)) {
       Compare Off = std::holds_alternative<NonNull>(G->Test)
@@ -9334,6 +9947,10 @@ private:
                  !measure(N, Measure::Offset, Named->OffsetTerms[0], *Is)) {
         return false;
       }
+      if (!Named->MayHoldMore &&
+          (Is->MayHoldMore ||
+           (!Named->SizeTerm && (Is->SizeTerm || Is->Size != Named->Size))))
+        return false;
       if (!Named->SizeTerm
               ? Is->Size.slt(Named->Size)
               : !(Is->SizeTerm == Named->SizeTerm &&
@@ -9437,6 +10054,11 @@ private:
       return Sum;
     }
     static Linear sum(Arith Kind, Linear X, const Linear &Y) {
+      if (Kind == Arith::Mul) {
+        Linear Product;
+        addTo(Product, Y, X.C);
+        return Product;
+      }
       addTo(X, Y, llvm::APInt(ProofBits, Kind == Arith::Add ? 1 : -1, true));
       return X;
     }

@@ -103,7 +103,6 @@ int first_overwritten(void) {
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 
@@ -119,7 +118,6 @@ int last_overwritten(void) {
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 
@@ -131,7 +129,6 @@ int written_by_call(int c) {
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 
@@ -145,7 +142,6 @@ int written_anywhere(int c, int i) {
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 
@@ -157,7 +153,6 @@ int second_overwritten(char *__counted_by(n) s, int n) _Pre(_Terminated(s)) {
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 
@@ -171,7 +166,6 @@ int written_through_another(char *__bidi_indexable s, char *__bidi_indexable t)
   // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   while (*p)
     p++;
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '*p' is in bounds
   return *p;
 }
 

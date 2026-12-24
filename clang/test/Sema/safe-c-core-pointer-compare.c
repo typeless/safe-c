@@ -62,8 +62,16 @@ int walk_to_upper(char *__bidi_indexable p) {
 
 int from_lower(char *__bidi_indexable p) {
   p = LO(p);
+  if (p >= UP(p))
+    return 0;
+  return p[0];
+}
+
+int from_lower_past_upper(char *__bidi_indexable p) {
+  p = LO(p);
   if (p == UP(p))
     return 0;
+  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'p[0]' is in bounds
   return p[0];
 }
 

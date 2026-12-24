@@ -12,7 +12,7 @@
 int *__indexable step_up(int *__indexable p, int i) {
   if (i < 0)
     return p;
-  p += i;
+  p += i; // expected-error {{below its start}}
   return p;
 }
 
@@ -23,14 +23,14 @@ int *__indexable step_up(int *__indexable p, int i) {
 int *__indexable step_down(int *__indexable p, int j) {
   if (j > 0)
     return p;
-  p -= j;
+  p -= j; // expected-error {{below its start}}
   return p;
 }
 
 // CHECK-LABEL: core increment
 // CHECK: check ge int 1, 0 indexable-arith '++q'
 int *__indexable increment(int *__indexable q) {
-  ++q;
+  ++q; // expected-error {{below its start}}
   return q;
 }
 

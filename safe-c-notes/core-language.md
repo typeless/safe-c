@@ -110,15 +110,37 @@ A state per block, joined where blocks meet and widened at loop heads. It holds:
 - facts that hold while a pointer is not null, or while a stored comparison is true;
 - for a buffer, the offset of a 0 stored in it.
 
-A sum or difference of two values is a numbered term. A bounds check that the difference bounds do not settle is tried as a
-linear proof over those terms, at most 16384 steps per function; past that it is unproven. A value too large for a fact
-(67 bits) is dropped, never rounded.
+A sum or difference of two values, or a value times a constant, is a numbered term. A bounds check that the difference
+bounds do not settle is tried as a linear proof over those terms, at most 16384 steps per function; past that it is
+unproven. A value too large for a fact (67 bits) is dropped, never rounded. A quotient by a constant `k` is related to
+what was divided where a comparison reads it: `k * (x / k) <= x` where `x >= 0` or `x / k >= 1`, and the two are at most
+`k - 1` apart.
+
+At a loop head, a pointer or an index that steps with a counter is related to it. If both rise, the prover guesses that
+`p - k * i` keeps its value from the loop's entry. If the counter falls, as in `while (n--) *p++ = 0`, it guesses that
+`p + k * i` does. A guess is made once, and is lost if a later visit or the edge check does not confirm it.
+
+A pointer that carries its bounds (`__indexable`, `__bidi_indexable`) and comes from a parameter, a load or a call gets
+names for its offset and its size, where the function reads a pointer's bounds. So `__ptr_upper_bound(p) - p >= n` proves
+an access to `n` bytes. Some things C programmers do not expect follow from what those pointers are:
+
+- An `__indexable` pointer may be past its upper end, so its size may be negative. `(size_t)(__ptr_upper_bound(p) - p) >= n`
+  proves nothing alone: a negative size becomes a large number. Compare the signed difference.
+- The bounds of a pointer that comes from two objects of different sizes may be larger than the size the prover keeps, so
+  their upper end is not known, unless a name states it.
+- A step of an `__indexable` pointer, and a conversion to one, must be proven to stay inside its bounds or at most
+  2 * 2^56 bytes past their end, so that its address never wraps around to below them. A parameter, a load and a call's
+  result rely on it. So a step from a parameter needs a test first (`n >= 0 && n <= __ptr_upper_bound(p) - p`), also in a
+  loop, or a counted number of steps from a known object. Upstream's run-time check stops a program that wraps.
+- The lower end of an `__indexable` pointer is the pointer itself, so a step raises it. Within one function the prover
+  still allows an access below the raised end, down to where the pointer's bounds started: it is in the same object. A
+  run-time check would stop there.
 
 The proof of a function is a triple `{state} block {state} ! row` for each block. Finding the states, by joins, names and
 widening, is a search, and its result is checked: each block runs once more from its final state, and for each edge the
 state at its end must imply the state of the block it enters, with that block's names replaced by what the edge gives them
-(`Edge`, about 430 lines; `edgeStable` in the Lean judgment). If one edge does not hold, nothing in the function is proven.
-So a fault in the 1300 lines of the search loses proofs and makes no wrong one. A fault in what the search and the check
+(`Edge`; `edgeStable` in the Lean judgment). If one edge does not hold, nothing in the function is proven.
+So a fault in the search loses proofs and makes no wrong one. A fault in what the search and the check
 share, such as the linear prover, is not caught. The check runs in every build.
 
 A slot whose address escapes loses its facts at each call or store that may reach it. A callee that only reads an argument,
@@ -137,7 +159,8 @@ or that keeps no copy of it, does not make the slot escape.
    and `__unsafe` code writes through no pointer to const it was given: a string keeps its 0 across a store when only
    views to const of it are left.
 6. Each `assume` no check proves: a types file's declarations, `__unsafe` code, C library results, the count of a
-   `__counted_by` parameter, a `__single` pointer at a whole object, and no object above 2^61 bytes.
+   `__counted_by` parameter, a `__single` pointer at a whole object, and no object above 2^56 bytes, which is all the
+   address space a 64-bit processor gives a program.
 7. A function a library calls back (a `qsort` comparison, a stream's handler) keeps the program's invariants.
 
 ## Lean
@@ -169,8 +192,16 @@ The theorem is about the rules, not about the C++ code: tests cover that link.
 
 ## Limits
 
-- Products of two variables are not related, except by a constant factor.
+- Products of two variables are not related, so an access to row `j` of a table whose width is a variable (`q[j * w + i]`)
+  is not proven.
+- A variable is related to at most two rising and two falling counters of a loop: the one of the smallest step and the
+  one of the largest step, where a counter that a comparison names comes first.
+- `while (p < end) *p++ = 0` on an `int *__indexable` is not proven: its size need not be a multiple of the element, so
+  the last element may be a part of one. `while (end - p >= 1)` is.
+- An index that rises while the counter falls is related to it only if it is a pointer's offset.
+- A pointer with bounds but no stated size (`__indexable`) holds nothing the prover can use until it is compared with
+  `__ptr_upper_bound(p) - p`. A parameter can be declared `__counted_by(n)` instead.
 - Writing a flexible array member's count is rarely proven.
 - A string's terminator is known only from a string literal, a stored 0, `snprintf`, or `_Terminated`.
 - Only bounds and contracts: null, overflow, division and shift traps stay.
-- C only.
+- C only, and only for 64-bit addresses: on a 32-bit target a step of an `__indexable` pointer may wrap.

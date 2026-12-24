@@ -34,4 +34,69 @@ theorem op_mul_one {x : Int} (hx : -M ≤ x ∧ x < M) :
   congr 2
   omega
 
+/-- A join's arm names a product by a constant: where the arm's factor is a constant step `s` from a factor whose
+product it knows, and neither product wraps, the arm's product is the known one moved by `k * s`. -/
+theorem carried_product {x s k : Int} (hx : -M ≤ k * x ∧ k * x < M) (hs : -M ≤ k * (x + s) ∧ k * (x + s) < M) :
+    wrap (k * (x + s)) = wrap (k * x) + k * s := by
+  rw [Int.mul_add] at *
+  generalize k * x = a at *
+  generalize k * s = b at *
+  simp only [wrap, M] at *
+  omega
+
+/-- A join's arm names a sum whose operands' steps cancel: the sum is the one it knows, wrapped or not. -/
+theorem balanced_sum (x y s : Int) : wrap (x + s + (y - s)) = wrap (x + y) := by
+  congr 1
+  omega
+
+/-- A loop's pointer offset `p` gains `k * d` where its counter `i` loses `d`: their balanced sum stays `t`, so while
+the counter is not negative the offset is at most `t`. -/
+theorem balanced_offset {p i k t : Int} (hk : 0 < k) (ht : p + k * i = t) (hi : 0 ≤ i) : p ≤ t := by
+  have := Int.mul_nonneg (Int.le_of_lt hk) hi
+  omega
+
+/-- A quotient `q` of `x ≥ 0` by a constant `k > 0`, against `x`: the product does not wrap where `x` does not. -/
+theorem quotient_product {x k : Int} (hk : 0 < k) (hx : 0 ≤ x) (hr : x < M) :
+    wrap (k * (x / k)) ≤ x ∧ x ≤ wrap (k * (x / k)) + (k - 1) := by
+  have hd := Int.mul_ediv_add_emod x k
+  have hm := Int.emod_nonneg x (by omega : k ≠ 0)
+  have hl := Int.emod_lt_of_pos x hk
+  have hq := Int.mul_nonneg (Int.le_of_lt hk) (Int.ediv_nonneg hx (Int.le_of_lt hk))
+  generalize k * (x / k) = a at *
+  generalize x % k = b at *
+  simp only [wrap, M] at *
+  omega
+
+/-- The distance of an address `x` from the upper end `hi` is the one a program computes where it fits, also where `x` is
+after `hi` and the distance is negative. -/
+theorem end_distance {x hi : Int} (h : -M ≤ hi - x ∧ hi - x < M) : wrap (hi - x) = hi - x := by
+  simp only [wrap, M] at *
+  omega
+
+/-- A step `s ≥ 0` from an address `a` goes to no address below it where the sum is an address. -/
+theorem step_not_below {a s : Int} (ha : 0 ≤ a) (hs : 0 ≤ s) (h : a + s < 2 * M) : a ≤ (a + s) % (2 * M) := by
+  rw [Int.emod_eq_of_lt (by omega) h]
+  omega
+
+/-- A step of at most the largest object `m` from an address `a` of an object of `size ≤ m` bytes at `lo`, or from at most
+`2 * m` past its end, does not wrap around where the address space holds `4 * m` after `lo`. -/
+theorem step_no_wrap {m lo size a s : Int} (hl : 0 ≤ lo) (hz : size ≤ m) (h : lo ≤ a ∧ a ≤ lo + size + 2 * m)
+    (hs : 0 ≤ s ∧ s ≤ m) (room : lo + 4 * m < 2 * M) : lo ≤ (a + s) % (2 * M) := by
+  rw [Int.emod_eq_of_lt (by omega) (by omega)]
+  omega
+
+/-- A quotient rounded towards 0 is at least 1 only where what was divided is not negative, so there the product of the
+divisor and the quotient is at most what was divided. -/
+theorem quotient_positive {x k : Int} (hk : 0 < k) (hq : 1 ≤ x.tdiv k) : 0 ≤ x ∧ k * x.tdiv k ≤ x := by
+  have hx : 0 ≤ x := by
+    apply Classical.byContradiction
+    intro h
+    have hn : (-x).tdiv k = -(x.tdiv k) := Int.neg_tdiv ..
+    have := Int.tdiv_nonneg (by omega : 0 ≤ -x) (Int.le_of_lt hk)
+    omega
+  refine ⟨hx, ?_⟩
+  have hd := Int.mul_tdiv_add_tmod x k
+  have hm := Int.tmod_nonneg k hx
+  omega
+
 end SafeC.BoundsCore
