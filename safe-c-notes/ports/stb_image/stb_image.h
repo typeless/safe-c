@@ -818,7 +818,7 @@ typedef struct _View
    const stbi_uc *__counted_by(buflen) buffer;
    int buflen;
    int pos;
-} stbi__context;
+} _Invariant(0 <= img_n && img_n <= 4) stbi__context;
 
 
 // initialize a memory-decode context
@@ -1967,7 +1967,7 @@ typedef struct
       stbi_uc *_Owned _Nullable __indexable linebuf;
       short   *_Owned _Nullable __indexable coeff;   // progressive only
       int      coeff_w, coeff_h; // number of 8x8 coefficient blocks
-   } img_comp[4];
+   } _Invariant(0 <= tq && tq <= 3 && 0 <= hd && hd <= 3 && 0 <= ha && ha <= 3) img_comp[4];
 
    stbi__jpeg_scan sc;
 
@@ -1976,14 +1976,16 @@ typedef struct
    int            app14_color_transform; // Adobe APP14 tag
    int            rgb;
 
-   int scan_n, order[4];
+   int scan_n;
+   // Safe C port: a struct, so that each entry carries its range
+   struct stbi__jpeg_order { int n; } _Invariant(0 <= n && n <= 3) order[4];
    int restart_interval, todo;
 
 // kernels
    stbi__idct_kernel *idct_block_kernel;
    stbi__ycbcr_kernel *YCbCr_to_RGB_kernel;
    stbi__resample_kernel *resample_row_hv_2_kernel;
-} stbi__jpeg;
+} _Invariant(scan_n <= 4) stbi__jpeg;
 
 static int stbi__build_huffman(stbi__huffman *h, const int *__counted_by(16) count)
 {
@@ -2136,6 +2138,7 @@ static const int stbi__jbias[16] = {0,-1,-3,-7,-15,-31,-63,-127,-255,-511,-1023,
 // combined JPEG 'receive' and JPEG 'extend', since baseline
 // always extends everything it receives.
 stbi_inline static int stbi__extend_receive(stbi__context *ctx, stbi__jpeg_scan *j, int n)
+   _Pre(0 <= n && n <= 15)
 {
    unsigned int k;
    int sgn;
@@ -2152,6 +2155,7 @@ stbi_inline static int stbi__extend_receive(stbi__context *ctx, stbi__jpeg_scan 
 
 // get some unsigned bits
 stbi_inline static int stbi__jpeg_get_bits(stbi__context *ctx, stbi__jpeg_scan *j, int n)
+   _Pre(0 <= n && n <= 16)
 {
    unsigned int k;
    if (j->code_bits < n) stbi__grow_buffer_unsafe(ctx, j);
@@ -2193,6 +2197,7 @@ static const stbi_uc stbi__jpeg_dezigzag[64+15] =
 
 // decode one 64-entry block--
 static int stbi__jpeg_decode_block(stbi__context *ctx, stbi__jpeg_scan *j, short *__counted_by(64) data, const stbi__huffman *hdc, const stbi__huffman *hac, const stbi__int16 *__counted_by(1 << FAST_BITS) fac, int b, const stbi__uint16 *__counted_by(64) dequant)
+   _Pre(0 <= b && b <= 3)
 {
    int diff,dc,k;
    int t;
@@ -2248,6 +2253,7 @@ static int stbi__jpeg_decode_block(stbi__context *ctx, stbi__jpeg_scan *j, short
 }
 
 static int stbi__jpeg_decode_block_prog_dc(stbi__context *ctx, stbi__jpeg_scan *j, short *__counted_by(64) data, const stbi__huffman *hdc, int b)
+   _Pre(0 <= b && b <= 3)
 {
    int diff,dc;
    int t;
@@ -2941,7 +2947,8 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
       if (z->scan_n == 1) {
          int i,j;
          short data[64];
-         int n = z->order[0];
+         const struct stbi__jpeg_order *only = &z->order[0];
+         int n = only->n;
          // non-interleaved data, we just need to process one block at a time,
          // in trivial scanline order
          // number of blocks to do just depends on how many actual "pixels" this
@@ -2950,9 +2957,10 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
          int h = (z->img_comp[n].y+7) >> 3;
          for (j=0; j < h; ++j) {
             for (i=0; i < w; ++i) {
-               int ha = z->img_comp[n].ha;
+               const struct stbi__jpeg_comp *comp = &z->img_comp[n];
+               int ha = comp->ha;
                stbi_uc *_Nullable plane;
-               if (!stbi__jpeg_decode_block(s, &z->sc, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq])) return 0;
+               if (!stbi__jpeg_decode_block(s, &z->sc, data, &z->huff_dc[comp->hd], &z->huff_ac[ha], z->fast_ac[ha], n, z->dequant[comp->tq])) return 0;
                plane = z->img_comp[n].data;
                if (!plane) return stbi__err("no plane", "Corrupt JPEG");
                z->idct_block_kernel(plane+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data);
@@ -2974,16 +2982,18 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
             for (i=0; i < z->img_mcu_x; ++i) {
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
-                  int n = z->order[k];
+                  const struct stbi__jpeg_order *next = &z->order[k];
+                  int n = next->n;
                   // scan out an mcu's worth of this component; that's just determined
                   // by the basic H and V specified for the component
                   for (y=0; y < z->img_comp[n].v; ++y) {
                      for (x=0; x < z->img_comp[n].h; ++x) {
                         int x2 = (i*z->img_comp[n].h + x)*8;
                         int y2 = (j*z->img_comp[n].v + y)*8;
-                        int ha = z->img_comp[n].ha;
+                        const struct stbi__jpeg_comp *comp = &z->img_comp[n];
+                        int ha = comp->ha;
                         stbi_uc *_Nullable plane;
-                        if (!stbi__jpeg_decode_block(s, &z->sc, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq])) return 0;
+                        if (!stbi__jpeg_decode_block(s, &z->sc, data, &z->huff_dc[comp->hd], &z->huff_ac[ha], z->fast_ac[ha], n, z->dequant[comp->tq])) return 0;
                         plane = z->img_comp[n].data;
                         if (!plane) return stbi__err("no plane", "Corrupt JPEG");
                         z->idct_block_kernel(plane+z->img_comp[n].w2*y2+x2, z->img_comp[n].w2, data);
@@ -3004,7 +3014,8 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
    } else {
       if (z->scan_n == 1) {
          int i,j;
-         int n = z->order[0];
+         const struct stbi__jpeg_order *only = &z->order[0];
+         int n = only->n;
          // non-interleaved data, we just need to process one block at a time,
          // in trivial scanline order
          // number of blocks to do just depends on how many actual "pixels" this
@@ -3021,10 +3032,12 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
                // progressive coeffs got initialized at setup so this is fine
                if (!z->sc.nomore) {
                   if (z->sc.spec_start == 0) {
-                     if (!stbi__jpeg_decode_block_prog_dc(s, &z->sc, data, &z->huff_dc[z->img_comp[n].hd], n))
+                     const struct stbi__jpeg_comp *comp = &z->img_comp[n];
+                     if (!stbi__jpeg_decode_block_prog_dc(s, &z->sc, data, &z->huff_dc[comp->hd], n))
                         return 0;
                   } else {
-                     int ha = z->img_comp[n].ha;
+                     const struct stbi__jpeg_comp *comp = &z->img_comp[n];
+                     int ha = comp->ha;
                      if (!stbi__jpeg_decode_block_prog_ac(s, &z->sc, data, &z->huff_ac[ha], z->fast_ac[ha]))
                         return 0;
                   }
@@ -3044,7 +3057,8 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
             for (i=0; i < z->img_mcu_x; ++i) {
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
-                  int n = z->order[k];
+                  const struct stbi__jpeg_order *next = &z->order[k];
+                  int n = next->n;
                   // scan out an mcu's worth of this component; that's just determined
                   // by the basic H and V specified for the component
                   for (y=0; y < z->img_comp[n].v; ++y) {
@@ -3055,7 +3069,8 @@ static int stbi__parse_entropy_coded_data(stbi__context *s, stbi__jpeg *z)
                         short *__indexable data;
                         if (!coeff) return stbi__err("no coefficients", "Corrupt JPEG");
                         data = coeff + 64 * (x2 + y2 * z->img_comp[n].coeff_w);
-                        if (!stbi__jpeg_decode_block_prog_dc(s, &z->sc, data, &z->huff_dc[z->img_comp[n].hd], n))
+                        const struct stbi__jpeg_comp *comp = &z->img_comp[n];
+                        if (!stbi__jpeg_decode_block_prog_dc(s, &z->sc, data, &z->huff_dc[comp->hd], n))
                            return 0;
                      }
                   }
@@ -3095,7 +3110,8 @@ static void stbi__jpeg_finish(stbi__context *s, stbi__jpeg *z)
          for (j=0; j < h; ++j) {
             for (i=0; i < w; ++i) {
                short *__indexable data = coeff + 64 * (i + j * z->img_comp[n].coeff_w);
-               stbi__jpeg_dequantize(data, z->dequant[z->img_comp[n].tq]);
+               const struct stbi__jpeg_comp *comp = &z->img_comp[n];
+               stbi__jpeg_dequantize(data, z->dequant[comp->tq]);
                z->idct_block_kernel(plane+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data);
             }
          }
@@ -3211,19 +3227,23 @@ static int stbi__process_scan_header(stbi__context *s, stbi__jpeg *z)
 {
    int i;
    int Ls = stbi__get16be(s);
-   z->scan_n = stbi__get8(s);
-   if (z->scan_n < 1 || z->scan_n > 4 || z->scan_n > (int) s->img_n) return stbi__err("bad SOS component count","Corrupt JPEG");
+   int scan_n = stbi__get8(s), img_n = s->img_n;
+   if (scan_n < 1 || scan_n > 4 || scan_n > img_n) return stbi__err("bad SOS component count","Corrupt JPEG");
+   z->scan_n = scan_n;
    if (Ls != 6+2*z->scan_n) return stbi__err("bad SOS len","Corrupt JPEG");
    for (i=0; i < z->scan_n; ++i) {
       int id = stbi__get8(s), which;
       int q = stbi__get8(s);
-      for (which = 0; which < s->img_n; ++which)
+      for (which = 0; which < img_n; ++which)
          if (z->img_comp[which].id == id)
             break;
-      if (which == s->img_n) return 0; // no match
-      z->img_comp[which].hd = q >> 4;   if (z->img_comp[which].hd > 3) return stbi__err("bad DC huff","Corrupt JPEG");
-      z->img_comp[which].ha = q & 15;   if (z->img_comp[which].ha > 3) return stbi__err("bad AC huff","Corrupt JPEG");
-      z->order[i] = which;
+      if (which >= img_n) return 0; // no match
+      int hd = q >> 4, ha = q & 15;
+      if (hd < 0 || hd > 3) return stbi__err("bad DC huff","Corrupt JPEG");
+      z->img_comp[which].hd = hd;
+      if (ha > 3) return stbi__err("bad AC huff","Corrupt JPEG");
+      z->img_comp[which].ha = ha;
+      z->order[i].n = which;
    }
 
    {
@@ -3285,7 +3305,8 @@ static int stbi__process_frame_header(stbi__context *s, stbi__jpeg *z, int scan)
       q = stbi__get8(s);
       z->img_comp[i].h = (q >> 4);  if (!z->img_comp[i].h || z->img_comp[i].h > 4) return stbi__err("bad H","Corrupt JPEG");
       z->img_comp[i].v = q & 15;    if (!z->img_comp[i].v || z->img_comp[i].v > 4) return stbi__err("bad V","Corrupt JPEG");
-      z->img_comp[i].tq = stbi__get8(s);  if (z->img_comp[i].tq > 3) return stbi__err("bad TQ","Corrupt JPEG");
+      q = stbi__get8(s);  if (q > 3) return stbi__err("bad TQ","Corrupt JPEG");
+      z->img_comp[i].tq = q;
    }
 
    if (scan != STBI__SCAN_load) return 1;
@@ -3871,6 +3892,7 @@ static const stbi_uc stbi__no_row[1] = { 0 };
 // when it is not resampled, the row of its plane at off (stb_image kept the
 // pointer the resampler returned)
 static const stbi_uc *__indexable stbi__jpeg_out_row(const stbi__jpeg *z, int k, const stbi__resample *r, int off)
+   _Pre(0 <= k && k <= 3)
 {
    const stbi_uc *_Nullable p = r->resample ? z->img_comp[k].linebuf : z->img_comp[k].data;
    if (!p) return stbi__no_row; // never: both are made before the rows are
@@ -5208,7 +5230,7 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
                for (i=0; i < c.length; ++i)
                   palette[i*4+3] = stbi__get8(s);
             } else {
-               if (!(s->img_n & 1)) return stbi__err("tRNS with alpha","Corrupt PNG");
+               if (!(s->img_n & 1) || s->img_n > 3) return stbi__err("tRNS with alpha","Corrupt PNG");
                if (c.length != (stbi__uint32) s->img_n*2) return stbi__err("bad tRNS len","Corrupt PNG");
                has_trans = 1;
                // non-paletted with tRNS = constant alpha. if header-scanning, we can stop now.
@@ -5231,7 +5253,7 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
             if (scan == STBI__SCAN_header) {
                // header scan definitely stops at first IDAT
                if (pal_img_n)
-                  s->img_n = pal_img_n;
+                  s->img_n = pal_img_n == 3 ? 3 : 4;
                return 1;
             }
             if (c.length > (1u << 30)) return stbi__err("IDAT size limit", "IDAT section larger than 2^30 bytes");
@@ -5289,15 +5311,16 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
                stbi__de_iphone(s, z);
             if (pal_img_n) {
                // pal_img_n == 3 or 4
-               s->img_n = pal_img_n; // record the actual colors we had
+               s->img_n = pal_img_n == 3 ? 3 : 4; // record the actual colors we had
                s->img_out_n = pal_img_n;
                if (req_comp >= 3) s->img_out_n = req_comp;
                if (!stbi__expand_png_palette(s, z, palette, pal_len, s->img_out_n)) {
                   STBI_FREE(expanded);
                   return 0;
                }
-            } else if (has_trans) {
+            } else if (has_trans && s->img_n < 4) {
                // non-paletted image with tRNS -> source image has (constant) alpha
+               // (Safe C port: img_n is 1 or 3 here)
                ++s->img_n;
             }
             STBI_FREE(expanded);

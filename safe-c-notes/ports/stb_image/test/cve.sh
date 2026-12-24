@@ -98,7 +98,7 @@ check() {
 check CVE-2021-28021 "DC code over 15 accepted (the 't > 15' test taken out)" \
   's/if \(t < 0 \|\| t > 15\) return stbi__err\("bad huffman code","Corrupt JPEG"\);/if (t < 0) return stbi__err("bad huffman code","Corrupt JPEG");/' \
   's/if \(t < 0 \|\| t > 15\) return stbi__err\("bad huffman code","Corrupt JPEG"\);/if (t < 0) return stbi__err("bad huffman code","Corrupt JPEG");/' \
-  trap load test/cve/cve-2021-28021.jpg 0
+  reject load test/cve/cve-2021-28021.jpg 0
 check CVE-2022-28042 "Huffman size list past 256 codes (both length tests taken out)" \
   's/if\(k >= 257\) return stbi__err\("bad size list","Corrupt JPEG"\);//; s/if\(n > 256\) return stbi__err\("bad DHT header","Corrupt JPEG"\);//' \
   's/if\(k >= 257\) return stbi__err\("bad size list","Corrupt JPEG"\);//; s/if\(n > 256\) return stbi__err\("bad DHT header","Corrupt JPEG"\);//' \

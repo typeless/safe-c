@@ -36,6 +36,7 @@ configured to compile any of it.
 | GIF: `color_table` is a copy of the palette in use, not a pointer into the same struct; `stbi__process_gif_raster` and `stbi__gif_load_next` return status codes, not `g->out` or the context's address as an end marker | a struct cannot point into itself; a pointer used as a flag |
 | Loaders return `stbi_uc *_Owned __indexable`; `stbi__malloc` is `alloc_size`, and the `stbi__malloc_mad*` helpers return bytes | the bounds travel with every buffer; `void *` does not say what it holds |
 | The failure reason is a `_Static` pointer in a `_Thread_local` struct; the three global flags are `_Atomic` | a global may not hold a pointer except as a field; any thread may set the flags |
+| JPEG: `_Invariant`s on the context, on a component and on a scan entry say that `img_n` is 0 to 4 and that `tq`, `hd`, `ha` and the scan order are 0 to 3; `_Pre` bounds the bit counts. Each value is tested before it is stored. `order[4]` holds one-field structs, because an invariant is about a struct's fields, not an array's elements | 99 of 460 checks at run time go away |
 | `stbi__errpuc` is a function returning a typed null | the macro made a pointer from an integer |
 | `stbi__free_jpeg_components` frees all four components; `stbi__do_png` and it are `_Empties` | so the checker knows the struct is empty when it is freed |
 | An empty IDAT chunk before any data reads nothing (`idata` stays null) | found by the fuzz test: the first version of the port rejected it |
@@ -114,7 +115,7 @@ with ASan (not part of the gate: they are not vendored).
 
 | CVE | Bug | Reproducer on the release it was found in (ASan) | Pinned original and port | Bug put back: original (ASan) / port |
 |---|---|---|---|---|
-| CVE-2021-28021 | `stbi__extend_receive`: a DC code over 15 indexes `stbi__jbias[16]` | 2.26: global-buffer-overflow | both reject ("bad huffman code") | global-buffer-overflow / **Safe C trap** in `stbi__extend_receive` |
+| CVE-2021-28021 | `stbi__extend_receive`: a DC code over 15 indexes `stbi__jbias[16]` | 2.26: global-buffer-overflow | both reject ("bad huffman code") | global-buffer-overflow / **does not compile** ("cannot prove 't <= 15', which 'stbi__extend_receive' requires of every caller") |
 | CVE-2022-28042 | `stbi__build_huffman`: a size list past 257 entries overwrites the struct; reported as a heap use after free | 2.26, 2.27: heap-use-after-free | both reject ("bad DHT header") | ASan sees nothing (the writes stay inside `stbi__jpeg`) / **Safe C trap** in `stbi__build_huffman` |
 | CVE-2022-28041 | signed integer overflow of the DC prediction | no memory error on 2.26 to 2.34 (UBSan only, per the report) | both reject ("can't merge dc and ac") | not a memory error; with the overflow tests taken out the reproducers are still rejected by other tests. Not reproduced |
 | CVE-2023-45661 | GIF: the "two back" frame pointer before the output buffer | 2.28: decodes; ASan sees nothing on this machine | both reject ("bad code size") | written in as the frame to restore taken two frames back: heap-buffer-overflow / **Safe C trap** in `stbi__load_gif_main` |
