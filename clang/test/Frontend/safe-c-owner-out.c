@@ -187,7 +187,7 @@ int null_after_take(void) {
   if (x) {
     drop(&x);
     free(_Take(x));
-    r = *x; // expected-error-re {{'x' may be null after the call to 'drop' on line {{[0-9]+}}, which may free it; test it ('if (x)') before using it}}
+    r = *x; // expected-error-re {{'x' may be null after the call to 'drop' on line {{[0-9]+}}, which may free it; test it ('if (x)') before using it}} expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
   }
   return r;
 }
