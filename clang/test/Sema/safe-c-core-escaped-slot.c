@@ -98,7 +98,8 @@ void take(struct room *r);
 void list_that_calls_between_its_stores(void) {
   struct room *_Nullable g = 0;
 again:;
-  // CHECK: :[[#@LINE+1]]:{{[0-9]+}}: error:
+  // CHECK: :[[#@LINE+2]]:{{[0-9]+}}: error: a 'goto' back past this declaration sets 'r' again
+  // CHECK: :[[#@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove
   struct room r = {.cap = 3, .used = empty(g)};
   if (!g) {
     g = &r;

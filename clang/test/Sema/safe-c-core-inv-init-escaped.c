@@ -139,6 +139,7 @@ size_t lower(out *p) {
 void reentered(void) {
   out *g = 0;
 again:;
+  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: a 'goto' back past this declaration sets 'o' again
   // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(g ? lower(g) : 0) <= 3' for this initializer of 'out', as its invariant requires
   out o = {.cap = 3, .n = g ? lower(g) : 0};
   if (!g) {
@@ -156,6 +157,7 @@ void reentered_alias_read(void) {
 again:;
   if (g->cap != 10)
     return;
+  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: a 'goto' back past this declaration sets 'o' again
   // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(g->cap - 10) <= 1' for this initializer of 'out', as its invariant requires
   out o = {.cap = 1, .n = g->cap - 10};
   if (g == &first) {
@@ -169,6 +171,7 @@ again:;
 void reentered_vla_sizeof(void) {
   out *g = 0;
 again:;
+  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: a 'goto' back past this declaration sets 'o' again
   // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(sizeof(char[g ? lower(g) : 3])) <= 3' for this initializer of 'out', as its invariant requires
   out o = {.cap = 3, .n = sizeof(char[g ? lower(g) : 3])};
   if (!g) {
@@ -181,8 +184,9 @@ again:;
 void reentered_vm_cast(void) {
   out *g = 0;
 again:;
-  // COMPARE: :[[@LINE+3]]:{{[0-9]+}}: error: a run-time array length in a cast or compound literal's type
-  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: a write or a jump in an expression that a run-time array len
+  // COMPARE: :[[@LINE+4]]:{{[0-9]+}}: error: a run-time array length in a cast or compound literal's type
+  // COMPARE: :[[@LINE+3]]:{{[0-9]+}}: error: a write or a jump in an expression that a run-time array len
+  // COMPARE: :[[@LINE+2]]:{{[0-9]+}}: error: a 'goto' back past this declaration sets 'o' again
   // COMPARE: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '(3 + 0 *
   out o = {.cap = 3, .n = 3 + 0 * (size_t)(char (*)[g ? lower(g) : 3])0};
   if (!g) {
