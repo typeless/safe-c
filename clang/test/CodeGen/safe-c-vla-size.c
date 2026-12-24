@@ -16,7 +16,7 @@ typedef __SIZE_TYPE__ size_t;
 
 // CHECK-LABEL: define i32 @first(
 // CHECK: [[SOME:%.*]] = icmp ugt i64 [[N:%.*]], 0
-// CHECK: [[FITS:%.*]] = icmp ule i64 [[N]], 576460752303423488
+// CHECK: [[FITS:%.*]] = icmp ule i64 [[N]], 18014398509481984
 // CHECK: [[BOTH:%.*]] = and i1 [[SOME]], [[FITS]]
 // CHECK: br i1 [[BOTH]], label %cont, label %safec.panic
 // CHECK: alloca i32, i64 [[N]]

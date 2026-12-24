@@ -369,6 +369,9 @@ struct Function {
   std::vector<RegInfo> Regs;
   std::vector<Slot> Slots;
   std::vector<Block> Blocks;
+  /// The function gives an __indexable pointer a lower bound: where the
+  /// pointer is, which may be after the start of what it came from.
+  bool RaisesLower = false;
 };
 
 /// What became of a check. An access is Unproven where its pointer has no

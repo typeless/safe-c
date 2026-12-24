@@ -646,20 +646,23 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-subscript-unknown", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
      "bounds of '%1' here|it does not know where '%1' points in its bounds "
-     "here}2"},
+     "here|it does not know that '%1' holds that much here}2"},
     {"bounds-deref", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
-     "bounds of '%1' here|'%1' may point outside its bounds here}2"},
+     "bounds of '%1' here|'%1' may point outside its bounds here|it does not "
+     "know that '%1' holds that much here}2"},
     {"bounds-member", SafeCRule::NotProven,
      "Safe C cannot prove '%0' is in bounds: %select{it does not know the "
-     "bounds of '%1' here|'%1' may point outside its bounds here}2"},
+     "bounds of '%1' here|'%1' may point outside its bounds here|it does not "
+     "know that '%1' holds that much here}2"},
     {"bounds-single", SafeCRule::NotProven,
      "Safe C cannot prove '%0' points to a whole element, as a pointer "
      "without bounds must: %select{it does not know the bounds of '%1' "
-     "here|'%1' may point outside its bounds here}2"},
+     "here|'%1' may point outside its bounds here|it does not know that '%1' "
+     "holds that much here}2"},
     {"bounds-indexable", SafeCRule::NotProven,
      "Safe C cannot prove '%0' does not move an '__indexable' pointer below "
-     "its start"},
+     "its start or far past its end"},
     {"bounds-call", SafeCRule::NotProven,
      "Safe C cannot prove the buffer passed to %select{|the C library "
      "function }0'%1' holds as much as the size or count passed with it"},
@@ -696,6 +699,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-note-offset", std::nullopt,
      "index the object from its start ('v[i]') and check the index, as in "
      "'if (i >= n) return -1;'"},
+    {"bounds-note-extent", std::nullopt,
+     "declare '%0' with '__counted_by(n)' so that each caller states how much "
+     "it holds, or compare with '__ptr_upper_bound(%0) - %0' first"},
     {"bounds-note-call", std::nullopt,
      "compare the size or count with the buffer's before the call (for an "
      "array, 'sizeof' gives it)"},

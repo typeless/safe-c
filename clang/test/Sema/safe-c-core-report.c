@@ -49,7 +49,7 @@ int one(int n) {
   return (&x)[n]; // expected-error {{('(&x)' holds 1 element)}} expected-note {{if (n < 0 || n >= 1) return -1;}}
 }
 int carried(char *__bidi_indexable p) {
-  return p[0]; // expected-error {{it does not know where 'p' points in its bounds here}} expected-note {{index the object from its start}}
+  return p[0]; // expected-error {{it does not know that 'p' holds that much here}} expected-note {{declare 'p' with '__counted_by(n)' so that each caller states how much it holds, or compare with '__ptr_upper_bound(p) - p' first}}
 }
 int called(int *__counted_by(n) p, int n) {
   takes(p, n + 1); // expected-error {{Safe C cannot prove the buffer passed to 'takes' holds as much as the size or count passed with it}} expected-note {{compare the size or count}}

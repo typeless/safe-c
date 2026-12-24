@@ -16,6 +16,11 @@
 #include <vector>
 
 namespace clang {
+
+/// No object holds more bytes: the bounds proofs' premise for each count, and
+/// what the size of a variable length array is tested against. No 64-bit
+/// processor gives a program more address space.
+constexpr uint64_t SafeCLargestObjectBytes = uint64_t(1) << 56;
 class ASTContext;
 class CallExpr;
 class Decl;

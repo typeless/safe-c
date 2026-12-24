@@ -90,3 +90,24 @@ int stale_in_a_loop(char *__counted_by(n) s, int n) FORWARDS {
   }
   return last; // expected-error {{Safe C cannot prove '_Terminated(s)'}}
 }
+
+_Noreturn void die(void);
+char *__bidi_indexable below(char *__bidi_indexable p) _Post(_Terminated(return)) {
+  char *start = __ptr_lower_bound(p);
+  if (__ptr_upper_bound(p) - start < 1)
+    die();
+  start[0] = 0;
+  if (p > start)
+    return start;
+  return p; // expected-error {{cannot prove}} expected-note 0+ {{}}
+}
+
+char *__bidi_indexable not_below(char *__bidi_indexable p) _Post(_Terminated(return)) {
+  char *start = __ptr_lower_bound(p);
+  if (__ptr_upper_bound(p) - start < 1)
+    die();
+  start[0] = 0;
+  if (p != start)
+    return start;
+  return p;
+}

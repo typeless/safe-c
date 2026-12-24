@@ -327,6 +327,13 @@ static bool readsWideLocal(const Expr *P) {
   return VD && VD->hasLocalStorage() && safeCIsWidePointer(VD->getType());
 }
 
+/// P reads a parameter that carries bounds no part of the function states.
+static bool readsWideParameter(const Expr *P) {
+  const auto *DRE = dyn_cast<DeclRefExpr>(underCasts(P));
+  return DRE && isa<ParmVarDecl>(DRE->getDecl()) &&
+         safeCIsWidePointer(DRE->getDecl()->getType());
+}
+
 /// The pointer an access goes through, or null for another check.
 static const Expr *accessedThrough(const Verdict &V) {
   switch (V.Kind) {
@@ -358,8 +365,20 @@ void Reporter::report(const Verdict &V) {
                                              V.How == Outcome::BothFail);
   const bool UpperFails = IndexUnsigned || V.How == Outcome::UpperFails ||
                           V.How == Outcome::BothFail;
+  const unsigned Why =
+      !BoundsKnown ? 0
+      : (V.How == Outcome::Unproven || V.How == Outcome::UpperFails) &&
+              Through && readsWideParameter(Through)
+          ? 2
+          : 1;
   SourceLocation Loc = E->getExprLoc();
   auto Note = [&](StringRef Key) { return S.SafeCDiag(Loc, Key); };
+  auto NoteWhy = [&](const Expr *P) {
+    if (Why == 2)
+      Note("bounds-note-extent") << text(underCasts(P));
+    else
+      Note(Why == 1 ? "bounds-note-offset" : "bounds-note-unknown");
+  };
   switch (V.Kind) {
   case CheckKind::Subscript: {
     const auto *ASE = cast<ArraySubscriptExpr>(E);
@@ -436,9 +455,8 @@ void Reporter::report(const Verdict &V) {
       Note("bounds-note-check") << Check;
       return;
     }
-    S.SafeCDiag(Loc, "bounds-subscript-unknown")
-        << text(ASE) << Base << (BoundsKnown ? 1 : 0);
-    Note(BoundsKnown ? "bounds-note-offset" : "bounds-note-unknown");
+    S.SafeCDiag(Loc, "bounds-subscript-unknown") << text(ASE) << Base << Why;
+    NoteWhy(ASE->getBase());
     return;
   }
   case CheckKind::Deref:
@@ -454,9 +472,8 @@ void Reporter::report(const Verdict &V) {
     if (V.Kind == CheckKind::ToSingle)
       Loc = Ptr->getExprLoc();
     S.SafeCDiag(Loc, Key) << text(V.Kind == CheckKind::ToSingle ? Ptr : E)
-                          << text(Ptr->IgnoreImpCasts())
-                          << (BoundsKnown ? 1 : 0);
-    Note(BoundsKnown ? "bounds-note-offset" : "bounds-note-unknown");
+                          << text(Ptr->IgnoreImpCasts()) << Why;
+    NoteWhy(Ptr);
     return;
   }
   case CheckKind::ToIndexable:

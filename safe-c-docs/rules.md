@@ -157,14 +157,14 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `bounds-call` | Safe C cannot prove the buffer passed to %select{\|the C library function }0'%1' holds as much as the size or count passed with it |
 | `bounds-count-assign` | Safe C cannot prove the pointer assigned here holds as many elements as its count says |
 | `bounds-ctype` | Safe C cannot prove the argument of '%0' is EOF or an unsigned char's value (-1 to 255) |
-| `bounds-deref` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-deref` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here\|it does not know that '%1' holds that much here}2 |
 | `bounds-flex` | Safe C cannot prove the count of the flexible array member fits the memory the pointer has |
-| `bounds-indexable` | Safe C cannot prove '%0' does not move an '__indexable' pointer below its start |
-| `bounds-member` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-indexable` | Safe C cannot prove '%0' does not move an '__indexable' pointer below its start or far past its end |
+| `bounds-member` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here\|it does not know that '%1' holds that much here}2 |
 | `bounds-no-flow` | Safe C cannot check this body, as the compiler has no control flow graph of it |
-| `bounds-single` | Safe C cannot prove '%0' points to a whole element, as a pointer without bounds must: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here}2 |
+| `bounds-single` | Safe C cannot prove '%0' points to a whole element, as a pointer without bounds must: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here\|it does not know that '%1' holds that much here}2 |
 | `bounds-subscript` | Safe C cannot prove '%0' for '%1'%2 |
-| `bounds-subscript-unknown` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|it does not know where '%1' points in its bounds here}2 |
+| `bounds-subscript-unknown` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|it does not know where '%1' points in its bounds here\|it does not know that '%1' holds that much here}2 |
 | `bounds-term-assign` | Safe C cannot prove '%0' does not overwrite the terminator |
 | `bounds-term-from` | Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time |
 | `bounds-term-step` | Safe C cannot prove '%0' does not step past the terminator |

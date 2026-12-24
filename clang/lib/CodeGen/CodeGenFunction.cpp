@@ -28,6 +28,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/IgnoreExpr.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/StmtCXX.h"
 #include "clang/AST/StmtObjC.h"
 #include "clang/Basic/Builtins.h"
@@ -2699,7 +2700,7 @@ void CodeGenFunction::EmitVariablyModifiedType(QualType type) {
                       ? 1
                       : getContext().getTypeSizeInChars(Element).getQuantity();
               const uint64_t Most =
-                  (uint64_t(1) << 61) / std::max<uint64_t>(ElementBytes, 1);
+                  SafeCLargestObjectBytes / std::max<uint64_t>(ElementBytes, 1);
               if (llvm::isUIntN(size->getType()->getIntegerBitWidth(), Most))
                 CheckCondition = Builder.CreateAnd(
                     CheckCondition,
