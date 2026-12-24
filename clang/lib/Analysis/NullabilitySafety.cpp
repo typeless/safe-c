@@ -36,7 +36,8 @@
 // Calls deliberately do not invalidate narrowing, even when a pointer's address
 // escapes: doing so floods common output-parameter idioms with false positives.
 // Clang's ThreadSafety analysis makes the same trade-off, and Safe C traps an
-// access through null at run time. In a function whose bounds are proven
+// access through null at run time. _Take is no call: it stores null into its
+// place in every function. In a function whose bounds are proven
 // (safec::boundsProven) a call drops the narrowing of every place in memory (a
 // global, a local once its address is taken, a pointee, a path through a
 // pointer) unless its _Writes says it writes nothing there, and a store into
@@ -2441,8 +2442,8 @@ public:
     }
   }
 
-  /// Calls invalidate narrowing only in a function whose bounds are proven;
-  /// see the file overview for why.
+  /// Calls other than _Take invalidate narrowing only in a function whose
+  /// bounds are proven; see the file overview for why.
   void VisitCallExpr(const CallExpr *CE) {
     if (const auto *Callee = CE->getDirectCallee()) {
       narrowFromBuiltinAssume(CE, Callee);
@@ -2468,7 +2469,10 @@ public:
     }
 
     handleBareStdMove(CE);
-    if (BoundsProven)
+    if (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take &&
+        CE->getNumArgs() == 1)
+      handleTake(CE->getArg(0)->IgnoreParenImpCasts());
+    else if (BoundsProven)
       forgetCallWrites(CE);
   }
 
@@ -2530,21 +2534,21 @@ public:
     });
   }
 
-  /// A call writes what callWrite says; _Take(place) stores null into place.
-  void forgetCallWrites(const CallExpr *CE) {
-    if (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_take &&
-        CE->getNumArgs() == 1) {
-      const Expr *Place = CE->getArg(0)->IgnoreParenImpCasts();
-      if (std::optional<PtrRef> R = storedPlace(Place)) {
-        if (R->Path)
-          invalidateMembersWithPrefix(*R->Path);
-        else if (!R->Pointee)
-          forgetFactsAbout(R->VD);
-        State.markNullable(*R);
-      }
-      forgetOverlapped(Place);
-      return;
+  /// _Take(Place) stores null into Place.
+  void handleTake(const Expr *Place) {
+    if (std::optional<PtrRef> R = storedPlace(Place)) {
+      if (R->Path)
+        invalidateMembersWithPrefix(*R->Path);
+      else if (!R->Pointee)
+        forgetFactsAbout(R->VD);
+      State.markNullable(*R);
     }
+    if (BoundsProven)
+      forgetOverlapped(Place);
+  }
+
+  /// A call writes what callWrite says.
+  void forgetCallWrites(const CallExpr *CE) {
     forgetWritten(inThreadVariable);
     forgetWrites(callWrite(CE, Ctx, writeContext()));
   }
