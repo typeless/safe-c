@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (187; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (188; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -281,6 +281,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `scanf-plain` | scanf writes whatever the address is; pass '&' of a local variable that is not a count, or the name of a local array, or read a line with 'fgets' and convert it ('strtol') |
 | `scanf-size` | this conversion can store %0 characters here, so the argument must be an array of at least that size; lower the width, or enlarge the array |
 | `sort-size` | the element size must be the size of %0 (write it with 'sizeof'): with any other size the sort would mix or overrun its elements |
+| `static-undefined` | %0 is 'static' and used, but this file does not define it: another file's function would be called instead, unchecked against this declaration; define it, or remove 'static' |
 | `strerror-shared` | 'strerror' may write its text into one buffer every thread shares, so two threads calling it race; use 'perror', or print 'errno' as a number |
 | `string-alias` | this buffer is checked for its terminator before the call, and %0 could change it after that; pass a string ('__null_terminated'), or a local array that no other argument can reach |
 | `string-result` | the result is a string inside a buffer that can still be changed; search a string ('__null_terminated'), or use 'str_find' (text.h) |
@@ -306,9 +307,9 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `type-not-in-safe-c` | Safe C has no rules for this kind of type ('%0') |
 | `types-file` | %0 here is believed as the library's contract, and nothing checks it; put it in a types file, a header that starts with '#pragma clang safe_c types' (types.md) |
 | `types-file-alone` | a types file adds contracts to a system or legacy header's declarations; no such header declares %0 before here |
-| `types-file-differs` | a types file restates %0 with a field written as another type than its definition's, so none of its annotations is used; write each field as the definition does |
+| `types-file-differs` | a types file restates %0 with other fields, types or layout than its definition, so none of its annotations is used; write each field as the definition does |
 | `types-file-late` | a types file restates '%0' after the program uses it; what was checked before here did not know what the types file says, so include it before the first use |
-| `types-file-marked` | %0 is annotated where the program defines its struct; restate it with the same annotations, or keep them only in the types file |
+| `types-file-marked` | %0 is annotated where the program defines it; restate it with the same annotations, or keep them only in the types file |
 | `unchecked-copy` | %0 holds state its library or an '__unsafe' function manages (an '_Unchecked' or library-private pointer), so a copy would share it and both could free it; pass a pointer to the one you have |
 | `union-alias` | a pointer to %0, a member of a union whose members have different types: the optimizer takes pointers to two of them as never overlapping, so a read could miss a write; use the member through the union, or copy it into a variable |
 | `union-init-mismatch` | this initializer sets the tag to %0 but fills %1, which is not live for that tag; initialize the member the tag names |

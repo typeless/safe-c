@@ -5031,6 +5031,8 @@ bool Sema::MergeFunctionDecl(FunctionDecl *New, NamedDecl *&OldD, Scope *S,
 
   /*TO_UPSTREAM(BoundsSafety) ON */
   if (getLangOpts().BoundsSafetyAttributes) {
+    if (getLangOpts().SafeC && takeSafeCTypesDeclaration(*this, New, Old))
+      NewQType = Context.getCanonicalType(New->getType());
     // This is the same logic to suppress warnings in system headers.
     // In case of system functions, we want to inherit counted_by attributes
     // from the old declaration.
@@ -7810,7 +7812,9 @@ NamedDecl *Sema::HandleDeclarator(Scope *S, Declarator &D,
     New = ActOnTypedefDeclarator(S, D, DC, TInfo, Previous);
   } else if (R->isFunctionType()) {
     const bool DeclaresNothing =
-        InSafeCTypesFile && llvm::all_of(Previous, [&](const NamedDecl *P) {
+        InSafeCTypesFile &&
+        D.getDeclSpec().getStorageClassSpec() != DeclSpec::SCS_static &&
+        llvm::all_of(Previous, [&](const NamedDecl *P) {
           return P->isImplicit() ||
                  isSafeCResourceHeader(*this, P->getLocation());
         });
@@ -21358,14 +21362,16 @@ Sema::ActOnTag(Scope *S, unsigned TagSpec, TagUseKind TUK, SourceLocation KWLoc,
                 NamedDecl *Hidden = nullptr;
                 bool HiddenDefVisible = false;
                 // (Safe C: a types file restates a struct of a system header
-                // or of the program to annotate its fields, in any C version;
-                // see ActOnDuplicateDefinition.)
+                // or of the program to annotate its fields, in any C version,
+                // before or after it; see ActOnDuplicateDefinition.)
                 if (SkipBody &&
                     (isRedefinitionAllowedFor(Def, NameLoc, &Hidden,
                                               HiddenDefVisible) ||
                      getLangOpts().C23 ||
                      (getLangOpts().SafeC &&
                       (PP.isSafeCTypesFile(NameLoc) ||
+                       (isa<RecordDecl>(Def) && !getLangOpts().CPlusPlus &&
+                        PP.isSafeCTypesFile(Def->getLocation())) ||
                        (SourceMgr.isInSystemHeader(Def->getLocation()) &&
                         !SourceMgr.isInSystemHeader(NameLoc)))))) {
                   // There is a definition of this tag, but it is not visible.
@@ -21816,10 +21822,13 @@ bool Sema::ActOnDuplicateDefinition(Scope *S, Decl *Prev,
   }
   if (!hasStructuralCompatLayout(Prev, SkipBody.New))
     return false;
-  if (getLangOpts().SafeC && isa<RecordDecl>(SkipBody.New) &&
-      PP.isSafeCTypesFile(SkipBody.New->getLocation()))
-    SafeCDiag(SkipBody.New->getLocation(), "types-file-differs")
-        << cast<NamedDecl>(SkipBody.New);
+  if (getLangOpts().SafeC && isa<RecordDecl>(SkipBody.New)) {
+    const NamedDecl *Restated = PP.isSafeCTypesFile(SkipBody.New->getLocation())
+                                    ? SkipBody.New
+                                    : cast<NamedDecl>(Prev);
+    if (PP.isSafeCTypesFile(Restated->getLocation()))
+      SafeCDiag(Restated->getLocation(), "types-file-differs") << Restated;
+  }
 
   // Make the previous decl visible.
   makeMergedDefinitionVisible(SkipBody.Previous);

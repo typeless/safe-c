@@ -87,6 +87,29 @@ not compile.
 - It comes before the first use of the struct. An `inline` function in the same header that uses the struct is such a use.
 - A field annotated in the header is restated with the same annotations.
 
+### A source file's own declarations
+
+A struct or a `static` function that a `.c` file defines itself is described in a types file of its own, passed with
+`-include` for that file. The types file comes first, and the source stays plain C:
+
+```c
+// safe-c/buf.c.h, passed as: -include safe-c/buf.c.h buf.c
+#include <stddef.h>
+#pragma clang safe_c types
+
+struct _View buf { int *__counted_by(len) p; size_t len; };
+static int sum(const int *__counted_by(n) p, size_t n);
+```
+
+```c
+// buf.c
+struct buf { int *p; size_t len; };
+static int sum(const int *p, size_t n) { int s = 0; for (size_t i = 0; i < n; i++) s ^= p[i]; return s; }
+```
+
+The compiler checks the definition against the types file: a struct must have the same fields, types and layout, and a
+parameter annotated in the source must say the same as the types file. Both are then checked as if annotated in place.
+
 ## Libraries with a types file
 
 Shipped in [safe-c-types](../safe-c-types) and used without any setup: `bzlib.h`, `curl/curl.h`, `curses.h`, `event2/buffer.h`, `event2/event.h`, `expat.h`, `freetype/freetype.h`, `jpeglib.h`, `libavcodec/avcodec.h`, `libavcodec/packet.h`, `libavformat/avformat.h`, `libavutil/frame.h`, `lz4.h`, `ncurses.h`, `openssl/bio.h`, `openssl/err.h`, `openssl/evp.h`, `openssl/rand.h`, `openssl/ssl.h`, `pcre2.h`, `png.h`, `SDL.h`, `SDL2/SDL.h`, `sqlite3.h`, `uv.h`, `webp/decode.h`, `webp/encode.h`, `webp/types.h`, `yaml.h`, `zlib.h`, `zstd.h`.

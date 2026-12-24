@@ -21,6 +21,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/Analysis/Analyses/MemberAccessPath.h"
@@ -412,21 +413,25 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "%0 is already defined, and its body was checked against the "
      "'alloc_size' written there; put 'alloc_size' on the definition"},
     {"types-file-differs", SafeCRule::TrustedPromise,
-     "a types file restates %0 with a field written as another type than its "
-     "definition's, so none of its annotations is used; write each field as "
-     "the definition does"},
+     "a types file restates %0 with other fields, types or layout than its "
+     "definition, so none of its annotations is used; write each field as the "
+     "definition does"},
     {"types-file-late", SafeCRule::TrustedPromise,
      "a types file restates '%0' after the program uses it; what was checked "
      "before here did not know what the types file says, so include it before "
      "the first use"},
     {"types-file-note-late", std::nullopt, "'%0' is used here"},
     {"types-file-marked", SafeCRule::TrustedPromise,
-     "%0 is annotated where the program defines its struct; restate it with the "
-     "same annotations, or keep them only in the types file"},
+     "%0 is annotated where the program defines it; restate it with the same "
+     "annotations, or keep them only in the types file"},
     {"types-file-note-marked", std::nullopt, "%0 is defined here"},
     {"types-file-alone", SafeCRule::TrustedPromise,
      "a types file adds contracts to a system or legacy header's "
      "declarations; no such header declares %0 before here"},
+    {"static-undefined", SafeCRule::TrustedPromise,
+     "%0 is 'static' and used, but this file does not define it: another "
+     "file's function would be called instead, unchecked against this "
+     "declaration; define it, or remove 'static'"},
     {"library-definition", SafeCRule::TrustedPromise,
      "%0 is declared by a system or legacy header or a types file, so it is "
      "not compiled as Safe C; declare a Safe C function in a Safe C header",
@@ -1303,8 +1308,13 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
       New && S.getPreprocessor().isSafeCTypesFile(New->getLocation());
   if (!S.getLangOpts().SafeC || !Prev || !New || Prev->isUnion() != New->isUnion())
     return false;
+  if (Prev->isInvalidDecl() || New->isInvalidDecl())
+    return true;
   const bool OfLibrary = SM.isInSystemHeader(Prev->getLocation());
-  if (!InTypesFile &&
+  const bool Before = !InTypesFile && !OfLibrary &&
+                      !SM.isInSystemHeader(New->getLocation()) &&
+                      S.getPreprocessor().isSafeCTypesFile(Prev->getLocation());
+  if (!InTypesFile && !Before &&
       (!OfLibrary || SM.isInSystemHeader(New->getLocation())))
     return false;
   // Believed only from a types file, which one line marks: elsewhere it
@@ -1316,7 +1326,7 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
   if (Name.empty())
     if (const auto *TD = New->getTypedefNameForAnonDecl())
       Name = TD->getName();
-  if (!InTypesFile) {
+  if (!InTypesFile && !Before) {
     S.SafeCDiag(New->getLocation(), "types-file")
         << ("this restatement of '" + Name + "'").str();
     return true;
@@ -1374,6 +1384,48 @@ bool clang::mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New) {
     }
     if (PI != PE || NI != NE)
       return false;
+  }
+  if (Before) {
+    auto Text = [&](const Attr *A) {
+      std::string T;
+      llvm::raw_string_ostream OS(T);
+      if (const auto *Inv = dyn_cast<SafeCInvariantAttr>(A))
+        Inv->getCond()->printPretty(OS, nullptr, Ctx.getPrintingPolicy());
+      else
+        A->printPretty(OS, Ctx.getPrintingPolicy());
+      return T;
+    };
+    auto SaysMore = [&](const Decl *P, const Decl *N) {
+      return llvm::any_of(N->attrs(), [&](const Attr *A) {
+        return !A->isImplicit() && llvm::none_of(P->attrs(), [&](const Attr *B) {
+                 return A->getKind() == B->getKind() && Text(A) == Text(B);
+               });
+      });
+    };
+    auto Marked = [&](const NamedDecl *P, const NamedDecl *N) {
+      S.SafeCDiag(P->getLocation(), "types-file-marked") << P;
+      S.SafeCDiag(N->getLocation(), "types-file-note-marked") << P;
+    };
+    for (auto [PR, NR] : Records) {
+      const ASTRecordLayout &PL = Ctx.getASTRecordLayout(PR);
+      const ASTRecordLayout &NL = Ctx.getASTRecordLayout(NR);
+      if (PL.getSize() != NL.getSize() ||
+          PL.getAlignment() != NL.getAlignment() ||
+          !llvm::all_of(llvm::seq(PL.getFieldCount()), [&](unsigned I) {
+            return PL.getFieldOffset(I) == NL.getFieldOffset(I);
+          }))
+        return false;
+      if (SaysMore(PR, NR))
+        Marked(PR, NR);
+    }
+    for (auto [P, N] : Pairs)
+      if (Unnamed(N->getType())
+              ? SaysMore(P, N)
+              : (isMarked(S.DropAutoNullTerminated(N->getType())) ||
+                 N->hasAttrs()) &&
+                    !sameText(S, P, N))
+        Marked(P, N);
+    return true;
   }
   if (SourceLocation Use = firstUseInProgram(S, Prev); Use.isValid()) {
     S.SafeCDiag(New->getLocation(), "types-file-late") << Name.str();
@@ -4143,7 +4195,8 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                                                          FD->getLocation()))
         Header = R;
     if (S.getPreprocessor().isSafeCTypesFile(FD->getLocation())) {
-      if (!safec::isLibraryDeclaration(S.Context, FD) && !FD->isInvalidDecl())
+      if (!safec::isLibraryDeclaration(S.Context, FD) &&
+          FD->isExternallyVisible() && !FD->isInvalidDecl())
         S.SafeCDiag(FD->getLocation(), "types-file-alone") << FD;
     } else if (Header && SafeCRedeclared &&
                FD->getType() != FD->getPreviousDecl()->getType())
@@ -4320,6 +4373,56 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
   if (const auto *V = dyn_cast<ValueDecl>(D); V && !isa<LabelDecl>(D))
     if (const char *K = unknownType(V->getType()))
       S.SafeCDiag(D->getLocation(), "type-not-in-safe-c") << K;
+}
+
+bool clang::takeSafeCTypesDeclaration(Sema &S, FunctionDecl *New,
+                                      const FunctionDecl *Old) {
+  const auto *FT = New->getType()->getAs<FunctionProtoType>();
+  if (!FT || Old->isExternallyVisible() ||
+      !S.getPreprocessor().isSafeCTypesFile(
+          Old->getFirstDecl()->getLocation()) ||
+      Old->getNumParams() != New->getNumParams())
+    return false;
+  ASTContext &Ctx = S.Context;
+  FieldRebinder R(S);
+  for (auto [N, O] : llvm::zip(New->parameters(), Old->parameters()))
+    R.Map[O] = N;
+  auto Bare = [&](QualType T) {
+    return T.getDesugaredType(Ctx).getCanonicalType().getUnqualifiedType();
+  };
+  auto Take = [&](QualType Now, QualType Was,
+                  SourceLocation Loc) -> TypeSourceInfo * {
+    const Qualifiers Own = Now.getQualifiers();
+    Now = Now.getUnqualifiedType();
+    Was = Was.getUnqualifiedType();
+    const QualType Plain = S.DropAutoNullTerminated(Now);
+    if (isMarked(Plain) || !isMarked(Was) || !keepsQualifiers(Now, Was) ||
+        !keepsQualifiers(Was, Now) || !Ctx.hasSimilarType(Bare(Plain), Bare(Was)))
+      return nullptr;
+    return R.TransformType(
+        Ctx.getTrivialTypeSourceInfo(Ctx.getQualifiedType(Was, Own), Loc));
+  };
+  bool Changed = false;
+  QualType Result = New->getReturnType();
+  if (const TypeSourceInfo *TSI =
+          Take(Result, Old->getReturnType(), New->getLocation())) {
+    Result = TSI->getType();
+    Changed = true;
+  }
+  SmallVector<QualType, 8> Params(FT->param_types());
+  for (auto [I, N] : llvm::enumerate(New->parameters()))
+    if (TypeSourceInfo *TSI = Take(N->getType(), Old->getParamDecl(I)->getType(),
+                                   N->getLocation())) {
+      N->setType(TSI->getType());
+      N->setTypeSourceInfo(TSI);
+      if (const auto *CAT = TSI->getType()->getAs<CountAttributedType>())
+        S.AttachDependerDeclsAttr(N, CAT, /*Level=*/0);
+      Params[I] = TSI->getType().getUnqualifiedType();
+      Changed = true;
+    }
+  if (Changed)
+    New->setType(Ctx.getFunctionType(Result, Params, FT->getExtProtoInfo()));
+  return Changed;
 }
 
 bool clang::isSafeCTypesFileDeclaration(Sema &S, SourceLocation Loc) {
