@@ -13,10 +13,14 @@ port). `puff()`, the original interface, is a small `__unsafe` wrapper around it
 | `setjmp`/`longjmp` on running out of input became a flag, `s->eof`, that `bits()` and `decode()` set; `puff_n` returns 2 when it is set, as the original did | `longjmp` goes back past checks |
 | The Huffman tables are arrays in `struct huffman`, not pointers to arrays on the side | their sizes are then part of the type, and every index is checked |
 | `struct state` is a `_View` with `__counted_by` on `in` and `out` | it borrows the caller's buffers |
+| `safe-c/puff.c.h`, passed with `-include`, states that `incnt <= inlen`, that `bitcnt` is 0 to 7, and that `bits()` takes at most 13 bits and returns at most 8191 | the compiler proves these once, and 18 of 25 checks at run time go away |
+| The size guards subtract (`len > s->inlen - s->incnt`) where the original adds (`s->incnt + len > s->inlen`) | the sum can wrap; the difference cannot, because `incnt <= inlen` |
+| `decode()` counts `len` up to `end`, where the bits in the buffer run out, and reads `h->count[len]`; the original counts `left` down and steps a pointer | the index then has a bound that can be stated |
 | The match copy takes two `_Slice`s, `to` and `from`, and copies between them | one check per copy instead of one per byte: the cost below went from 0.86x to 1.00x |
 | `puff_n(dest, destlen, source, sourcelen)` takes the counts by value and returns `{err, outlen, inlen}` | a count read through a pointer could be changed through another name |
 
-Lines: puff.c +70/-42 in all, with the wrapper and puff.h. The decoding loops are unchanged.
+Lines: puff.c +92/-76 in all, with the wrapper and puff.h. The slow `decode()` (`-DSLOW`) is unchanged; its differential test does not
+end, before this change too.
 
 ## Tests
 
