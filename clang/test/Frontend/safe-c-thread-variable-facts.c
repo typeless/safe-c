@@ -19,7 +19,6 @@ extern _Thread_local int codec_state _Thread_variable;
 int codec_open(int kind) _Writes();
 
 //--- facts.c
-// expected-note@* {{above stopped the ownership check}}
 // expected-note@* 2{{check it first}}
 #include "codec_types.h"
 struct at {
@@ -59,7 +58,6 @@ int stored(const int *__counted_by(4) a, struct at *at) {
 }
 
 //--- own.c
-// expected-note@* {{above stopped the ownership check}}
 // expected-note@* 1+{{check it before the access}}
 // expected-note@* 1+{{add a null check before dereferencing}}
 struct failure {
@@ -112,7 +110,7 @@ int changed_by_cleanup(void) {
   if (!last.reason)
     return 0;
   {
-    __attribute__((cleanup(done))) int i = 0;
+    __attribute__((cleanup(done))) int i = 0; // expected-error {{'cleanup' has no ownership rule}}
   }
   return last.reason[0]; // expected-error {{dereference of nullable pointer}}
 }

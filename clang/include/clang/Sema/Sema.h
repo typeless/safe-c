@@ -1464,6 +1464,11 @@ public:
   /// first Safe C error would hide every later one.
   unsigned NumSafeCSafetyErrors = 0;
 
+  /// Errors for a bound, a contract or a nonnull pointer that is not proven.
+  /// The analyses that issue them only read the finished AST, so the ClangIR
+  /// ownership pass runs when these are the only errors.
+  unsigned NumUnprovenErrors = 0;
+
   /// Set by the ClangIR ownership pass when it will check this TU. It runs
   /// after the end of the TU, and an `__unsafe` block may be needed only by it
   /// (to follow an `_Unchecked` pointer), so it reports unused `__unsafe`

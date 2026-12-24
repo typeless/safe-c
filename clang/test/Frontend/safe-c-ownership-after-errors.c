@@ -1,7 +1,8 @@
 // Issue 351: an error elsewhere in a file never hides the ownership errors
 // silently. The ownership check's own declaration errors (a global two threads
 // could race on) leave the AST as it was, so every function is still checked;
-// an error from Sema stops the check, and a note says so.
+// so do a bound and a pointer that are not proven (nullable.c). Any other error
+// from Sema stops the check, and a note says so.
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/race.c
 // RUN: %clang -fsafe-c -fsyntax-only -Xclang -verify %t/nullable.c
@@ -23,9 +24,11 @@ int g(int i) { return k[i]; }
 
 //--- nullable.c
 #include <stdlib.h>
-void f(char *_Owned _Nullable p) { free(p); free(p); }
+void f(char *_Owned _Nullable p) {
+  free(p); // expected-note {{'p' is freed here}}
+  free(p); // expected-error {{'p' is freed after it was freed on line 3}}
+}
 int g(int *_Nullable q) { return *q; } // expected-error {{dereference of nullable pointer}} expected-note {{add a null check}}
-// expected-note@* {{1 error above stopped the ownership check (double frees, use after free, leaks); fix it to see those errors}}
 
 //--- plain.c
 #include <stdlib.h>

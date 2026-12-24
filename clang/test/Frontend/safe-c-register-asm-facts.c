@@ -87,7 +87,7 @@ unsigned leaf(unsigned n) {
 }
 
 //--- x86-bad.c
-// expected-note@* {{errors above stopped the ownership check}}
+// expected-note@* {{1 error above stopped the ownership check}}
 #include <safec.h>
 int third_output(int *__counted_by(4) p) __bounds_proven {
   unsigned a = 0, b = 0, c = 0, d = 1;

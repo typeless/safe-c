@@ -8,7 +8,7 @@
 // RUN:   -fnullability-default=nonnull -include safec.h -verify %s
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fsafe-c-bounds=proven -fbounds-safety -fnullability-safety \
 // RUN:   -fnullability-default=nonnull -include safec.h \
-// RUN:   -mllvm -safe-c-ownership=true -verify %s
+// RUN:   -mllvm -safe-c-ownership=true -verify=expected,owner %s
 // expected-note@* 0+ {{above stopped the ownership check}}
 
 _Thread_local char text[16];
@@ -49,7 +49,7 @@ int passed_as_variable_argument(void) {
   char local[4];
   char *p = local;
   local[3] = 0;
-  note("s", p);
+  note("s", p); // owner-error {{a function with '...' has no ownership rule}}
   return len(local, 4);
 }
 
@@ -57,7 +57,7 @@ int passed_with_no_row(void) {
   char local[4];
   char *p = local;
   local[3] = 0;
-  note_any("s", p);
+  note_any("s", p); // owner-error {{a function with '...' has no ownership rule}}
   return len(local, 4); // expected-error {{cannot prove}}
 }
 
