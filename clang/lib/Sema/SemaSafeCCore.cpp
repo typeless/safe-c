@@ -1875,7 +1875,7 @@ private:
                    ? unknownRecord(CE)
                    : A;
       if (const auto *ME = dyn_cast<MemberExpr>(Sub->IgnoreParens());
-          ME && T->isIntegralOrEnumerationType() && isLocalPath(ME))
+          ME && T->isIntegralOrEnumerationType() && satisfiesInvariant(ME))
         assumeInvariantAt(lower(ME->getBase()),
                           cast<FieldDecl>(ME->getMemberDecl()));
       Operand V = Sub->refersToBitField() ? havoc(T, src(CE))
@@ -1891,7 +1891,8 @@ private:
                 (UO && UO->getOpcode() == UO_Deref)))
         assumeSingle(
             V, T, isNonnullType(ST) ? Nullness::Nonnull : Nullness::MayBeNull);
-      if (const MemberExpr *AME = invariantArray(Sub); AME && isLocalPath(AME))
+      if (const MemberExpr *AME = invariantArray(Sub);
+          AME && satisfiesInvariant(AME))
         assumeElementInvariant(cast<FieldDecl>(AME->getMemberDecl()), V);
       if (auto Range = safeCConstTableRange(Ctx, Sub, TableRanges)) {
         emit(Assume{Compare{Cmp::Ge, T, V, constant(T, Range->first)},
@@ -3010,33 +3011,12 @@ private:
            !VD->getType().isVolatileQualified() && !VD->hasAttr<BlocksAttr>() &&
            VD->getDeclContext() == dyn_cast<DeclContext>(F.D);
   }
-  /// L names fields from a local of this function: no union member, volatile
-  /// member or atomic field, and the chain starts at a non-volatile local or at
-  /// a '->' on one.
-  bool isLocalPath(const Expr *L) const {
-    auto IsLocal = [&](const Expr *B) {
-      const auto *DRE = dyn_cast<DeclRefExpr>(B);
-      return isLocalVar(DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr);
-    };
-    L = L->IgnoreParens();
-    bool Member = false;
-    while (const auto *ME = dyn_cast<MemberExpr>(L)) {
-      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
-      if (!FD || FD->getParent()->isUnion() ||
-          ME->getType().isVolatileQualified() || FD->getType()->isAtomicType())
-        return false;
-      Member = true;
-      if (ME->isArrow()) {
-        const Expr *B = ME->getBase()->IgnoreParenImpCasts();
-        if (const auto *OVE = dyn_cast<OpaqueValueExpr>(B))
-          B = OVE->getSourceExpr()->IgnoreParenImpCasts();
-        return IsLocal(B);
-      }
-      L = ME->getBase()->IgnoreParens();
-      if (const auto *OVE = dyn_cast<OpaqueValueExpr>(L))
-        L = OVE->getSourceExpr()->IgnoreParens();
-    }
-    return Member && IsLocal(L);
+  /// ME is a field that its struct's _Invariant holds of: no volatile or
+  /// atomic one. A struct with an _Invariant is in no union.
+  static bool satisfiesInvariant(const MemberExpr *ME) {
+    const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+    return FD && !ME->getType().isVolatileQualified() &&
+           !FD->getType()->isAtomicType();
   }
 
   /// Before L, a field of a struct with an _Invariant that names it, is
@@ -4177,16 +4157,20 @@ struct Linear {
   }
 };
 
-/// A scalar cell of a slot: its offset in bytes and its type.
+/// A scalar cell of a slot: its offset in bytes, from the slot's start or from
+/// as many bytes past it as the variable Index holds, and its type.
 struct Cell {
   unsigned Slot;
+  unsigned Index;
   int64_t Offset;
   const Type *Ty;
   bool operator<(const Cell &O) const {
-    return std::tie(Slot, Offset, Ty) < std::tie(O.Slot, O.Offset, O.Ty);
+    return std::tie(Slot, Index, Offset, Ty) <
+           std::tie(O.Slot, O.Index, O.Offset, O.Ty);
   }
   bool operator==(const Cell &O) const {
-    return Slot == O.Slot && Offset == O.Offset && Ty == O.Ty;
+    return Slot == O.Slot && Index == O.Index && Offset == O.Offset &&
+           Ty == O.Ty;
   }
 };
 
@@ -4267,10 +4251,12 @@ struct Reach {
 };
 
 /// Where an address register points, as a constant offset in bytes from a
-/// place's root: a slot's start, or a pointer variable that no slot's
-/// address derives. An offset is at most SafeCLargestObjectBytes either way, so
-/// that it and a size never overflow; an address further off has none.
+/// place's root: a slot's start, or the bytes past it that the variable Index
+/// holds, or a pointer variable that no slot's address derives. An offset is at
+/// most SafeCLargestObjectBytes either way, so that it and a size never
+/// overflow; an address further off has none.
 struct SlotAt {
+  unsigned Index;
   int64_t Offset;
 };
 struct FieldAt {
@@ -5013,8 +4999,8 @@ private:
           const auto *R = std::get_if<Reg>(&L->Address);
           auto At = R ? SlotOf.find(R->Id) : SlotOf.end();
           if (At != SlotOf.end())
-            From[L->Result.Id] =
-                Cell{At->second, 0, L->Type.getCanonicalType().getTypePtr()};
+            From[L->Result.Id] = Cell{At->second, Zero, 0,
+                                      L->Type.getCanonicalType().getTypePtr()};
         } else if (const auto *X = std::get_if<Op>(&I);
                    X && X->Type->isUnsignedIntegerType()) {
           const auto *K = std::get_if<Arith>(&X->Kind);
@@ -5986,10 +5972,7 @@ private:
     EraseIf(S->SizedBy, [&](const auto &Sized) {
       return Of.count(Sized.first) || Is(Sized.second);
     });
-    EraseIf(S->Cells, [&](const auto &Held) {
-      std::optional<unsigned> Base = baseOf(Held.first);
-      return (Base && Of.count(*Base)) || Is(Held.second);
-    });
+    EraseIf(S->Cells, [&](const auto &Held) { return Is(Held.second); });
     EraseIf(S->Where,
             [&](const auto &Set) { return Of.count(Set.first.first); });
     llvm::SmallVector<unsigned, 16> Over(Defined);
@@ -5999,6 +5982,10 @@ private:
         for (unsigned N : It->second)
           if (Of.insert(N).second)
             Over.push_back(N);
+    EraseIf(S->Cells, [&](const auto &Held) {
+      std::optional<unsigned> Base = baseOf(Held.first);
+      return Base && Of.count(*Base);
+    });
     for (Facts *M : factSets(*S)) {
       llvm::SmallVector<uint64_t, 8> Gone;
       for (const auto &[K, C] : *M)
@@ -6008,9 +5995,16 @@ private:
         M->erase(K);
     }
   }
-  /// The numbered term a register's value is equal to, else its variable.
+  /// The numbered term a register's value is equal to, else its variable. A
+  /// conversion that keeps the value is what it converts.
   unsigned numberedAs(const Term &T) const {
-    const unsigned V = std::get<unsigned>(T);
+    unsigned V = std::get<unsigned>(T);
+    while (V != Zero && !isName(V) && Converted[V - 1]) {
+      const auto *From = std::get_if<unsigned>(&*Converted[V - 1]);
+      if (!From || *From == Zero || *From == V || !equal(*S, V, *From))
+        break;
+      V = *From;
+    }
     if (V == Zero || isName(V) || !NumberedOf[V - 1] ||
         !equal(*S, V, *NumberedOf[V - 1]))
       return V;
@@ -6037,7 +6031,7 @@ private:
   }
 
   /// The cell a scalar access of type T at A reaches: A derived from one slot
-  /// of a fixed size at a constant offset from its start.
+  /// of a fixed size at a known place in it.
   std::optional<Cell> cellAt(const Operand &A, QualType T) const {
     const auto *R = std::get_if<Reg>(&A);
     const auto *At = R ? std::get_if<SlotAt>(&Address[R->Id]) : nullptr;
@@ -6046,7 +6040,7 @@ private:
     unsigned Sl = SlotsOf[R->Id][0];
     if (!std::holds_alternative<FixedSize>(F.Slots[Sl].Size))
       return std::nullopt;
-    return Cell{Sl, At->Offset, T.getCanonicalType().getTypePtr()};
+    return Cell{Sl, At->Index, At->Offset, T.getCanonicalType().getTypePtr()};
   }
   /// The place a scalar access of type T at A reaches: a cell, or a field
   /// place when no slot's address derives A.
@@ -6067,6 +6061,8 @@ private:
     return FieldPlace{*Var, 0, Ty, Info.Parent, Info.Invariant};
   }
   static std::optional<unsigned> baseOf(const Place &P) {
+    if (const auto *C = std::get_if<Cell>(&P))
+      return C->Index == Zero ? std::nullopt : std::optional(C->Index);
     if (const auto *F = std::get_if<FieldPlace>(&P))
       return F->Base;
     if (const auto *L = std::get_if<LengthPlace>(&P))
@@ -6074,6 +6070,10 @@ private:
     if (const auto *Z = std::get_if<ZeroPlace>(&P))
       return Z->Origin;
     return std::nullopt;
+  }
+  /// The first place in the order of Cells that Slot and Index may be of.
+  static Cell cellsOf(unsigned Slot, unsigned Index) {
+    return {Slot, Index, std::numeric_limits<int64_t>::min(), nullptr};
   }
   /// The first place in the order of Cells that Base may be the base of.
   static FieldPlace fieldsOf(unsigned Base) {
@@ -6131,7 +6131,7 @@ private:
     if (const auto *C = std::get_if<Cell>(&P)) {
       if (!reaches(E, C->Slot))
         return true;
-      if (Bytes)
+      if (Bytes && Bytes->At.Index == C->Index)
         return !Overlaps(Bytes->At.Offset, Bytes->End, C->Offset, C->Ty);
     } else if (Bytes || Whole) {
       if (!Escaped[Bytes ? Bytes->At.Slot : Whole->Slot])
@@ -6175,9 +6175,7 @@ private:
     if (const auto *C = std::get_if<Cell>(&P))
       return reaches(E, C->Slot)
                  ? std::nullopt
-                 : std::optional<Place>(
-                       Cell{C->Slot + 1, std::numeric_limits<int64_t>::min(),
-                            nullptr});
+                 : std::optional<Place>(cellsOf(C->Slot + 1, Zero));
     const auto *Fields = std::get_if<FieldBytes>(&E.Where);
     const auto *G = Fields ? std::get_if<FieldPlace>(&P) : nullptr;
     if (!G || G->Base != Fields->At.Base)
@@ -6212,9 +6210,14 @@ private:
       }
     };
     if (const auto *Bytes = std::get_if<CellBytes>(&E.Where)) {
-      const Cell First{Bytes->At.Slot, Bytes->At.Offset - WidestHeld, nullptr},
-          Past{Bytes->At.Slot, Bytes->End, nullptr};
+      const auto [Slot, Index, Offset, Ty] = Bytes->At;
+      const Cell First{Slot, Index, Offset - WidestHeld, nullptr},
+          Past{Slot, Index, Bytes->End, nullptr};
+      Drop(S->Cells.lower_bound(cellsOf(Slot, Zero)),
+           S->Cells.lower_bound(cellsOf(Slot, Index)));
       Drop(S->Cells.lower_bound(First), S->Cells.lower_bound(Past));
+      Drop(S->Cells.lower_bound(cellsOf(Slot, Index + 1)),
+           S->Cells.lower_bound(cellsOf(Slot + 1, Zero)));
       Drop(S->Cells.lower_bound(fieldsOf(0)), S->Cells.end());
       return;
     }
@@ -6254,7 +6257,7 @@ private:
   void inst(const SlotAddr &I) {
     const auto *Size = std::get_if<FixedSize>(&F.Slots[I.Slot].Size);
     define(I.Result, Size ? object(Size->Bytes, objectName(I.Slot)) : Value());
-    Address[I.Result.Id] = SlotAt{0};
+    Address[I.Result.Id] = SlotAt{Zero, 0};
   }
   void inst(const Op &I) {
     const auto *K = std::get_if<Arith>(&I.Kind);
@@ -6276,7 +6279,7 @@ private:
       if (const auto *Sa = std::get_if<SlotAt>(&Address[Base->Id]);
           Sa && SlotsOf[I.Result.Id].size() == 1) {
         if (InAnObject(Sa->Offset + Step))
-          At = SlotAt{Sa->Offset + Step};
+          At = SlotAt{Sa->Index, Sa->Offset + Step};
       } else if (SlotsOf[I.Result.Id].empty() && I.Type->isPointerType()) {
         std::optional<Term> Root = term(*Base);
         const auto *RootVar = Root ? std::get_if<unsigned>(&*Root) : nullptr;
@@ -6287,6 +6290,23 @@ private:
           At = FieldAt{*RootVar, Step};
         }
       }
+    } else if (const auto *By = std::get_if<Reg>(&I.RHS);
+               K && *K == Arith::Add && Base && By && S &&
+               I.Type->isPointerType()) {
+      const std::optional<Term> Root = term(*Base), Bytes = term(*By);
+      const auto *Sa = std::get_if<SlotAt>(&Address[Base->Id]);
+      const auto *Fa = std::get_if<FieldAt>(&Address[Base->Id]);
+      const auto *RootVar = Root ? std::get_if<unsigned>(&*Root) : nullptr;
+      auto Past = [&](unsigned From) {
+        return numbered(Arith::Add, Ctx.VoidPtrTy, Term(From),
+                        numberedAs(*Bytes));
+      };
+      const bool Varies = Bytes && std::holds_alternative<unsigned>(*Bytes);
+      if (Varies && Sa && SlotsOf[I.Result.Id].size() == 1)
+        At = SlotAt{Sa->Index == Zero ? numberedAs(*Bytes) : Past(Sa->Index),
+                    Sa->Offset};
+      else if (Varies && SlotsOf[I.Result.Id].empty() && (Fa || RootVar))
+        At = FieldAt{Past(Fa ? Fa->Base : *RootVar), Fa ? Fa->Offset : 0};
     }
     std::optional<Term> Source;
     llvm::APInt Step(ProofBits, 0);
@@ -6828,6 +6848,18 @@ private:
            le(St, Sh.Source, Sh.Result, -Sh.K);
   }
   void inst(const Narrow &I) {
+    narrowTo(I);
+    const auto *From = std::get_if<Reg>(&I.Pointer);
+    if (!From)
+      return;
+    Address[I.Result.Id] = Address[From->Id];
+    const std::optional<Term> Root = term(*From);
+    const auto *Var = Root ? std::get_if<unsigned>(&*Root) : nullptr;
+    if (Var && SlotsOf[From->Id].empty() &&
+        std::holds_alternative<std::monostate>(Address[From->Id]))
+      Address[I.Result.Id] = FieldAt{*Var, 0};
+  }
+  void narrowTo(const Narrow &I) {
     Value P = value(I.Pointer), N = value(I.Size);
     if (const auto *Null = std::get_if<Interval>(&P);
         Null && Null->Lo && Null->Hi && Null->Lo->isZero() &&
@@ -6933,7 +6965,7 @@ private:
     Reads[I.Result.Id] = Held;
     if (!Held)
       carryBounds(*S, I.Result, I.Type);
-    if (P && !Held && std::holds_alternative<FieldPlace>(*P)) {
+    if (P && !Held) {
       Tracked.insert(I.Result.Id + 1);
       WidestHeld = std::max(WidestHeld, int64_t(sizeOfFixed(Ctx, I.Type)));
       S->Cells[*P] = I.Result.Id + 1;
@@ -7103,11 +7135,15 @@ private:
     const auto *A = std::get_if<Reg>(&I.Address);
     if (!A)
       return E;
-    if (std::optional<Cell> C = cellAt(I.Address, I.Type)) {
-      E.Where = CellBytes{*C, C->Offset + int64_t(Bytes)};
-      return E;
-    }
     const llvm::APInt Size(ProofBits, Bytes);
+    if (std::optional<Cell> C = cellAt(I.Address, I.Type)) {
+      const Value At = value(I.Address);
+      const auto *Ptr = std::get_if<PointerValue>(&At);
+      if (C->Index == Zero || (Ptr && within(*S, *Ptr, Size))) {
+        E.Where = CellBytes{*C, C->Offset + int64_t(Bytes)};
+        return E;
+      }
+    }
     std::optional<Place> P = placeAt(I.Address, I.Type);
     if (const auto *F = P && Bytes ? std::get_if<FieldPlace>(&*P) : nullptr) {
       E.Where = FieldBytes{*F, F->Offset + int64_t(Bytes)};
@@ -8193,7 +8229,7 @@ private:
       if (Held.size() != Arms.size())
         continue;
       if (std::optional<unsigned> Base = baseOf(C);
-          Base && isNameOf(B, Term(*Base)))
+          Base && boundToNameOf(B, *Base))
         continue;
       Join(C, std::move(Held));
     }
@@ -10030,7 +10066,9 @@ private:
             using Kind = std::decay_t<decltype(At)>;
             if constexpr (std::is_same_v<Kind, ZeroPlace>)
               At.Origin = *V;
-            else if constexpr (!std::is_same_v<Kind, Cell>)
+            else if constexpr (std::is_same_v<Kind, Cell>)
+              At.Index = *V;
+            else
               At.Base = *V;
           },
           P);

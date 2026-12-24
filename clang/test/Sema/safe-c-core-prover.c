@@ -254,7 +254,7 @@ int conditional_local(int c) {
 int comma_local(void) {
   int x = 1, y = 0;
   *(y++, &x) = 9;
-  // CHECK-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove '0 <= x && x < 4'
+  // CHECK-DAG: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove 'x < 4'
   return a4[x];
 }
 
