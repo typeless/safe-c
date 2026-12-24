@@ -314,6 +314,12 @@ local int decode(struct state *s, const struct huffman *h)
 }
 #endif /* SLOW */
 
+/* Safe C: code lengths, with the limit that construct() assumed. It takes this
+   and the entries' range from..end-1, not a pointer to the first and n */
+struct lengths {
+    short len[MAXCODES];
+} _Invariant(0 <= len[] && len[] <= MAXBITS);
+
 /*
  * Given the list of code lengths length[0..n-1] representing a canonical
  * Huffman code for n symbols, construct the tables required to decode those
@@ -346,7 +352,9 @@ local int decode(struct state *s, const struct huffman *h)
  * - Within a given code length, the symbols are kept in ascending order for
  *   the code bits definition.
  */
-local int construct(struct huffman *h, const short *__counted_by(n) length, int n)
+local int construct(struct huffman *h, const struct lengths *length, int from,
+                    int end)
+    _Pre(0 <= from && from <= end && end <= MAXCODES)
 {
     int symbol;         /* current symbol when stepping through length[] */
     int len;            /* current length when stepping through h->count[] */
@@ -356,9 +364,9 @@ local int construct(struct huffman *h, const short *__counted_by(n) length, int 
     /* count number of codes of each length */
     for (len = 0; len <= MAXBITS; len++)
         h->count[len] = 0;
-    for (symbol = 0; symbol < n; symbol++)
-        (h->count[length[symbol]])++;   /* assumes lengths are within bounds */
-    if (h->count[0] == n)               /* no codes! */
+    for (symbol = from; symbol < end; symbol++)
+        (h->count[length->len[symbol]])++;
+    if (h->count[0] == end - from)      /* no codes! */
         return 0;                       /* complete, but decode() will fail */
 
     /* check for an over-subscribed or incomplete set of lengths */
@@ -379,9 +387,9 @@ local int construct(struct huffman *h, const short *__counted_by(n) length, int 
      * put symbols in table sorted by length, by symbol order within each
      * length
      */
-    for (symbol = 0; symbol < n; symbol++)
-        if (length[symbol] != 0)
-            h->symbol[offs[length[symbol]]++] = symbol;
+    for (symbol = from; symbol < end; symbol++)
+        if (length->len[symbol] != 0)
+            h->symbol[offs[length->len[symbol]]++] = symbol - from;
 
     /* return zero for complete set, positive for incomplete set */
     return left;
@@ -561,25 +569,25 @@ local int fixed(struct state *s)
     /* build fixed huffman tables if first call (may not be thread safe) */
     if (virgin) {
         int symbol;
-        short lengths[FIXLCODES];
+        struct lengths lengths = {{0}};
 
         /* construct lencode and distcode */
 
         /* literal/length table */
         for (symbol = 0; symbol < 144; symbol++)
-            lengths[symbol] = 8;
+            lengths.len[symbol] = 8;
         for (; symbol < 256; symbol++)
-            lengths[symbol] = 9;
+            lengths.len[symbol] = 9;
         for (; symbol < 280; symbol++)
-            lengths[symbol] = 7;
+            lengths.len[symbol] = 7;
         for (; symbol < FIXLCODES; symbol++)
-            lengths[symbol] = 8;
-        construct(&lencode, lengths, FIXLCODES);
+            lengths.len[symbol] = 8;
+        construct(&lencode, &lengths, 0, FIXLCODES);
 
         /* distance table */
         for (symbol = 0; symbol < MAXDCODES; symbol++)
-            lengths[symbol] = 5;
-        construct(&distcode, lengths, MAXDCODES);
+            lengths.len[symbol] = 5;
+        construct(&distcode, &lengths, 0, MAXDCODES);
 
         /* do this just once */
         virgin = 0;
@@ -681,7 +689,7 @@ local int dynamic(struct state *s)
     int nlen, ndist, ncode;             /* number of lengths in descriptor */
     int index;                          /* index of lengths[] */
     int err;                            /* construct() return value */
-    short lengths[MAXCODES];            /* descriptor code lengths */
+    struct lengths lengths = {{0}};     /* descriptor code lengths */
     struct huffman lencode, distcode;   /* length and distance codes */
     static const short order[19] =      /* permutation of code length codes */
         {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
@@ -697,12 +705,12 @@ local int dynamic(struct state *s)
 
     /* read code length code lengths (really), missing lengths are zero */
     for (index = 0; index < ncode; index++)
-        lengths[order[index]] = bits(s, 3);
+        lengths.len[order[index]] = bits(s, 3) & 7;
     for (; index < 19; index++)
-        lengths[order[index]] = 0;
+        lengths.len[order[index]] = 0;
 
     /* build huffman table for code lengths codes (use lencode temporarily) */
-    err = construct(&lencode, lengths, 19);
+    err = construct(&lencode, &lengths, 0, 19);
     if (err != 0)               /* require complete code set here */
         return -4;
 
@@ -716,13 +724,13 @@ local int dynamic(struct state *s)
         if (symbol < 0)
             return symbol;          /* invalid symbol */
         if (symbol < 16)                /* length in 0..15 */
-            lengths[index++] = symbol;
+            lengths.len[index++] = symbol;
         else {                          /* repeat instruction */
             len = 0;                    /* assume repeating zeros */
             if (symbol == 16) {         /* repeat last length 3..6 times */
                 if (index == 0)
                     return -5;          /* no last length! */
-                len = lengths[index - 1];       /* last length */
+                len = lengths.len[index - 1];   /* last length */
                 symbol = 3 + bits(s, 2);
             }
             else if (symbol == 17)      /* repeat zero 3..10 times */
@@ -732,21 +740,21 @@ local int dynamic(struct state *s)
             if (index + symbol > nlen + ndist)
                 return -6;              /* too many lengths! */
             while (symbol--)            /* repeat last or zero symbol times */
-                lengths[index++] = len;
+                lengths.len[index++] = len;
         }
     }
 
     /* check for end-of-block code -- there better be one! */
-    if (lengths[256] == 0)
+    if (lengths.len[256] == 0)
         return -9;
 
     /* build huffman table for literal/length codes */
-    err = construct(&lencode, lengths, nlen);
+    err = construct(&lencode, &lengths, 0, nlen);
     if (err && (err < 0 || nlen != lencode.count[0] + lencode.count[1]))
         return -7;      /* incomplete code ok only for single length 1 code */
 
     /* build huffman table for distance codes */
-    err = construct(&distcode, lengths + nlen, ndist);
+    err = construct(&distcode, &lengths, nlen, nlen + ndist);
     if (err && (err < 0 || ndist != distcode.count[0] + distcode.count[1]))
         return -8;      /* incomplete code ok only for single length 1 code */
 
