@@ -902,16 +902,16 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
         case LENLENS:
             while (state->have < state->ncode) {
                 NEEDBITS(3);
-                state->lens[order[state->have++]] = (unsigned short)BITS(3);
+                state->lens.len[order[state->have++]] = (unsigned short)BITS(3);
                 DROPBITS(3);
             }
             while (state->have < 19)
-                state->lens[order[state->have++]] = 0;
+                state->lens.len[order[state->have++]] = 0;
             state->next = state->codes;
             state->distcode = state->codes;
             state->distsize = 0;
             state->lenbits = 7;
-            ret = inflate_table(CODES, state->lens, 19, &(state->next),
+            ret = inflate_table(CODES, &(state->lens), 0, 19, &(state->next),
                                 &(state->lenbits), state->work);
             /* Safe C: CODELENS reads this table, so it gets its size too */
             state->lencode = state->codes;
@@ -934,7 +934,7 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                 }
                 if (here.val < 16) {
                     DROPBITS(here.bits);
-                    state->lens[state->have++] = here.val;
+                    state->lens.len[state->have++] = here.val;
                 }
                 else {
                     if (here.val == 16) {
@@ -946,7 +946,7 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                             state->mode = BAD;
                             break;
                         }
-                        len = state->lens[state->have - 1];
+                        len = state->lens.len[state->have - 1];
                         copy = 3 + BITS(2);
                         DROPBITS(2);
                     }
@@ -971,7 +971,7 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                         break;
                     }
                     while (copy--)
-                        state->lens[state->have++] = (unsigned short)len;
+                        state->lens.len[state->have++] = (unsigned short)len;
                 }
             }
 
@@ -979,7 +979,7 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
             if (state->mode == BAD) break;
 
             /* check for end-of-block code (better have one) */
-            if (state->lens[256] == 0) {
+            if (state->lens.len[256] == 0) {
                 strm->msg = (z_const char *)
                     "invalid code -- missing end-of-block";
                 state->mode = BAD;
@@ -991,8 +991,8 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
                concerning the ENOUGH constants, which depend on those values */
             state->next = state->codes;
             state->lenbits = 9;
-            ret = inflate_table(LENS, state->lens, state->nlen, &(state->next),
-                                &(state->lenbits), state->work);
+            ret = inflate_table(LENS, &(state->lens), 0, state->nlen,
+                                &(state->next), &(state->lenbits), state->work);
             state->lencode = state->codes;
             state->lensize = (unsigned)(state->next - state->codes);
             if (ret) {
@@ -1002,7 +1002,8 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
             }
             table = state->next;
             state->distbits = 6;
-            ret = inflate_table(DISTS, state->lens + state->nlen, state->ndist,
+            ret = inflate_table(DISTS, &(state->lens), state->nlen,
+                                state->nlen + state->ndist,
                             &(state->next), &(state->distbits), state->work);
             state->distcode = table;
             state->distsize = (unsigned)(state->next - table);
