@@ -16,6 +16,7 @@
 
 #include "SemaSafeCContracts.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/SafeCTypes.h"
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
@@ -24,6 +25,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 #include <functional>
 
@@ -633,6 +635,117 @@ bool safec::satisfies(
 
 bool safec::zeroSatisfies(const CCond &C) {
   return satisfies(C, [](const CLeaf &) { return llvm::APInt(128, 0); });
+}
+
+bool safec::readsNoMemory(const Expr *E) {
+  E = E->IgnoreParens();
+  auto ChildrenReadNoMemory = [&] {
+    return llvm::all_of(E->children(), [](const Stmt *C) {
+      return !C || (isa<Expr>(C) && readsNoMemory(cast<Expr>(C)));
+    });
+  };
+  if (const auto *L = dyn_cast<InitListExpr>(E))
+    return llvm::all_of(L->inits(), readsNoMemory) &&
+           (!L->hasArrayFiller() || readsNoMemory(L->getArrayFiller()));
+  if (isa<ImplicitValueInitExpr, IntegerLiteral, CharacterLiteral,
+          FloatingLiteral>(E))
+    return true;
+  if (const auto *CE = dyn_cast<CastExpr>(E)) {
+    if (CE->getCastKind() == CK_ArrayToPointerDecay)
+      if (const auto *DRE =
+              dyn_cast<DeclRefExpr>(CE->getSubExpr()->IgnoreParens()))
+        return isa<VarDecl>(DRE->getDecl()) &&
+               DRE->getType()->isConstantArrayType();
+    const auto *EC = dyn_cast<ExplicitCastExpr>(CE);
+    return (!EC || !EC->getTypeAsWritten()->isVariablyModifiedType()) &&
+           readsNoMemory(CE->getSubExpr());
+  }
+  if (const auto *TE = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
+    return !TE->getTypeOfArgument()->isVariablyModifiedType();
+  if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+    return isa<EnumConstantDecl>(DRE->getDecl()) ||
+           (isa<VarDecl>(DRE->getDecl()) && DRE->getType()->isScalarType() &&
+            !DRE->getType().isVolatileQualified());
+  if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+    return OVE->getSourceExpr() && readsNoMemory(OVE->getSourceExpr());
+  if (const auto *BO = dyn_cast<BinaryOperator>(E))
+    return !BO->isAssignmentOp() && ChildrenReadNoMemory();
+  if (const auto *UO = dyn_cast<UnaryOperator>(E))
+    return !UO->isIncrementDecrementOp() && UO->getOpcode() != UO_Deref &&
+           UO->getOpcode() != UO_AddrOf && ChildrenReadNoMemory();
+  if (isa<ConditionalOperator, BoundsCheckExpr, MaterializeSequenceExpr,
+          AssumptionExpr, BoundsSafetyPointerPromotionExpr, GetBoundExpr>(E))
+    return ChildrenReadNoMemory();
+  return false;
+}
+
+llvm::SmallVector<const VarDecl *, 2> safec::setAgainByGoto(const Stmt *Body) {
+  struct Finder : RecursiveASTVisitor<Finder> {
+    struct Local {
+      const VarDecl *VD;
+      size_t FirstLabel, LabelsBefore;
+      bool SetAgain = false;
+    };
+    llvm::SmallVector<const LabelDecl *, 4> Labels;
+    llvm::SmallVector<Local, 4> Locals;
+    llvm::SmallPtrSet<const Decl *, 8> AddressTaken;
+    size_t LabelsBeforeBlock = 0;
+
+    bool TraverseCompoundStmt(CompoundStmt *CS) {
+      llvm::SaveAndRestore<size_t> Outer(LabelsBeforeBlock, Labels.size());
+      return RecursiveASTVisitor::TraverseCompoundStmt(CS);
+    }
+
+    bool VisitLabelStmt(LabelStmt *LS) {
+      Labels.push_back(LS->getDecl());
+      return true;
+    }
+    bool VisitVarDecl(VarDecl *VD) {
+      const QualType T = VD->getType();
+      if (VD->hasLocalStorage() && VD->getInit() &&
+          (T->isRecordType() || T->isArrayType()) &&
+          !readsNoMemory(VD->getInit()))
+        Locals.push_back({VD, LabelsBeforeBlock, Labels.size()});
+      return true;
+    }
+    bool VisitGotoStmt(GotoStmt *GS) {
+      for (Local &L : Locals)
+        L.SetAgain |=
+            llvm::is_contained(llvm::ArrayRef(Labels).slice(
+                                   L.FirstLabel, L.LabelsBefore - L.FirstLabel),
+                               GS->getLabel());
+      return true;
+    }
+    bool VisitUnaryOperator(UnaryOperator *UO) {
+      if (UO->getOpcode() == UO_AddrOf)
+        takeAddress(UO->getSubExpr());
+      return true;
+    }
+    bool VisitImplicitCastExpr(ImplicitCastExpr *ICE) {
+      if (ICE->getCastKind() == CK_ArrayToPointerDecay)
+        takeAddress(ICE->getSubExpr());
+      return true;
+    }
+    void takeAddress(const Expr *E) {
+      while (true) {
+        E = E->IgnoreParenImpCasts();
+        if (const auto *ME = dyn_cast<MemberExpr>(E); ME && !ME->isArrow())
+          E = ME->getBase();
+        else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+          E = ASE->getBase();
+        else
+          break;
+      }
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
+        AddressTaken.insert(DRE->getDecl());
+    }
+  } Found;
+  Found.TraverseStmt(const_cast<Stmt *>(Body));
+  llvm::SmallVector<const VarDecl *, 2> Out;
+  for (const Finder::Local &L : Found.Locals)
+    if (L.SetAgain && Found.AddressTaken.contains(L.VD))
+      Out.push_back(L.VD);
+  return Out;
 }
 
 llvm::SmallVector<ListedElement, 8>

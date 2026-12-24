@@ -155,6 +155,14 @@ namespace safec {
 /// The same local, or the same path of fields from one.
 bool sameLValue(const Expr *A, const Expr *B);
 
+/// E reads and writes no memory but the values of scalar variables.
+bool readsNoMemory(const Expr *E);
+
+/// The local structs, unions and arrays in Body, in order, that a 'goto' back
+/// in the same block sets again while a pointer to the object may be live,
+/// and whose initializer reads memory: it may read the object half set.
+llvm::SmallVector<const VarDecl *, 2> setAgainByGoto(const Stmt *Body);
+
 /// What an initializer list gives one array element: the value of Init, or
 /// Byte where Init is an #embed, which covers more than one element.
 struct ListedElement {

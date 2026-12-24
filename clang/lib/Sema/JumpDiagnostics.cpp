@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "SemaSafeCContracts.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -181,11 +182,12 @@ static ScopePair GetDiagForGotoScopeDecl(Sema &S, const Decl *D) {
     // there, which 'free(_Take(s.p))' would free. (C only warns about
     // jumping past an initializer, under -Wc++-compat.) A lone pointer
     // needs no rule here: reading one that is unset on some path is an error
-    // already.
+    // already. A struct with an _Invariant satisfies it from its initializer
+    // on.
     if (QualType E = S.Context.getBaseElementType(VD->getType());
         S.getLangOpts().SafeC && VD->hasLocalStorage() &&
         ((VD->getType()->isArrayType() && E->isPointerType()) ||
-         holdsPointer(E)))
+         holdsPointer(E) || safeCInvariantIn(S.Context, E)))
       return ScopePair(diag::note_protected_by_non_trivial_c_struct_init, 0);
 
     if (VD->hasLocalStorage()) {
@@ -264,6 +266,12 @@ static ScopePair GetDiagForGotoScopeDecl(Sema &S, const Decl *D) {
 
 /// Build scope information for a declaration that is part of a DeclStmt.
 void JumpScopeChecker::BuildScopeInformation(Decl *D, unsigned &ParentScope) {
+  VarDecl *VD = dyn_cast<VarDecl>(D);
+  Expr *Init = VD ? VD->getInit() : nullptr;
+  const bool InitIsOutside = S.getLangOpts().SafeC;
+  if (Init && InitIsOutside)
+    BuildScopeInformation(Init, ParentScope);
+
   // If this decl causes a new scope, push and switch to it.
   std::pair<unsigned,unsigned> Diags = GetDiagForGotoScopeDecl(S, D);
   if (Diags.first || Diags.second) {
@@ -274,9 +282,8 @@ void JumpScopeChecker::BuildScopeInformation(Decl *D, unsigned &ParentScope) {
 
   // If the decl has an initializer, walk it with the potentially new
   // scope we just installed.
-  if (VarDecl *VD = dyn_cast<VarDecl>(D))
-    if (Expr *Init = VD->getInit())
-      BuildScopeInformation(Init, ParentScope);
+  if (Init && !InitIsOutside)
+    BuildScopeInformation(Init, ParentScope);
 }
 
 /// Build scope information for a captured block literal variables.
