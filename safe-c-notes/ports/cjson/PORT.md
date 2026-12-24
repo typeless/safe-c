@@ -7,6 +7,9 @@ under `-fsafe-c`, and 18 of 18 test programs pass under Safe C and plain clang
 at -O2. The 3 cJSON_Utils tests are not ported (that library is not included).
 unity.c, the test harness, is compiled as plain C.
 
+cJSON.c is passed `-include safe-c/cJSON.c.h`, a types file that says its free
+wrapper reads none of the memory it is given.
+
 ## Cost
 
 - cJSON.c and cJSON.h: 448 changed lines out of 3,512. Most are annotations:
