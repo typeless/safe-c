@@ -186,7 +186,7 @@ int pointer_only(struct idle *s);
 #pragma clang safe_c types
 struct marked {
   int n;
-  int *p; // expected-error {{'p' is annotated where the program defines its struct}}
+  int *p; // expected-error {{'p' is annotated where the program defines it}}
   int *__counted_by(n) _Owned _Nullable q;
   const char *_Static  name;
   const char *_Owned text; // expected-error {{'text' is annotated where}}
@@ -217,7 +217,7 @@ struct once { int n; int *p; }; // expected-note {{'p' is defined here}}
 //--- types/differs.h
 #pragma clang safe_c types
 struct differs { int n; long k; }; // expected-error {{type 'struct differs' has incompatible definitions}}
-struct alike { struct { int k; } *_Nullable in; int *_Owned _Nullable p; }; // expected-error {{a types file restates 'alike' with a field written as another type}}
+struct alike { struct { int k; } *_Nullable in; int *_Owned _Nullable p; }; // expected-error {{a types file restates 'alike' with other fields, types or layout}}
 
 struct constant { int *p; }; // expected-error {{type 'struct constant' has incompatible definitions}}
 
@@ -252,7 +252,7 @@ struct outer {
 struct found { int n; int *__counted_by(n) _Owned _Nullable p; };
 
 union either { int *_Owned _Nullable o; long bits; };
-struct alike { struct { int k; } *_Nullable in; int *_Owned _Nullable p; }; // expected-error {{a types file restates 'alike' with a field written as another type}}
+struct alike { struct { int k; } *_Nullable in; int *_Owned _Nullable p; }; // expected-error {{a types file restates 'alike' with other fields, types or layout}}
 
 //--- types/inside.h
 #pragma clang safe_c types

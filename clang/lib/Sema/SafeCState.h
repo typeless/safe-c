@@ -79,9 +79,16 @@ bool checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F, SourceLocation Loc
 /// A types file's copy of a struct of a library or of the program ('struct pkt
 /// { uint8_t *__counted_by(size) data; int size; };' after the definition):
 /// when it differs only in annotations, and not in a field's size, those
-/// annotations go on the first definition and true is returned.
+/// annotations go on the first definition and true is returned. The types
+/// file's may come first: the program's definition is then checked against it.
 class RecordDecl;
 bool mergeSafeCTypesRecord(Sema &S, RecordDecl *Prev, RecordDecl *New);
+
+/// New redeclares Old, a static function a types file declared first: a
+/// parameter or result New writes with no annotation takes Old's. Returns
+/// whether New's type changed.
+bool takeSafeCTypesDeclaration(Sema &S, FunctionDecl *New,
+                               const FunctionDecl *Old);
 
 /// What a function pointer promises must be what the function promises.
 void checkSafeCFunctionConversion(Sema &S, QualType Dst, const Expr *Src);
