@@ -16,6 +16,9 @@ part. 21 `__unsafe`, a quarter of the file rewritten, a compiler crash worked ar
 nine places, a correct program that trapped at run time, and two memory bugs that a
 fully checked caller can still write through the ported API.
 
+parson.c is passed `-include safe-c/parson.c.h`, a types file that annotates its two
+container structs and three of its static functions, which stay plain C in parson.c.
+
 ## Cost
 
 Lines changed (a changed line counts once as added and once as removed):
