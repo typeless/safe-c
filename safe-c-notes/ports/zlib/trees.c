@@ -95,7 +95,7 @@ local ct_data static_dtree[D_CODES];
  * 5 bits.)
  */
 
-uch _dist_code[DIST_CODE_LEN];
+struct dist_codes _dist_code;
 /* Distance codes. The first 256 values correspond to the distances
  * 3 .. 258, the last 256 values correspond to the top 8 bits of
  * the 15 bit distances.
@@ -122,7 +122,8 @@ struct static_tree_desc_s {
     int     extra_base;          /* base index for extra_bits */
     int     elems;               /* max number of elements in the tree */
     int     max_length;          /* max bit length for the codes */
-} _Invariant(elems <= L_CODES && 0 < max_length && max_length <= MAX_BITS);
+} _Invariant(0 <= elems && elems <= L_CODES && 0 < max_length
+             && max_length <= MAX_BITS);
 
 #ifdef NO_INIT_GLOBAL_POINTERS
 #  define TCONST
@@ -337,7 +338,7 @@ local void tr_static_init(void) {
     for (code = 0 ; code < 16; code++) {
         base_dist[code] = dist;
         for (n = 0; n < (1 << extra_dbits[code]); n++) {
-            _dist_code[dist++] = (uch)code;
+            _dist_code.code[dist++] = (uch)code;
         }
     }
     Assert (dist == 256, "tr_static_init: dist != 256");
@@ -345,7 +346,7 @@ local void tr_static_init(void) {
     for ( ; code < D_CODES; code++) {
         base_dist[code] = dist << 7;
         for (n = 0; n < (1 << (extra_dbits[code] - 7)); n++) {
-            _dist_code[256 + dist++] = (uch)code;
+            _dist_code.code[256 + dist++] = (uch)code;
         }
     }
     Assert (dist == 256, "tr_static_init: 256 + dist != 512");
@@ -408,9 +409,10 @@ void gen_trees_header(void) {
                 static_dtree[i].Len, SEPARATOR(i, D_CODES-1, 5));
     }
 
-    fprintf(header, "const uch ZLIB_INTERNAL _dist_code[DIST_CODE_LEN] = {\n");
+    fprintf(header, "const struct dist_codes ZLIB_INTERNAL _dist_code = {{\n");
     for (i = 0; i < DIST_CODE_LEN; i++) {
-        fprintf(header, "%2u%s", _dist_code[i],
+        fprintf(header, "%2u%s", _dist_code.code[i],
+                i == DIST_CODE_LEN-1 ? "\n}};\n\n" :
                 SEPARATOR(i, DIST_CODE_LEN-1, 20));
     }
 
@@ -638,12 +640,12 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
     int max_code = -1; /* largest code with non zero frequency */
     int node;          /* new node being created */
     int leaves = 0;    /* Safe C: s->heap_len while the leaves are added */
+    int top = HEAP_SIZE; /* Safe C: s->heap_max while the tree is built */
 
     /* Construct the initial heap, with least frequent element in
      * heap[SMALLEST]. The sons of heap[n] are heap[2*n] and heap[2*n + 1].
      * heap[0] is not used.
      */
-    s->heap_max = HEAP_SIZE;
 
     for (n = 0; n < elems; n++) {
         if (tree[n].Freq != 0) {
@@ -678,12 +680,17 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
      * frequent nodes.
      */
     node = elems;              /* next internal node of the tree */
-    while (s->heap_len >= 2) { /* Safe C: at least 2 here, so as do-while */
+    /* Safe C: heap_len is at least 2 here, so as do-while. It starts at 286
+     * at most and each pass takes one from it, two from top and one more
+     * node, so the other two conditions always hold.
+     */
+    while (s->heap_len >= 2 && top > 2 && node <= HEAP_LAST) {
+        _Invariant(0 <= node && 0 < top);
         pqremove(s, tree, n);  /* n = node of least frequency */
         m = s->heap[SMALLEST]; /* m = node of next least frequency */
 
-        s->heap[--(s->heap_max)] = n; /* keep the nodes sorted by frequency */
-        s->heap[--(s->heap_max)] = m;
+        s->heap[--top] = n; /* keep the nodes sorted by frequency */
+        s->heap[--top] = m;
 
         /* Create a new node father of n and m */
         tree[node].Freq = tree[n].Freq + tree[m].Freq;
@@ -702,7 +709,8 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
 
     }
 
-    s->heap[--(s->heap_max)] = s->heap[SMALLEST];
+    s->heap[--top] = s->heap[SMALLEST];
+    s->heap_max = top;
 
     /* At this point, the fields freq and dad are set. We can now
      * generate the bit lengths.

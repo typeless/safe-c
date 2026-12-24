@@ -126,7 +126,7 @@ struct inflate_state {
     code FAR *__bidi_indexable next;
                                 /* next available space in codes[] (Safe C:
                                    carries the bounds of codes[]) */
-    unsigned short lens[320];   /* temporary storage for code lengths */
+    struct code_lens lens;      /* temporary storage for code lengths */
     unsigned short work[288];   /* work area for code table building */
     code codes[ENOUGH];         /* space for code tables */
     int sane;                   /* if false, allow invalid distance too far */

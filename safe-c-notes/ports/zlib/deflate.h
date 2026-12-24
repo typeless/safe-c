@@ -292,7 +292,8 @@ typedef struct internal_state {
     /* True if the hash table has been slid since it was cleared. */
 
 } _Invariant(0 <= level && level <= 9 && 0 <= heap_len
-             && heap_len <= HEAP_LAST)
+             && heap_len <= HEAP_LAST && 0 <= heap_max
+             && heap_max <= HEAP_LAST && 0 <= heap[] && heap[] <= HEAP_LAST)
 FAR deflate_state;
 
 /* Output a byte on the stream.
@@ -327,8 +328,13 @@ void ZLIB_INTERNAL _tr_stored_block(deflate_state *s,
                                     const Bytef *_Nullable __counted_by_or_null(stored_len) buf,
                                     ulg stored_len, int last);
 
+/* Safe C: the distance codes, with their limit */
+struct dist_codes {
+    uch code[512];
+} _Invariant(code[] < D_CODES);
+
 #define d_code(dist) \
-   ((dist) < 256 ? _dist_code[dist] : _dist_code[256+((dist)>>7)])
+   ((dist) < 256 ? _dist_code.code[dist] : _dist_code.code[256+((dist)>>7)])
 /* Mapping from a distance to a distance code. dist is the distance - 1 and
  * must not have side effects. _dist_code[256] and _dist_code[257] are never
  * used.
@@ -339,11 +345,11 @@ void ZLIB_INTERNAL _tr_stored_block(deflate_state *s,
 
 #if defined(GEN_TREES_H) || !defined(STDC)
   extern uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1];
-  extern uch ZLIB_INTERNAL _dist_code[512];
+  extern struct dist_codes ZLIB_INTERNAL _dist_code;
 #else
   /* Safe C: with their sizes (trees.h), so that each use is checked */
   extern const uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1];
-  extern const uch ZLIB_INTERNAL _dist_code[512];
+  extern const struct dist_codes ZLIB_INTERNAL _dist_code;
 #endif
 
 #ifdef LIT_MEM
