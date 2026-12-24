@@ -139,20 +139,20 @@ struct json_value_t {
 };
 
 struct json_object_t {
-    JSON_Value    * _Unchecked _Nullable wrapping_value;
-    size_t        *_Owned _Nullable __counted_by_or_null(cell_capacity) cells;
-    unsigned long *_Owned _Nullable __counted_by_or_null(item_capacity) hashes;
-    JSON_Name     *_Owned _Nullable __counted_by_or_null(item_capacity) names;
-    JSON_Slot     *_Owned _Nullable __counted_by_or_null(item_capacity) values;
-    size_t        *_Owned _Nullable __counted_by_or_null(item_capacity) cell_ixs;
+    JSON_Value    *wrapping_value;
+    size_t        *cells;
+    unsigned long *hashes;
+    JSON_Name     *names;
+    JSON_Slot     *values;
+    size_t        *cell_ixs;
     size_t         count;
     size_t         item_capacity;
     size_t         cell_capacity;
 };
 
 struct json_array_t {
-    JSON_Value  * _Unchecked _Nullable wrapping_value;
-    JSON_Slot   *_Owned _Nullable __counted_by_or_null(capacity) items;
+    JSON_Value  *wrapping_value;
+    JSON_Slot   *items;
     size_t       count;
     size_t       capacity;
 };
@@ -230,7 +230,7 @@ static char *_Owned _Nullable __counted_by_or_null(n) new_bytes(size_t n) {
 
 /* Frees bytes through the hook: a function of the program may take any bytes as
  * 'void *', a function pointer may not. */
-static void parson_free(void *_Owned _Nullable bytes) {
+static void parson_free(void *bytes) {
     settings.free_hook(bytes);
 }
 
@@ -241,8 +241,8 @@ static void parson_free(void *_Owned _Nullable bytes) {
 static void release_string(char *_Owned _Nullable __null_terminated p) {
     settings.free_hook(p);
 }
-PARSON_RELEASE(release_names, JSON_Name *)
-PARSON_RELEASE(release_slots, JSON_Slot *)
+__unsafe static void release_names(JSON_Name *p) { settings.free_hook(p); }
+__unsafe static void release_slots(JSON_Slot *p) { settings.free_hook(p); }
 PARSON_RELEASE(release_value, JSON_Value *)
 PARSON_RELEASE(release_object, JSON_Object *)
 PARSON_RELEASE(release_array, JSON_Array *)

@@ -298,7 +298,7 @@ static void copy_hooks(internal_hooks * const to, const internal_hooks * const f
 
 /* Frees bytes through the hook: a function of the program may take any bytes as
    'void *', a function pointer may not. */
-static void release(const internal_hooks * const hooks, void *_Owned _Nullable pointer)
+static void release(const internal_hooks * const hooks, void *pointer)
 {
     hooks->deallocate(pointer);
 }

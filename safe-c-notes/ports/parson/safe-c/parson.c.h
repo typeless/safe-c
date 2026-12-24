@@ -1,0 +1,33 @@
+/* What Safe C is told about parson.c's own structs and static functions,
+ * which parson.c defines in plain C. Passed with '-include' for parson.c only. */
+#include "../safec.h"
+#include "../parson.h"
+#pragma clang safe_c types
+
+typedef struct json_name JSON_Name;
+typedef struct json_slot JSON_Slot;
+
+struct json_object_t {
+    JSON_Value    * _Unchecked _Nullable wrapping_value;
+    size_t        *_Owned _Nullable __counted_by_or_null(cell_capacity) cells;
+    unsigned long *_Owned _Nullable __counted_by_or_null(item_capacity) hashes;
+    JSON_Name     *_Owned _Nullable __counted_by_or_null(item_capacity) names;
+    JSON_Slot     *_Owned _Nullable __counted_by_or_null(item_capacity) values;
+    size_t        *_Owned _Nullable __counted_by_or_null(item_capacity) cell_ixs;
+    size_t         count;
+    size_t         item_capacity;
+    size_t         cell_capacity;
+};
+
+struct json_array_t {
+    JSON_Value  * _Unchecked _Nullable wrapping_value;
+    JSON_Slot   *_Owned _Nullable __counted_by_or_null(capacity) items;
+    size_t       count;
+    size_t       capacity;
+};
+
+static void parson_free(void *_Owned _Nullable __sized_by_or_null(0) bytes);
+static void release_names(JSON_Name *_Owned _Nullable __sized_by_or_null(0) p);
+static void release_slots(JSON_Slot *_Owned _Nullable __sized_by_or_null(0) p);
+
+static int num_bytes_in_utf8_sequence(unsigned char c) _Post(return >= 0 && return <= 4);

@@ -18,8 +18,8 @@ done
 # larger frames need more than the default 8 MB stack.
 ulimit -s 65520
 # cJSON.c under ownership (its tests include a test framework, so they run without).
-"$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
-"$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
+"$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -include "$here/cjson/safe-c/cJSON.c.h" "$here/cjson/cJSON.c" || { echo "cJSON.c: ownership errors"; fail=1; }
+"$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only -include "$here/parson/safe-c/parson.c.h" "$here/parson/parson.c" || { echo "parson.c: ownership errors"; fail=1; }
 "$safec" -fsafe-c -w ${sdk:+-isysroot "$sdk"} -fsyntax-only "$here/stb_image/stb_image.c" || { echo "stb_image.c: ownership errors"; fail=1; }
 # heatshrink and minmea build with proven bounds (no checks at run time);
 # each run.sh tests that build against the original.
@@ -105,6 +105,7 @@ for spec in "${configs[@]}"; do
   port=$here/cjson; label=cjson
   # The tests #include cJSON.c themselves.
   lib=$out/unity.o; [ "$name" = asan ] && lib=$out/unity-asan.o
+  [ "$name" = safec ] && lib="-include $port/safe-c/cJSON.c.h $lib"
   run "$name" "$cc" $(ls "$port"/tests/*.c | grep -vE 'utils_tests|json_patch|unity_setup')
   port=$here/jsmn; label=jsmn; lib=
   run "$name" "${cc/-mllvm -safe-c-ownership=false /}" "$port"/test/tests.c # ownership on
@@ -122,10 +123,19 @@ for spec in "${configs[@]}"; do
   # tests.c runs every suite in one program and exits 1 if any check failed. The
   # second build puts every key in one hash chain, as upstream's Makefile does.
   # It reads tests/ and leaves two files there (it removes them by the wrong name).
-  port=$here/parson; label=parson; lib="-DTESTS_MAIN $port/parson.c"
-  run "$name" "$cc" "$port"/tests.c
-  label=parson-collisions; lib="$lib -DPARSON_FORCE_HASH_COLLISIONS"
-  run "$name" "$cc" "$port"/tests.c
+  port=$here/parson
+  for label in parson parson-collisions; do
+    flags=-DTESTS_MAIN; lib=$port/parson.c
+    [ $label = parson-collisions ] && flags="$flags -DPARSON_FORCE_HASH_COLLISIONS"
+    if [ "$name" = safec ]; then # parson.c.h describes parson.c alone
+      lib=$out/$label.o
+      # shellcheck disable=SC2086
+      $cc $flags -include "$port/safe-c/parson.c.h" -c -o "$lib" "$port/parson.c" 2>"$out/$label.log" ||
+        { echo "  FAIL $label build: $out/$label.log"; fail=1; }
+    fi
+    lib="$flags $lib"
+    run "$name" "$cc" "$port"/tests.c
+  done
   rm -f "$port"/tests/*_serialized*.txt
   port=$here/../../safe-c-std; label=std; lib=
   run "$name" "$cc" "$port"/tests/*.c
