@@ -66,10 +66,10 @@ theorem OkI.loadReadsCell {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A : Assn} 
     OkI R P fn e (fun st => A st ∧ CellHolds y q st) (.load r a) (fun st => q (st.reg r)) :=
   .load fun st ⟨hA, hq⟩ _ => ⟨y, hx st hA, by simp [St.set, upd]; exact hq⟩
 
-/-- A field place holds register `r`'s value: memory at `y` equals `r`. -/
+/-- A place holds register `r`'s value: memory at `y` equals `r`. -/
 def FieldHolds (y : Int) (r : Nat) : Assn := fun st => st.mem y = st.reg r
 
-/-- The load rule that records a field place: after `r := load a`, the cell `a` reached holds `r`'s value. -/
+/-- The load rule that records any place, a slot's or one a pointer reaches: after `r := load a`, the cell `a` reached holds `r`'s value. -/
 theorem OkI.loadRecordsField {R : Rules} {P : Prog} {fn : Fn} {e : Esc} {A Q : Assn} {r a : Nat} {y : Int}
     (h : ∀ st, A st → Fence fn e R.escapeAsked st → st.access a = some y ∧ Q (st.set r (st.mem y))) :
     OkI R P fn e A (.load r a) (fun st => Q st ∧ FieldHolds y r st) :=

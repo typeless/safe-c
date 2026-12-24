@@ -417,6 +417,61 @@ long room = 0;""", {
         "if ({cond} && {cond}) {site}", "if ({cond}) {site}",
     ],
 })
+SHAPES["elements"] = Shape("""struct O { int n, order[4]; } _Invariant(
+    0 <= n && n < 4 && 0 <= order[] && order[] < 4);
+struct H { struct O o; int v[4]; struct O os[2]; };
+static struct O shared = {1, {0, 1, 2, 3}};
+static void put(int *to, int v) { *to = v; }
+static void fill(struct H *to, int i, int v) {
+  if (i >= 0 && i < 4) to->v[i] = v;
+}""", """struct H h[2] = {0};
+struct H *p = &h[0], *q = &h[1];
+struct O *o = &h[0].o;
+int b[4] = {0}, v[4] = {{k}, {k}, 9, -1};
+int i = {k}, j = input();
+unsigned u = {k};
+long w = {k};
+int *r = &v[1];""", {
+    "k": ["0", "1", "2", "3", "4"],
+    "p": ["p", "q", "(&h[1])"],
+    "o": ["o->", "(*o).", "{p}->o.", "{p}->os[1].", "h[0].o.", "shared.",
+          "h[1].os[0].", "h[0].os[{var} & 1].", "{p}->os[{var} & 1]."],
+    "body": ["{stmt}\n" * n for n in range(3, 7)],
+    "var": ["i", "j", "u", "w"],
+    "x": ["{var}", "{var}", "{var}", "{k}"],
+    "in": ["{x} >= 0 && {x} < 4", "{x} < 4 && {x} >= 0", "(unsigned long){x} < 4",
+           "{x} >= 0 && {x} < 3"],
+    "place": ["v[{x}]", "{p}->v[{x}]", "v[1]", "{p}->v[2]", "(*{ref})"],
+    "ref": ["r", "&v[2]"],
+    "held": ["{o}n", "{o}order[2]", "{o}order[i & 3]"],
+    "value": ["i", "j", "{k}", "{k}", "{place}", "{held}"],
+    "cond": ["{x} < {k}", "{x} >= 0", "{place} < 4", "{place} >= 0",
+             "{x} == {x}", "go(0)"],
+    "assign": [
+        "{var} = {value};", "{var}++;", "i = j;", "i = u;", "u = i;", "w = i;",
+        "if ({in}) {place} = {value};", "if ({in}) {place}++;",
+        "{held} = {held};", "{held} = 3;",
+        "if (j >= 0 && j < 4) {held} = j;",
+        "r = &v[1];", "r = &{p}->v[2];", "o = &{p}->o;", "o = &{p}->os[1];",
+        "o = &shared;", "p = q;", "q = &h[0];",
+        "put(r, {value});", "fill({p}, i, {value});", "touch(r);", "touch(v);",
+        "h[0] = h[1];", "*o = shared;", "{p}->o = *o;",
+    ],
+    "change": ["{assign}", "{assign}", ";"],
+    "access": [
+        "b[{held}] = 1;", "b[{held}] = 1;", "{change} v[{held}] = {value};",
+        "if ({place#1} >= 0 && {place#1} < 4) { {change} b[{place#1}] = 1; }",
+        "if (i >= 0 && i < 4 && {place#1} >= 0 && {place#1} < 4)"
+        " { {change} b[{place#1}] = 1; }",
+        "if (u < 4 && v[u] >= 0 && v[u] < 4) { {change} b[v[u]] = 1; }",
+        "if (w >= 0 && w < 4 && {p#1}->v[w] >= 0 && {p#1}->v[w] < 4)"
+        " { {change} b[{p#1}->v[w]] = 1; }",
+        "for (i = 0; i < 4 && ++fuel < 40; i++) { if (v[i] >= 0 && v[i] < 4) b[v[i]] = 1; {change} }",
+        "for (i = 0; i < 4 && ++fuel < 40; i++) { if (v[i] < 0 || v[i] > 3) continue;"
+        " {change} b[v[i]] = 1; }",
+    ],
+})
+
 SHAPES["again"] = Shape("""struct P { int a, n; };
 static int get(struct P *p) { return p->a; }
 static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};
@@ -514,6 +569,9 @@ def test(name, text, work, sdk):
     binary = str(work / name)
     built = run(common + ["-g", source,
                           str(work / "runtime.o"), "-o", binary], 300)
+    errors = [e for e in built.stderr.split("\n") if " error: " in e]
+    if errors and all(e.endswith("[SC0053]") for e in errors):
+        return Result([], 0, 0, 0), text
     if built.returncode:
         raise RuntimeError(f"{name} does not build:\n{built.stderr[:2000]}")
     ran = run([binary, str(FUNCTIONS), str(INPUTS)], 600)

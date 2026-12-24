@@ -55,13 +55,29 @@ struct plain {
 int plain_read(const struct plain *p) {
   return comp[p->order[0]]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
 }
-void el_store_bad(struct jpeg *z, int i, int v) {
+void el_store_above(struct jpeg *z, int i, int v) {
   if (i < 0 || i >= 4)
     return;
   z->order[i] = 4;  // expected-error {{Safe C cannot prove '4 < 4' after this write to 'z->order[i]', as the invariant of 'struct jpeg' requires}} expected-note 0+ {{check the new value first}}
+}
+void el_store_below(struct jpeg *z, int i, int v) {
+  if (i < 0 || i >= 4)
+    return;
   z->order[i] = -1; // expected-error {{Safe C cannot prove '0 <= (-1)' after this write}} expected-note 0+ {{check the new value first}}
+}
+void el_store_unknown(struct jpeg *z, int i, int v) {
+  if (i < 0 || i >= 4)
+    return;
   z->order[i] = v;  // expected-error {{Safe C cannot prove '0 <= v' after this write}} expected-note 0+ {{check the new value first}}
+}
+void el_store_step(struct jpeg *z, int i, int v) {
+  if (i < 0 || i >= 4)
+    return;
   z->order[i]++;    // expected-error {{after this write to 'z->order[i]'}} expected-note 0+ {{check the new value first}}
+}
+void el_store_add(struct jpeg *z, int i, int v) {
+  if (i < 0 || i >= 4)
+    return;
   z->order[i] += 1; // expected-error {{after this write to 'z->order[i]'}} expected-note 0+ {{check the new value first}}
 }
 struct outer {
