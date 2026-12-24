@@ -126,21 +126,23 @@ struct _View state {   /* Safe C: borrows the caller's buffers, lives on the sta
 local int bits(struct state *s, int need)
 {
     long val;           /* bit accumulator (can use up to 20 bits) */
+    int bitcnt;         /* number of bits in val */
 
     /* load at least need bits into val */
     val = s->bitbuf;
-    while (s->bitcnt < need) {
+    bitcnt = s->bitcnt;
+    while (bitcnt < need) {
         if (s->incnt == s->inlen) {
             s->eof = 1;                 /* out of input */
             return 0;
         }
-        val |= (long)(s->in[s->incnt++]) << s->bitcnt;  /* load eight bits */
-        s->bitcnt += 8;
+        val |= (long)(s->in[s->incnt++]) << bitcnt;  /* load eight bits */
+        bitcnt += 8;
     }
 
     /* drop need bits and update buffer, always zero to seven bits left */
     s->bitbuf = (int)(val >> need);
-    s->bitcnt -= need;
+    s->bitcnt = (bitcnt - need) & 7;
 
     /* return need bits, zeroing the bits above that */
     return (int)(val & ((1L << need) - 1));
@@ -172,7 +174,7 @@ local int stored(struct state *s)
     s->bitcnt = 0;
 
     /* get length and check against its one's complement */
-    if (s->incnt + 4 > s->inlen)
+    if (s->inlen - s->incnt < 4)
         return 2;                               /* not enough input */
     len = s->in[s->incnt++];
     len |= s->in[s->incnt++] << 8;
@@ -181,13 +183,17 @@ local int stored(struct state *s)
         return -2;                              /* didn't match complement! */
 
     /* copy len bytes from in to out */
-    if (s->incnt + len > s->inlen)
+    if (len > s->inlen - s->incnt)
         return 2;                               /* not enough input */
     if (s->out != NIL) {
-        if (s->outcnt + len > s->outlen)
+        if (s->outcnt > s->outlen || len > s->outlen - s->outcnt)
             return 1;                           /* not enough output space */
-        while (len--)
-            s->out[s->outcnt++] = s->in[s->incnt++];
+        _Slice(unsigned char, to, s->out, s->outcnt, len);
+        _Slice(const unsigned char, from, s->in, s->incnt, len);
+        for (unsigned long i = 0; i < to_n; i++)
+            to[i] = from[i];
+        s->outcnt += len;
+        s->incnt += len;
     }
     else {                                      /* just scanning */
         s->outcnt += len;
@@ -272,19 +278,17 @@ local int decode(struct state *s, const struct huffman *h)
     int count;          /* number of codes of length len */
     int index;          /* index of first code of length len in symbol table */
     int bitbuf;         /* bits from stream */
-    int left;           /* bits left in next or left to process */
-    const short *next;  /* next number of codes */
+    int end;            /* value of len when the bits in bitbuf run out */
 
     bitbuf = s->bitbuf;
-    left = s->bitcnt;
     code = first = index = 0;
     len = 1;
-    next = h->count + 1;
+    end = len + s->bitcnt;
     while (1) {
-        while (left--) {
+        for (; len < end; len++) {
             code |= bitbuf & 1;
             bitbuf >>= 1;
-            count = *next++;
+            count = h->count[len];
             if (code - count < first) { /* if length len, return symbol */
                 s->bitbuf = bitbuf;
                 s->bitcnt = (s->bitcnt - len) & 7;
@@ -294,18 +298,17 @@ local int decode(struct state *s, const struct huffman *h)
             first += count;
             first <<= 1;
             code <<= 1;
-            len++;
         }
-        left = (MAXBITS+1) - len;
-        if (left == 0)
+        if (len > MAXBITS)
             break;
         if (s->incnt == s->inlen) {
             s->eof = 1;                 /* out of input */
             return -10;
         }
         bitbuf = s->in[s->incnt++];
-        if (left > 8)
-            left = 8;
+        end = len + 8;
+        if (end > MAXBITS+1)
+            end = MAXBITS+1;
     }
     return -10;                         /* ran out of codes */
 }
@@ -469,7 +472,7 @@ local int codes(struct state *s,
         if (symbol < 256) {             /* literal: symbol is the byte */
             /* write out the literal */
             if (s->out != NIL) {
-                if (s->outcnt == s->outlen)
+                if (s->outcnt >= s->outlen)
                     return 1;
                 s->out[s->outcnt] = symbol;
             }
@@ -494,7 +497,7 @@ local int codes(struct state *s,
 
             /* copy length bytes from distance bytes back */
             if (s->out != NIL) {
-                if (s->outcnt + len > s->outlen)
+                if (s->outcnt > s->outlen || (unsigned long)len > s->outlen - s->outcnt)
                     return 1;
 #ifdef INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR
                 while (len--) {
@@ -800,23 +803,11 @@ struct puff_result puff_n(unsigned char *_Nullable __counted_by_or_null(destlen)
                           const unsigned char *__counted_by(sourcelen) source,
                           unsigned long sourcelen)
 {
-    struct state s;             /* input/output state */
+    struct state s = {          /* input/output state */
+        dest, destlen, 0,               /* destlen is ignored if dest is NIL */
+        source, sourcelen, 0, 0, 0, 0};
     int last, type;             /* block information */
     int err;                    /* return value */
-
-    /* initialize output state */
-    s.out = dest;
-    s.outlen = destlen;                 /* ignored if dest is NIL */
-    s.outcnt = 0;
-
-    /* initialize input state */
-    s.in = source;
-    s.inlen = sourcelen;
-    s.incnt = 0;
-    s.bitbuf = 0;
-    s.bitcnt = 0;
-
-    s.eof = 0;
 
     {
         /* process blocks until last block or error */

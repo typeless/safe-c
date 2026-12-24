@@ -68,8 +68,14 @@ run_inih() { # name, compiler command
   while read -r base src flags; do
     total=$((total + 1))
     local exe=$out/$name-inih-$base
+    local lib=$port/ini.c
+    if [ "$name" = safec ]; then # ini.c.h describes ini.c alone
+      lib=$exe.o
+      # shellcheck disable=SC2086
+      $cc $flags -include "$port/safe-c/ini.c.h" -c -o "$lib" "$port/ini.c" 2>"$exe.log"
+    fi
     # shellcheck disable=SC2086
-    if $cc $flags -o "$exe" "$port/ini.c" "$port/tests/$src" 2>"$exe.log" &&
+    if $cc $flags -o "$exe" "$lib" "$port/tests/$src" 2>>"$exe.log" &&
       (cd "$port/tests" && perl -e 'alarm 60; exec @ARGV' "$exe" </dev/null >"$exe.out" 2>&1) &&
       cmp -s "$port/tests/baseline_$base.txt" "$exe.out"; then
       pass=$((pass + 1))
@@ -142,7 +148,7 @@ for spec in "${configs[@]}"; do
 done
 # puff: the Safe C build against the original (orig/) and zlib, on streams from
 # zlib, cut short and with bits flipped.
-r=; "$safec" -fsafe-c ${sdk:+-isysroot "$sdk"} -O2 -c -o "$out/puff-safe.o" "$here/puff/puff.c" &&
+r=; "$safec" -fsafe-c ${sdk:+-isysroot "$sdk"} -O2 -include "$here/puff/safe-c/puff.c.h" -c -o "$out/puff-safe.o" "$here/puff/puff.c" &&
   /usr/bin/clang -O2 -Dpuff=orig_puff -c -o "$out/puff-orig.o" "$here/puff/orig/puff.c" &&
   /usr/bin/clang -O2 -o "$out/puff-diff" "$here/puff/test/diff.c" "$out/puff-safe.o" "$out/puff-orig.o" -lz &&
   r=$("$out/puff-diff" 20000 1) && echo "puff: $r" || { echo "puff: FAILED $r"; fail=1; }
