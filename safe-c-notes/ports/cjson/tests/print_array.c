@@ -34,11 +34,9 @@ static void assert_print_array(const char * const expected, const char * const i
     printbuffer formatted_buffer = { 0, 0, 0, 0, 0, 0, { 0, 0, 0 } };
     printbuffer unformatted_buffer = { 0, 0, 0, 0, 0, 0, { 0, 0, 0 } };
 
-    parse_buffer parsebuffer = { 0, 0, 0, 0 };
-    /* strlen runs first: a call between the two dependent assignments is rejected */
     const size_t parsebuffer_length = strlen(input) + sizeof("");
-    parsebuffer.content = (const unsigned char*)__unsafe_null_terminated_to_indexable(input);
-    parsebuffer.length = parsebuffer_length;
+    const unsigned char *const content = (const unsigned char*)__unsafe_null_terminated_to_indexable(input);
+    parse_buffer parsebuffer = { content, parsebuffer_length, 0, 0 };
 
     /* buffer for formatted printing */
     /* unsafe: a stack buffer in an owned field; nothing here frees it */
