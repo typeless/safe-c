@@ -135,4 +135,60 @@ theorem signed_sum_fits {a b m s : Int} (ha : 0 ≤ a) (ham : a < m) (hb : -m �
     (h : s = if a + b < m then a + b else a + b - 2 * m) : -m ≤ a + b ∧ a + b < m := by
   split at h <;> omega
 
+/-- A product within a product: where neither wraps, the outer one is the product of all three factors, so it is one
+product however it is grouped. -/
+theorem product_expands {a b c : Int} (hi : -M ≤ a * b ∧ a * b < M) (ho : -M ≤ a * b * c ∧ a * b * c < M) :
+    wrap (wrap (a * b) * c) = a * b * c := by
+  have h : wrap (a * b) = a * b := by
+    generalize a * b = x at *
+    simp only [wrap, M] at *
+    omega
+  rw [h]
+  generalize a * b * c = y at *
+  simp only [wrap, M] at *
+  omega
+
+/-- A product whose factors are each between 0 and a factor of a product of at most `m`, where the factors left over are
+at least 1, is at most `m`: its own operation does not wrap where the other's does not. -/
+theorem monomial_fits {a b x y r m : Int} (ha : 0 ≤ a) (hab : a ≤ b) (hx : 0 ≤ x) (hxy : x ≤ y) (hr : 1 ≤ r)
+    (h : b * y * r ≤ m) : 0 ≤ a * x ∧ a * x ≤ m := by
+  have hax : a * x ≤ b * y := Int.mul_le_mul hab hxy hx (Int.le_trans ha hab)
+  have hby : 0 ≤ b * y := Int.mul_nonneg (Int.le_trans ha hab) (Int.le_trans hx hxy)
+  have hle : b * y * 1 ≤ b * y * r := Int.mul_le_mul_of_nonneg_left hr hby
+  rw [Int.mul_one] at hle
+  exact ⟨Int.mul_nonneg ha hx, by omega⟩
+
+/-- Factors that may be below 0 are in both products, and their product `s` is at least 0: where the other factors `a` of
+one are at most the others `b` of a product of at most `m`, the first product is at most `m` too. -/
+theorem signed_part_fits {s a b m : Int} (hs : 0 ≤ s) (ha : 0 ≤ a) (hab : a ≤ b) (h : b * s ≤ m) :
+    0 ≤ a * s ∧ a * s ≤ m :=
+  product_fits ha hab hs h
+
+/-- One factor `v` of a product replaced through a bound `v - w ≤ c`, where the product `r` of the others is at least 0:
+`k` times the product is at most `k` times the new one and `k * c` times the others. -/
+theorem row_step {k r v w c : Int} (hk : 0 ≤ k) (hr : 0 ≤ r) (h : v - w ≤ c) :
+    k * (r * v) ≤ k * (r * w) + k * c * r := by
+  have hs := Int.mul_le_mul_of_nonneg_left h (Int.mul_nonneg hk hr)
+  rw [Int.mul_sub, Int.mul_assoc, Int.mul_assoc] at hs
+  have he : k * r * c = k * c * r := by rw [Int.mul_assoc, Int.mul_comm r c, ← Int.mul_assoc]
+  omega
+
+/-- A product `m` of factors at least 0 is at most the end of a product of it and others that are at least 1. -/
+theorem part_of_product {k m r h : Int} (hk : 0 < k) (hm : 0 ≤ m) (hr : 1 ≤ r) (hh : k * (m * r) ≤ h) :
+    m ≤ h / k := by
+  rw [Int.le_ediv_iff_mul_le hk, Int.mul_comm]
+  have hle : m * 1 ≤ m * r := Int.mul_le_mul_of_nonneg_left hr hm
+  rw [Int.mul_one] at hle
+  exact Int.le_trans (Int.mul_le_mul_of_nonneg_left hle (Int.le_of_lt hk)) hh
+
+/-- A factor `v` at most `n` times a product `s` leaves the other factors `x` to the rest `y` of a product. -/
+theorem factor_by_product {k n c v s x y : Int} (hk : 0 < k) (hx : 0 ≤ x) (hs : 0 ≤ s) (hv : v ≤ n * s)
+    (h : k * n * x ≤ c * y) : k * (v * x) ≤ c * (s * y) := by
+  have h1 : k * (v * x) ≤ k * (n * s * x) :=
+    Int.mul_le_mul_of_nonneg_left (Int.mul_le_mul_of_nonneg_right hv hx) (Int.le_of_lt hk)
+  have h2 : s * (k * n * x) ≤ s * (c * y) := Int.mul_le_mul_of_nonneg_left h hs
+  have e1 : k * (n * s * x) = s * (k * n * x) := by ac_rfl
+  have e2 : c * (s * y) = s * (c * y) := by ac_rfl
+  omega
+
 end SafeC.BoundsCore
