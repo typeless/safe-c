@@ -78,6 +78,9 @@ inductive Cond where
   /-- No cell is within the bounds of both `p` and `q`: what a call checks of a `restrict` parameter's argument
   and each other pointer argument. -/
   | apart (p q : Opd)
+  /-- `a + b`, or `a * b` where `mul`, is between `lo` and `hi`, its type's least and greatest values: what the
+  run-time check of a count asks of the count's arithmetic. -/
+  | fits (mul : Bool) (a b : Opd) (lo hi : Int)
   /-- `c` holds wherever the test `t` does. -/
   | when (t : Test) (c : Cond)
 
@@ -181,6 +184,11 @@ def Cond.eval (st : St) : Cond → Bool
     match p.eval st, q.eval st with
     | .ptr _ lo hi, .ptr _ lo' hi' => decide (hi ≤ lo ∨ hi' ≤ lo' ∨ hi ≤ lo' ∨ hi' ≤ lo)
     | _, _ => true
+  | .fits mul a b lo hi =>
+    let x := (a.eval st).toInt
+    let y := (b.eval st).toInt
+    let v := if mul then x * y else x + y
+    decide (lo ≤ v ∧ v ≤ hi)
   | .when t c => !t.eval st || c.eval st
 
 def Op.apply : Op → Val → Val → Option Val

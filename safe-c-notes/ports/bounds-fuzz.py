@@ -511,6 +511,86 @@ int c = input(), e = {k}, f = {k}, s = 0;""", {
                "if ({cond}) b[{x}] = 1;"],
 })
 
+SHAPES["rows"] = Shape("""static int all(const int *__counted_by(rows * cols) q, unsigned rows, unsigned cols) {
+  return 0;
+}
+static int both(const int *__counted_by(a + c) q, unsigned a, unsigned c) { return 0; }
+static int four(const int *__counted_by(4 * a) q, unsigned a) { return 0; }
+static int some(const int *__counted_by(n) q, __SIZE_TYPE__ n) { return 0; }
+static int sall(const int *__counted_by(rows * cols) q, int rows, int cols) { return 0; }
+static int again(const int *__counted_by(rows * cols) q, unsigned rows, unsigned cols) {
+  return all(q, rows, cols);
+}
+static int over(const int *__counted_by(4 * a) q, unsigned a, unsigned c) {
+  if (c * 4 <= a * 4) return four(q, c);
+  return four(q, a);
+}""", """int b[24] = {0}, s = 0;
+{type} h = {dim}, w = {dim}, v = {dim}, j = 0, i = 0, x = 0, n = 0;
+char *_Nullable __indexable p = 0;""", {
+    "type": ["int", "int", "unsigned", "unsigned", "long", "__SIZE_TYPE__",
+             "unsigned short", "signed char"],
+    "k": ["0", "0", "0", "1", "2", "3"],
+    "dim": ["input()", "input()", "(go(0) ? {huge} : {small})",
+            "(go(0) ? {huge} : {small})", "(go(0) ? {small} : input())", "{small}"],
+    "small": ["1", "2", "3", "4", "5", "8", "0"],
+    "huge": ["65536", "65537", "0x40000001", "0x80000000u", "0x7fffffff",
+             "0x100000001", "0x8000000000000001", "-1", "-5"],
+    "most": ["0x7fffffff", "0x7fffffff", "24", "24", "0x7fff", "0xffffffffu",
+             "0xffffffffffffffff"],
+    "side": ["h", "w", "w", "v"],
+    "body": ["{sign}\n{fit}\n{odd}\n{take}\n{odd}\n{nest}{odd}\n{nest}",
+             "{sign}\n{take}\n{odd}\n{nest}{nest}",
+             "{sign}\n{fit}\n{take}\n{nest}{nest}",
+             "{sign}\n{deep}\n{odd}\n{layers}"],
+    "sign": ["if (h <= 0 || w <= 0) goto out;", "if (h <= 0 || w <= 0) goto out;",
+             "if (h < 0 || w < 0) goto out;", "if (w <= 0) goto out;", ";"],
+    "fit": ["if (h > {most} / w) goto out;", "if (h > {most} / w) goto out;",
+            "if (w != 0 && h > {most} / w) goto out;", "if (w > {most} / h) goto out;",
+            "if (h > {most} / v) goto out;", "if (h > {k} + 6 || w > 6) goto out;", ";"],
+    "take": ["if (h * w > 24) goto out;", "if (w * h > 24) goto out;",
+             "n = h * w;\nif (n > 24) goto out;", "if (h * w > 24 + {k}) goto out;",
+             "if (h > 24 / w) goto out;", "p = resize(h * w);",
+             "n = h * w;\np = resize(n);", "p = resize((__SIZE_TYPE__)h * w);",
+             "if ((__SIZE_TYPE__)h * w > 24) goto out;"],
+    "deep": ["if (v <= 0 || w > {most} / v || h > {most} / (w * v)) goto out;\n"
+             "if (h * (w * v) > 24) goto out;",
+             "if (v <= 0 || w > {most} / v || w * v <= 0 || h > 24 / (w * v)) goto out;",
+             "if (v <= 0 || h * (w * v) > 24) goto out;"],
+    "layers": ["for (j = {k}; j < h && ++fuel < 80; ++j) {\n"
+               "for (i = {k}; i < w * v && ++fuel < 80; ++i) {\n{odd}\n"
+               "b[j * (w * v) + i] = 1;\n}\n}\n"],
+    "nest": ["for (j = {k}; j < h && ++fuel < 80; ++j) {\n{row}}\n",
+             "for (j = {k}; j < h && ++fuel < 80; ++j) {\n{row}}\n",
+             "for (j = h; j > 0 && ++fuel < 80;) {\n--j;\n{row}}\n",
+             "for (j = {k}; j <= h && ++fuel < 80; ++j) {\n{row}}\n",
+             "for (j = {k}; j < {side} && ++fuel < 80; ++j) {\n{row}}\n",
+             "for (i = {k}; i < w && ++fuel < 80; ++i) {\n"
+             "for (j = {k}; j < h && ++fuel < 80; ++j) {\n{odd}\n{access}\n}\n}\n",
+             "j = input();\nif (j < h{low}) {\n{row}}\n"],
+    "low": [" && j >= 0", " && j >= 0", ""],
+    "row": ["{odd}\nfor (i = {k}; i < w && ++fuel < 80; ++i) {\n{access}\n}\n",
+            "for (i = {k}; i < w && ++fuel < 80; ++i) {\n{odd}\n{access}\n}\n",
+            "for (i = {k}; i < {side} && ++fuel < 80; ++i) {\n{access}\n}\n{odd}\n",
+            "i = w - 1 - {k};\nif (i >= 0) {\n{access}\n}\n",
+            "x = j * w;\nfor (i = {k}; i < w && ++fuel < 80; ++i) {\nb[x + i] = 1;\n}\n"],
+    "call": ["s = all(b, h, w);", "s = all(b, {side}, {side});", "s = four(b, {side});",
+             "if ({side#1} * 4 <= 24) s = four(b, {side#1});",
+             "if ({side#1} * 4u <= 24) s = four(b, {side#1});",
+             "if ({side#1} * 4ul <= 96) s = some(b, {side#1});",
+             "if ({side#1} + {side#2} <= 24) s = both(b, {side#1}, {side#2});",
+             "if ({side#1} * {side#2} <= 24) s = all(b, {side#1}, {side#2});",
+             "if ({side#1} * {side#2} <= 24) s = again(b, {side#1}, {side#2});",
+             "if ({side#1} <= 6) s = over(b, {side#1}, {side#2});",
+             "if ((int)({side#1} * {side#2}) >= 0 && (int)({side#1} * {side#2}) <= 24) "
+             "s = sall(b, (int){side#1}, (int){side#2});"],
+    "odd": [";", ";", ";", ";", "{call}", "{call}", "++{side};", "{side} = {side};",
+            "{side} = {dim};", "if (go(0)) {side} = {side};", "++j;", "n = i;"],
+    "access": ["b[j * w + i] = 1;", "b[j * w + i] = 1;", "b[w * j + i] = 1;",
+               "b[(__SIZE_TYPE__)j * w + i] = 1;", "b[j * w + i + {k}] = 1;",
+               "b[i * h + j] = 1;", "b[j * {side} + i] = 1;", "{call}",
+               "if (p) p[j * w + i] = 1;", "if (p) p[j * w + i] = 1;"],
+})
+
 SHAPES["again"] = Shape("""struct P { int a, n; };
 static int get(struct P *p) { return p->a; }
 static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};

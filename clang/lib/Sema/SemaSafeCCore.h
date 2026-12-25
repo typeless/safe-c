@@ -91,12 +91,20 @@ struct NonNull {
   Operand Pointer;
 };
 
+/// LHS Kind RHS, an `add` or a `mul`, does not wrap in Type (Lean's
+/// Cond.fits): what the run-time check of a count asks of its arithmetic.
+struct NoWrap {
+  Arith Kind;
+  QualType Type;
+  Operand LHS, RHS;
+};
+
 /// Then holds wherever Test does (Lean's Cond.when): the bounds or the count's
 /// range of a pointer that may be null, and the terminated string a call
 /// promises where its result says so.
 struct When {
   std::variant<NonNull, Compare> Test;
-  std::variant<Compare, InBounds, Terminated> Then;
+  std::variant<Compare, InBounds, Terminated, NoWrap> Then;
 };
 
 /// P and Q point into no common object (Lean's Cond.apart).
@@ -104,8 +112,8 @@ struct Apart {
   Operand P, Q;
 };
 
-using Cond =
-    std::variant<Compare, InBounds, HasRoom, NotBelow, Terminated, When, Apart>;
+using Cond = std::variant<Compare, InBounds, HasRoom, NotBelow, Terminated,
+                          When, Apart, NoWrap>;
 
 /// The obligation a check stands for.
 enum class CheckKind {
