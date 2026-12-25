@@ -182,7 +182,8 @@ least 0, as in `d * c > 0`.
 At a loop head, a pointer or an index that steps with a counter is related to it. If both rise, the prover guesses that
 `p - k * i` keeps its value from the loop's entry. If the counter falls, as in `while (n--) *p++ = 0`, it guesses that
 `p + k * i` does. A guess is made once each time the loop is entered, and is lost if a later visit or the edge check
-does not confirm it.
+does not confirm it. So a row pointer `p = b + j * w * c` that steps by `c` for each `i < w` stays inside `b`. A guess
+that starts at a variable needs a counter that a test compares, and one way into the loop.
 
 A pointer that carries its bounds (`__indexable`, `__bidi_indexable`) and comes from a parameter, a load or a call gets
 names for its offset and its size, where the function reads a pointer's bounds. So `__ptr_upper_bound(p) - p >= n` proves
@@ -263,6 +264,8 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
   count of three factors, test that each is at least 1: a product that fits says nothing of its parts where a factor may
   be 0.
 - A square is not expanded into bounds: `j * j + 2 * j` is not related to `(j + 1) * (j + 1)`.
+- An index that starts at a variable with no known upper limit and steps with a counter is not related to the counter:
+  their difference might wrap.
 - A test `h <= MAX / w` counts only where `h >= 0` and `w >= 1` are known before it, so test the signs first.
 - A variable is related to at most two rising and two falling counters of a loop: the one of the smallest step and the
   one of the largest step, where a counter that a comparison names comes first.
