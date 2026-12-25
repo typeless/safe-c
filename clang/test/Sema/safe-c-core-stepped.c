@@ -238,7 +238,9 @@ void bounded_twice(int *__counted_by(4) a) {
   if (d > 4)
     a[d] = 1;
   if (d > 3)
-    a[d] = 1; // expected-error {{cannot prove}} expected-note 0+ {{}}
+    a[d] = 1;
+  if (d > 2)
+    a[d + 1] = 1; // expected-error {{cannot prove}} expected-note 0+ {{}}
 }
 
 int other_counters(const char *__counted_by(n) in, int n) {
