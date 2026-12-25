@@ -138,8 +138,15 @@ with zero bytes by then. The variable is named in the initializer, or a `goto` b
 while its address is taken. The write is repeated after a label, a jump and an empty block, where control may have
 come from outside the initializer.
 
-Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `terminated(p)`, `apart(p, q)` and
-`when t: c`, which says that `c` holds wherever the test `t` does. The test is a comparison or `nonnull(p)`.
+Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `terminated(p)`, `apart(p, q)`,
+`no_wrap(a op b)` and `when t: c`, which says that `c` holds wherever the test `t` does. The test is a comparison or `nonnull(p)`.
+
+A count's `*` and `+` must not wrap: `if (h * w > n) return; f(q, h, w);` with `f`'s parameter counted by `rows * cols`
+is refused, since `h * w` is 0 for two factors of 65536. The run-time check traps there too. An argument may wrap: it is
+the value the callee gets. A pointer that already has a count gives the fact back: inside `f`, `rows * cols` does not
+wrap, since each caller has checked it. What a call returns gives no such fact: a types file states a library's count, and
+nothing has checked its arithmetic. An unsigned `a + b` also fits where it is not below `a`, and a signed one where the
+sum and one operand are not below 0.
 
 ## The prover
 
@@ -153,15 +160,21 @@ A state per block, joined where blocks meet and widened at loop heads. It holds:
 - facts that hold while a pointer is not null, or while a stored comparison is true;
 - for a buffer, the offset of a 0 stored in it.
 
-A sum or difference of two values, or a value times a constant, is a numbered term. A bounds check that the difference
+A sum, a difference or a product of two values is a numbered term. A bounds check that the difference
 bounds do not settle is tried as a linear proof over those terms, at most 16384 steps per function; past that it is
 unproven. A value too large for a fact (67 bits) is dropped, never rounded. A quotient by a constant `k` is related to
 what was divided where a comparison reads it: `k * (x / k) <= x` where `x >= 0` or `x / k >= 1`, and the two are at most
 `k - 1` apart.
 
+Two products by the same factor `w >= 0`, of any types, are related where neither wraps: `j - h <= c` gives `j * w <= h
+* w + c * w`, so `j < h` and `i < w` put `q[j * w + i]` inside `h * w` elements. A product does not wrap if its factors'
+ranges say so, if a test such as `h <= MAX / w` was passed, or if its other factor is between 0 and that of a product by
+`w` that does not.
+
 At a loop head, a pointer or an index that steps with a counter is related to it. If both rise, the prover guesses that
 `p - k * i` keeps its value from the loop's entry. If the counter falls, as in `while (n--) *p++ = 0`, it guesses that
-`p + k * i` does. A guess is made once, and is lost if a later visit or the edge check does not confirm it.
+`p + k * i` does. A guess is made once each time the loop is entered, and is lost if a later visit or the edge check
+does not confirm it.
 
 A pointer that carries its bounds (`__indexable`, `__bidi_indexable`) and comes from a parameter, a load or a call gets
 names for its offset and its size, where the function reads a pointer's bounds. So `__ptr_upper_bound(p) - p >= n` proves
@@ -237,8 +250,9 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
 
 ## Limits
 
-- Products of two variables are not related, so an access to row `j` of a table whose width is a variable (`q[j * w + i]`)
-  is not proven.
+- Products are related only by a factor they share. `(j * w) * c` and `j * (w * c)` are different terms, and so are
+  `h * w * 4` and `h * (w * 4)`, so write the size and the index with the same grouping.
+- A test `h <= MAX / w` counts only where `h >= 0` and `w >= 1` are known before it, so test the signs first.
 - A variable is related to at most two rising and two falling counters of a loop: the one of the smallest step and the
   one of the largest step, where a counter that a comparison names comes first.
 - `while (p < end) *p++ = 0` on an `int *__indexable` is not proven: its size need not be a multiple of the element, so

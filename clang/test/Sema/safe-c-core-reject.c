@@ -1722,7 +1722,7 @@ again:;
     return a[*r]; // expected-error {{Safe C cannot prove}} expected-note {{}}
   k = 1;
   int vl[n][n];
-  unsigned long sz = sizeof(*(r = t, vl)); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  unsigned long sz = sizeof(*(r = t, vl)); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}}
   (void)sz;
   *r = 2;
   if (*r < 0 || *r >= 4)
@@ -1743,7 +1743,7 @@ again:;
     return a[*r]; // expected-error {{Safe C cannot prove}} expected-note {{}}
   k = 1;
   int vl[n][n];
-  unsigned long sz = sizeof(vl[(r = &t[0], 0)]); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  unsigned long sz = sizeof(vl[(r = &t[0], 0)]); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{('vl' holds 'n' elements)}} expected-note {{check it}}
   (void)sz;
   *r = 2;
   if (*r < 0 || *r >= 4)
@@ -1757,7 +1757,7 @@ int deref_after_store_in_vla_operand(int n, int *p) {
   if (*p < 0 || *p >= 4)
     return 0;
   int vl[n][n];
-  unsigned long sz = sizeof(vl[(*p = 9, 0)]); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  unsigned long sz = sizeof(vl[(*p = 9, 0)]); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{('vl' holds 'n' elements)}} expected-note {{check it}}
   (void)sz;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
@@ -1768,7 +1768,7 @@ int deref_after_store_in_vla_typeof(int n, int *p) {
   if (*p < 0 || *p >= 4)
     return 0;
   int vl[n][n];
-  typeof(vl[(*p = 9, 0)]) row; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  typeof(vl[(*p = 9, 0)]) row; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{('vl' holds 'n' elements)}} expected-note {{check it}}
   (void)row;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
@@ -1779,7 +1779,7 @@ int deref_after_store_in_nested_vla_sizeof(int n, int *p) {
   if (*p < 0 || *p >= 4)
     return 0;
   int vl[n][n];
-  unsigned long sz = sizeof(vl[0 * sizeof(int[(*p = 9, n)])]); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  unsigned long sz = sizeof(vl[0 * sizeof(int[(*p = 9, n)])]); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{('vl' holds 'n' elements)}} expected-note {{check it}}
   (void)sz;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
@@ -1790,7 +1790,7 @@ int deref_after_store_in_nested_vla_operand(int n, int *p) {
   if (*p < 0 || *p >= 4)
     return 0;
   int vl[n][n];
-  unsigned long sz = sizeof(vl[0 * sizeof(vl[(*p = 9, 0)])]); // expected-error 2 {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error 2 {{does not know the bounds of}} expected-note 2 {{knows the bounds of arrays}}
+  unsigned long sz = sizeof(vl[0 * sizeof(vl[(*p = 9, 0)])]); // expected-error 2 {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error 2 {{('vl' holds 'n' elements)}} expected-note 2 {{check it}}
   (void)sz;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }
@@ -1801,7 +1801,7 @@ int deref_after_asm_in_vla_operand(int n, int *p) {
   if (*p < 0 || *p >= 4)
     return 0;
   int vl[n][n];
-  unsigned long sz = sizeof(*({ __unsafe { __asm__("" : "=m"(*p)); } vl; })); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  unsigned long sz = sizeof(*({ __unsafe { __asm__("" : "=m"(*p)); } vl; })); // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}}
   (void)sz;
   return a[*p]; // expected-error {{Safe C cannot prove}} expected-note {{}}
 }

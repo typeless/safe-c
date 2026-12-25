@@ -3660,6 +3660,14 @@ public:
   /// must be in scope when this method is called.
   void EmitBoundsSafetyTrapCheck(const Expr *E, BoundsSafetyTrapKind kind);
 
+  /// Safe C: a count such as qsort's '__nel * __width' is checked against
+  /// the bounds after it is computed, so if it wraps (n = 2^60 + 8 of
+  /// 16-byte elements is 128 bytes) the check passes and the callee is told
+  /// the real n. Traps where an integer '*' or '+' in the check \p Cond
+  /// overflows. (The condition has no side effects, so computing parts twice is
+  /// safe.)
+  void EmitSafeCCountOverflowChecks(const Expr *Cond);
+
   void EmitFlexibleArrayCountCheck(const PredefinedBoundsCheckExpr *E);
 
   /// Emit a trap if any of \p Conds doesn't hold \c true.
