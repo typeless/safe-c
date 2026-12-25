@@ -4817,6 +4817,7 @@ class Prover {
   std::map<std::pair<unsigned, unsigned>, std::optional<State>> Out;
   std::vector<llvm::SmallVector<unsigned, 2>> Preds;
   std::vector<bool> LoopHead;
+  std::vector<unsigned> Visited;
   /// The registers defined before each block that it or a later block uses.
   std::vector<llvm::SmallVector<unsigned, 8>> LiveIn;
   /// The slots whose contents each block or a later one may read before it
@@ -5060,6 +5061,7 @@ public:
         }
     findEscapes();
     findSubtracted();
+    Visited = Rank;
     bool Ok = dominanceHolds(Order, Rank);
     if (Ok) {
       findLive(PostOrder);
@@ -6097,12 +6099,58 @@ private:
       if (auto It = NumberedOver.find(*V); It != NumberedOver.end())
         Touched.insert(It->second.begin(), It->second.end());
     }
-    return llvm::all_of(Touched, [&](unsigned N) { return operands(St, N); });
+    return llvm::all_of(Touched,
+                        [&](unsigned N) {
+                          if (!operands(St, N) || !factor(St, Term(N)))
+                            return false;
+                          auto Of = NumberedOperands.find(N);
+                          return Of == NumberedOperands.end() ||
+                                 (factor(St, Of->second.X) &&
+                                  factor(St, Term(Of->second.Y)));
+                        }) &&
+           factor(St, X) && factor(St, Y);
   }
   bool equal(const State &St, unsigned V, unsigned W) const {
     llvm::APInt Equal(ProofBits, 0);
     return provesLE(St, Term(V), Term(W), Equal) &&
            provesLE(St, Term(W), Term(V), Equal);
+  }
+  /// What the bounds of the product N of a variable by a constant above 0,
+  /// which does not wrap, say of the variable (Lean's factor_bounds); false if
+  /// St becomes contradictory.
+  bool factor(State &St, const Term &T) {
+    const auto *N = std::get_if<unsigned>(&T);
+    const auto It = N ? NumberedOperands.find(*N) : NumberedOperands.end();
+    if (It == NumberedOperands.end() || It->second.Kind != Arith::Mul)
+      return true;
+    const Numbered &Op = It->second;
+    const auto *K = std::get_if<llvm::APInt>(&Op.X);
+    if (!K || !K->isStrictlyPositive() ||
+        (!St.Fits.count(*N) && !productRange(St, Op)))
+      return true;
+    const Term None(llvm::APInt(ProofBits, 0)), Y(Op.Y);
+    const std::optional<llvm::APInt> L = lo(St, *N), H = hi(St, *N),
+                                     YL = lo(St, Op.Y), YH = hi(St, Op.Y);
+    using llvm::APIntOps::RoundingSDiv;
+    bool Learned = false;
+    if (H) {
+      const llvm::APInt Most =
+          RoundingSDiv(*H, *K, llvm::APInt::Rounding::DOWN);
+      if (!YH || Most.slt(*YH)) {
+        Learned = true;
+        if (!le(St, Y, None, Most))
+          return false;
+      }
+    }
+    if (L) {
+      const llvm::APInt Least = RoundingSDiv(*L, *K, llvm::APInt::Rounding::UP);
+      if (!YL || Least.sgt(*YL)) {
+        Learned = true;
+        if (!le(St, None, Y, -Least))
+          return false;
+      }
+    }
+    return !Learned || operands(St, *N);
   }
   /// What the bounds of a numbered term that does not wrap, and of its
   /// operands, say of one operand against the other or against the term, where
@@ -6140,9 +6188,15 @@ private:
     LinearSearch Search;
     if (!exact(St, Op, 0, Search))
       return true;
+    auto Least = [&](const Term &A, const std::optional<llvm::APInt> &Other) {
+      const std::optional<llvm::APInt> Sum = lo(St, N);
+      return !Sum || !Other ||
+             State(Term(llvm::APInt(ProofBits, 0)), A, *Other - *Sum);
+    };
     if (Op.Kind == Arith::Add)
       return State(Term(*X), Term(N), Below(lo(St, Op.Y))) &&
-             State(Term(Op.Y), Term(N), Below(lo(St, *X)));
+             State(Term(Op.Y), Term(N), Below(lo(St, *X))) &&
+             Least(Term(*X), hi(St, Op.Y)) && Least(Term(Op.Y), hi(St, *X));
     if (!State(Term(Op.Y), Op.X, Below(lo(St, N))) ||
         !State(Op.X, Term(Op.Y), hi(St, N)))
       return false;
@@ -8562,9 +8616,13 @@ private:
   /// holds the name. The edges joined are those from the blocks in From.
   std::optional<State> join(unsigned B, llvm::ArrayRef<unsigned> From) {
     llvm::SmallVector<const State *, 4> Arms;
+    std::optional<unsigned> Entry;
     for (unsigned P : From)
-      if (auto It = Out.find({P, B}); It != Out.end() && It->second)
+      if (auto It = Out.find({P, B}); It != Out.end() && It->second) {
+        if (LoopHead[B] && Visited[P] < Visited[B])
+          Entry = Arms.size();
         Arms.push_back(&*It->second);
+      }
     if (Arms.empty())
       return std::nullopt;
     if (Arms.size() == 1 && !HasNames[B])
@@ -8786,12 +8844,28 @@ private:
       if (Of && Below.insert(K).second)
         Paired.insert(K);
     }
+    auto Only = [&](const Phi &P, unsigned I) -> std::optional<llvm::APInt> {
+      const Interval Is = ends(*Arms[I], P.Held[I]);
+      if (!Is.Lo || !Is.Hi || *Is.Lo != *Is.Hi)
+        return std::nullopt;
+      return *Is.Lo + P.Shift[I];
+    };
     auto StepOf = [&](const Phi &P, unsigned I) -> std::optional<llvm::APInt> {
       if (std::holds_alternative<unsigned>(P.Held[I]))
         for (const auto &[V, By] : steps(*Arms[I], {P.Held[I], P.Shift[I]}))
           if (V == P.Name && !By.isZero())
             return By;
       return std::nullopt;
+    };
+    auto MoveOf = [&](const Phi &P, unsigned I) -> std::optional<llvm::APInt> {
+      if (std::optional<llvm::APInt> By = StepOf(P, I))
+        return By;
+      if (!Entry || I == *Entry)
+        return std::nullopt;
+      const std::optional<llvm::APInt> Was = Only(P, *Entry), Is = Only(P, I);
+      if (!Was || !Is || *Was == *Is)
+        return std::nullopt;
+      return *Is - *Was;
     };
     struct Guess {
       unsigned X, Y;
@@ -8826,7 +8900,7 @@ private:
       const QualType Ty = Ctx.getPointerDiffType();
       if (!K.isOne())
         for (unsigned I = 0; I < Arms.size(); ++I)
-          if (!StepOf(Counter, I) &&
+          if (!MoveOf(Counter, I) &&
               std::holds_alternative<unsigned>(Counter.Held[I]))
             numbered(Arith::Mul, Ty, K,
                      steps(*Arms[I], {Counter.Held[I], Counter.Shift[I]})
@@ -8836,7 +8910,7 @@ private:
       if (!Scaled)
         return;
       for (unsigned I = 0; I < Arms.size(); ++I)
-        if (!StepOf(Counter, I))
+        if (!MoveOf(Counter, I))
           if (const auto *X = std::get_if<unsigned>(&P.Held[I]),
               *Y = std::get_if<unsigned>(&Scaled->Held[I]);
               X && Y)
@@ -8894,8 +8968,10 @@ private:
       std::optional<llvm::APInt> K, Step, From;
       unsigned Entries = 0;
       for (unsigned I = 0; I < Arms.size(); ++I) {
-        const std::optional<llvm::APInt> By = StepOf(P, I),
-                                         One = StepOf(Counter, I);
+        const std::optional<llvm::APInt> By = Falls ? MoveOf(P, I)
+                                                    : StepOf(P, I),
+                                         One = Falls ? MoveOf(Counter, I)
+                                                     : StepOf(Counter, I);
         if (!By || !One) {
           ++Entries;
           continue;
@@ -8958,7 +9034,7 @@ private:
     for (const Phi &Counter : Phis)
       if (IntegerNames.count(Counter.Name))
         for (unsigned I = 0; I < Arms.size(); ++I)
-          if (const std::optional<llvm::APInt> By = StepOf(Counter, I)) {
+          if (const std::optional<llvm::APInt> By = MoveOf(Counter, I)) {
             Counters.push_back({By->abs(), &Counter});
             break;
           }

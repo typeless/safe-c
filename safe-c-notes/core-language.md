@@ -179,6 +179,9 @@ i) * c + k` is inside `h * (w * c)` elements where `j < h`, `i < w` and `k < c`.
 product by the same factors, each at least 1, does not. A factor may be below 0 where it is in a product known to be at
 least 0, as in `d * c > 0`.
 
+The bounds of a product by a constant above 0, or of a sum, that does not wrap bound its operands too. So where `n` and
+`r` are in 1..4, `case 10` of `switch (n * 8 + r)` knows that `n` is 1 and `r` is 2.
+
 At a loop head, a pointer or an index that steps with a counter is related to it. If both rise, the prover guesses that
 `p - k * i` keeps its value from the loop's entry. If the counter falls, as in `while (n--) *p++ = 0`, it guesses that
 `p + k * i` does. A guess is made once each time the loop is entered, and is lost if a later visit or the edge check
