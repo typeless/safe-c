@@ -4267,6 +4267,13 @@ struct Linear {
     else
       add(std::get<unsigned>(X), K);
   }
+  /// No step of a proof from this form wraps in ProofBits: a step adds a
+  /// coefficient times a fact's bound or an interval's end.
+  bool bounded() const {
+    return C.getSignificantBits() <= 192 && llvm::all_of(T, [](const auto &VK) {
+             return VK.second.getSignificantBits() <= 96;
+           });
+  }
 };
 
 /// A scalar cell of a slot: its offset in bytes, from the slot's start or from
@@ -9906,7 +9913,8 @@ private:
     Linear Rest = L;
     Rest.T.erase(Rest.T.begin());
     if (std::optional<llvm::APInt> M =
-            A.isStrictlyPositive() ? hi(St, X) : lo(St, X)) {
+            A.isStrictlyPositive() ? hi(St, X) : lo(St, X);
+        M && M->getSignificantBits() <= 129) {
       Rest.C += A * *M;
       if (closes(St, Rest))
         return true;
@@ -10005,6 +10013,8 @@ private:
   /// One pass of provesLinear's search, with Left steps left.
   bool searchLinear(const State &St, const Linear &L, unsigned Left,
                     LinearSearch &Search) const {
+    if (!L.bounded())
+      return false;
     if (Search.Fuel == 0) {
       Search.Cut = true;
       return false;
