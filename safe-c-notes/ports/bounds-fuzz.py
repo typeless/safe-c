@@ -591,6 +591,113 @@ char *_Nullable __indexable p = 0;""", {
                "if (p) p[j * w + i] = 1;", "if (p) p[j * w + i] = 1;"],
 })
 
+SHAPES["factors"] = Shape("""static int all(const int *__counted_by(a * b * c) q, unsigned a, unsigned b, unsigned c) {
+  return 0;
+}
+static __SIZE_TYPE__ far(__SIZE_TYPE__ x) { return x; }""", """int b[24] = {0}, s = 0;
+{type} h = far({dim}), w = far({dim}), c = far({dim}), j = 0, i = 0, k = 0, n = 0;""", {
+    "type": ["int", "int", "int", "unsigned", "unsigned", "long", "__SIZE_TYPE__",
+             "unsigned short"],
+    "k": ["0", "0", "0", "1", "2"],
+    "dim": ["input()", "{small}", "{small}", "{small}",
+            "(go(0) ? {huge} : {small})"],
+    "small": ["1", "2", "3", "4", "6", "0"],
+    "huge": ["65536", "65537", "0x40000001", "0x80000001u", "0x7fffffff",
+             "0x100000001", "0x8000000000000001", "-1", "-2"],
+    "most": ["0x7fffffff", "0x7fffffff", "24", "0xffffffffu", "0xffffffffffffffff"],
+    "last": ["c"] * 12 + ["4", "2"],
+    "body": ["{sign}\n{fit}\n{take}\n{odd}\n{nest#1}{odd}\n{nest#2}",
+             "{sign}\n{fit}\n{odd}\n{take}\n{nest#1}",
+             "{sign}\n{take}\n{nest#1}{nest#2}"],
+    "sign": ["if (h <= 0 || w <= 0 || c <= 0) goto out;",
+             "if (h <= 0 || w <= 0 || c <= 0) goto out;",
+             "if (h <= 0 || w <= 0 || c <= 0) goto out;",
+             "if (h < 0 || w <= 0 || c <= 0) goto out;",
+             "if (h < 0 || w < 0 || c < 0) goto out;", ";"],
+    "fit": ["if (w > {most#1} / {last#1} || h > {most#1} / (w * {last#1})) goto out;",
+            "if (w > {most#1} / {last#1} || h > {most#1} / (w * {last#1})) goto out;",
+            "if (h > {most#1} / w || h * w > {most#1} / {last#1}) goto out;",
+            "if (w > {most#1} / c || h > {most#1} / w / c) goto out;",
+            "if (h > {most#1} / (w * {last#1})) goto out;",
+            "if (h > 6 || w > 6 || c > 4) goto out;"],
+    "size": ["h * w * {last}", "h * (w * {last})", "{last} * w * h", "(w * {last}) * h",
+             "w * h * {last}", "(__SIZE_TYPE__)h * w * {last}",
+             "(__SIZE_TYPE__)(h * w) * {last}"],
+    "take": ["if ({size} > 24) goto out;", "if ({size} > 24) goto out;",
+             "n = {size};\nif (n > 24) goto out;", "if ({size} > 24 + {k}) goto out;",
+             "if (w * {last#1} == 0 || h > 24 / (w * {last#1})) goto out;"],
+    "nest": ["for (j = {k}; j < h && ++fuel < 90; ++j) {\n"
+             "for (i = {k}; i < w && ++fuel < 90; ++i) {\n{odd}\n"
+             "for (k = {k}; k < {last} && ++fuel < 90; ++k) {\n{access}\n}\n}\n}\n",
+             "for (j = {k}; j < h && ++fuel < 90; ++j) {\n"
+             "for (i = {k}; i < w && ++fuel < 90; ++i) {\n{access}\n}\n{odd}\n}\n",
+             "for (j = {k}; j < h && ++fuel < 90; ++j) {\n"
+             "for (i = {k}; i < w * {last} && ++fuel < 90; ++i) {\n{odd}\n{access}\n}\n}\n",
+             "for (k = {k}; k < {last} && ++fuel < 90; ++k) {\n"
+             "for (j = {k}; j < h && ++fuel < 90; ++j) {\n"
+             "for (i = {k}; i < w && ++fuel < 90; ++i) {\n{access}\n}\n}\n}\n",
+             "j = input();\ni = input();\nk = input();\n"
+             "if (j < h && i < w && k < {last}{low}) {\n{access}\n}\n",
+             "for (i = {k}; i < {size} && ++fuel < 90; ++i) {\nb[i + {k}] = 1;\n}\n",
+             "{whole}\n"],
+    "low": [" && j >= 0 && i >= 0 && k >= 0", " && j >= 0 && i >= 0 && k >= 0",
+            " && i >= 0 && k >= 0", ""],
+    "whole": ["b[{size} - 1] = 1;", "b[(h - 1) * w * {last}] = 1;", "b[w * {last} - 1] = 1;",
+              "b[h * w - 1] = 1;", "s = all(b, h, w, c);", "s = all(b, w, h, c);",
+              "s = all(b, h, w, {last});"],
+    "odd": [";"] * 12 + ["{whole}", "++{side};", "{side} = {side};",
+                         "if (go(0)) {side} = {dim};"],
+    "side": ["h", "w", "c"],
+    "access": ["b[(j * w + i) * {last} + k] = 1;", "b[(j * w + i) * {last} + k] = 1;",
+               "b[((__SIZE_TYPE__)j * w + i) * {last} + k] = 1;",
+               "b[(j * w + i) * {last} + {k}] = 1;", "b[(j * w + i) * {last}] = 1;",
+               "b[j * w * {last} + i] = 1;", "b[j * (w * {last}) + i] = 1;",
+               "b[j * w * {last} + i * {last} + k] = 1;", "b[(k * h + j) * w + i] = 1;",
+               "b[(k * w + i) * h + j] = 1;", "b[(h - 1 - j) * w * {last} + i] = 1;",
+               "b[(j * {last} + k) * w + i] = 1;", "b[j * w + i] = 1;",
+               "b[(__SIZE_TYPE__)(j - {k}) * w + i] = 1;"],
+})
+
+SHAPES["far"] = Shape("""typedef __SIZE_TYPE__ size;
+static size far(size x) { return x; }""", """int b[24] = {0};
+size v = far({any}), w = far({any}), a = far({any}), d = far({any});
+size e = far({any}), g = far({any}), c = far({any});
+size t = 0, ec = 0, gc = 0, aec = 0, dec = 0, p = 0, q = 0;""", {
+    "any": ["(go(0) ? {value} : 1)", "(go(0) ? {value} : 0)", "{value}"],
+    "value": ["0", "1", "1", "2", "100", "input()", "{huge}"],
+    "huge": ["0x8000000000000000", "0xc000000000000000", "0xf000000000000000",
+             "0xf000000000000000", "0xf000000000000000", "0xffffffffffffffff"],
+    "k": ["0", "0", "1", "23"],
+    "body": ["if (w > {least#1} || d > {least#1} || g > {least#1}) goto out;\n"
+             "t = w + {huge#1};\nif (v > t) goto out;\n"
+             "t = d + {huge#1};\nif (a > t) goto out;\n"
+             "t = g + {huge#1};\nif (e > t) goto out;\n{some}\n"
+             "if (c == 0) goto out;\n"
+             "if (e > {most#1} / c) goto out;\nec = e * c;\n"
+             "if (g > {most#1} / c) goto out;\ngc = g * c;\nif (ec == 0) goto out;\n"
+             "if (a > {most#1} / ec) goto out;\naec = a * ec;\n"
+             "if (d > {most#1} / ec) goto out;\ndec = d * ec;\nif (aec == 0) goto out;\n"
+             "if (v > {most#1} / aec) goto out;\np = v * aec;\n"
+             "if (w > {most#1} / aec) goto out;\nq = w * aec;\n{some}\n{access}\n{access}\n",
+             "if (w > {least#1}) goto out;\nt = w + {huge#1};\nif (v > t) goto out;\n{some}\n"
+             "if (a == 0 || e == 0 || c == 0) goto out;\n"
+             "if (w > {most#1} / a) goto out;\ngc = w * a;\n"
+             "if (gc > {most#1} / e) goto out;\ndec = gc * e;\nif (dec == 0) goto out;\n"
+             "if (c > {most#1} / dec) goto out;\nq = dec * c;\n"
+             "if (v > {most#1} / a) goto out;\nec = v * a;\n"
+             "if (ec > {most#1} / e) goto out;\naec = ec * e;\nif (aec == 0) goto out;\n"
+             "if (c > {most#1} / aec) goto out;\np = aec * c;\n{some}\n{access}\n{access}\n"],
+    "least": ["0x0fffffffffffffff", "0x3fffffffffffffff", "0x7fffffffffffffff"],
+    "most": ["0xffffffffffffffff"] * 6 + ["0x7fffffffffffffff", "24"],
+    "part": ["v", "w", "a", "d", "e", "g", "c", "ec", "gc"],
+    "some": [";"] * 8 + ["if ({part} > 23) goto out;", "if ({part} > {part}) goto out;",
+             "if ({part} == 0) goto out;"],
+    "access": ["b[p] = 1;"] * 5 + ["b[q] = 1;", "b[p - {k}] = 1;",
+               "if (q < 24) b[p] = 1;", "if (p < 24) b[q] = 1;", "b[aec] = 1;",
+               "if (q < 24 && v <= w) b[p] = 1;"],
+})
+
+
 SHAPES["again"] = Shape("""struct P { int a, n; };
 static int get(struct P *p) { return p->a; }
 static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};
