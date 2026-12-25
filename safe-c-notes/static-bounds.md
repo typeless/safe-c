@@ -113,7 +113,7 @@ limit; `getc`, `fgetc`, `getchar` and their `_unlocked` forms return -1 to
 | Member | `p->f` on an indexable pointer | the whole struct at `p` is inside the bounds | `bounds-member` |
 | ToSingle | indexable to `__single` | one whole element at the pointer is inside | `bounds-single` |
 | ToIndexable, IndexableArith | to or on `__indexable` | the pointer is not below its lower bound | `bounds-indexable` |
-| BoundsCheck | calls with `__counted_by`/`__sized_by` parameters, libc sizes, count assignment | the buffer holds the size or count given with it | `bounds-call`, `bounds-count-assign` |
+| BoundsCheck | calls with `__counted_by`/`__sized_by` parameters, libc sizes, count assignment | the buffer holds the size or count given with it, whose `*` and `+` do not wrap | `bounds-call`, `bounds-count-assign`, `bounds-count-wraps` |
 | FlexCount | assignment to a flexible array member's count | the new count fits | `bounds-flex` (never proven yet) |
 | Ctype | argument of `<ctype.h>` functions | `-1 <= c <= 255` | `bounds-ctype` |
 | TermStep | `p++` on a `__null_terminated` pointer | `*p` is not the terminator | `bounds-term-step` |

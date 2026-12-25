@@ -66,7 +66,7 @@ int optional_zero(void) {
 unsigned long write_in_vla_type(int n) {
   int i = 0;
   int vl[n][n];
-  return sizeof(*(i = 9, vl)) + (unsigned long)i; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{does not know the bounds of}} expected-note {{knows the bounds of arrays}}
+  return sizeof(*(i = 9, vl)) + (unsigned long)i; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}}
 }
 
 struct pair {

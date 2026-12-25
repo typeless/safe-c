@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (189; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (190; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -156,6 +156,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `block` | blocks are not checked: what one captures may be gone when it runs; use a function and pass it what it needs |
 | `bounds-call` | Safe C cannot prove the buffer passed to %select{\|the C library function }0'%1' holds as much as the size or count passed with it |
 | `bounds-count-assign` | Safe C cannot prove the pointer assigned here holds as many elements as its count says |
+| `bounds-count-wraps` | Safe C cannot prove '%0', which a buffer's size or count is made of, fits its type %1 |
 | `bounds-ctype` | Safe C cannot prove the argument of '%0' is EOF or an unsigned char's value (-1 to 255) |
 | `bounds-deref` | Safe C cannot prove '%0' is in bounds: %select{it does not know the bounds of '%1' here\|'%1' may point outside its bounds here\|it does not know that '%1' holds that much here}2 |
 | `bounds-flex` | Safe C cannot prove the count of the flexible array member fits the memory the pointer has |

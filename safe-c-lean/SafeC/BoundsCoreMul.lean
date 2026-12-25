@@ -99,4 +99,40 @@ theorem quotient_positive {x k : Int} (hk : 0 < k) (hq : 1 ≤ x.tdiv k) : 0 ≤
   have hm := Int.tmod_nonneg k hx
   omega
 
+/-- Two products by the same factor `w ≥ 0`, where neither wraps, differ by at most the other factors' difference times
+`w`: from `j ≤ h - 1`, row `j` of width `w` ends at or before the end of the `h` rows. -/
+theorem product_row {a b c w : Int} (hw : 0 ≤ w) (hab : a - b ≤ c) (ha : -M ≤ a * w ∧ a * w < M)
+    (hb : -M ≤ b * w ∧ b * w < M) : wrap (a * w) ≤ wrap (b * w) + c * w := by
+  have h := Int.mul_le_mul_of_nonneg_right hab hw
+  rw [Int.sub_mul] at h
+  generalize a * w = x at *
+  generalize b * w = y at *
+  generalize c * w = z at *
+  simp only [wrap, M] at *
+  omega
+
+/-- A product by a factor between 0 and one whose product fits below `m` fits there too. -/
+theorem product_fits {a b w m : Int} (ha : 0 ≤ a) (hab : a ≤ b) (hw : 0 ≤ w) (hb : b * w ≤ m) :
+    0 ≤ a * w ∧ a * w ≤ m :=
+  ⟨Int.mul_nonneg ha hw, Int.le_trans (Int.mul_le_mul_of_nonneg_right hab hw) hb⟩
+
+/-- The test `h ≤ m / w` shows that `h * w` is at most `m`. -/
+theorem quotient_fits {h w m : Int} (hw : 0 < w) (hh : h ≤ m / w) : h * w ≤ m :=
+  Int.le_trans (Int.mul_le_mul_of_nonneg_right hh (Int.le_of_lt hw)) (Int.ediv_mul_le m (by omega))
+
+/-- An unsigned sum that is not below an operand did not wrap: the test `a + b < a`. -/
+theorem sum_fits {a b m : Int} (ha : 0 ≤ a) (hb : 0 ≤ b) (hbm : b < m) (ham : a < m) (h : a ≤ (a + b) % m) :
+    a + b < m := by
+  by_cases hs : a + b < m
+  · exact hs
+  · have he : (a + b) % m = a + b - m := by
+      rw [← Int.sub_emod_right (a + b) m]
+      exact Int.emod_eq_of_lt (by omega) (by omega)
+    omega
+
+/-- A signed sum at least 0 with an operand at least 0 did not wrap: past `m` it is the sum less `2 * m`. -/
+theorem signed_sum_fits {a b m s : Int} (ha : 0 ≤ a) (ham : a < m) (hb : -m ≤ b) (hbm : b < m) (hs : 0 ≤ s)
+    (h : s = if a + b < m then a + b else a + b - 2 * m) : -m ≤ a + b ∧ a + b < m := by
+  split at h <;> omega
+
 end SafeC.BoundsCore

@@ -677,6 +677,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-count-assign", SafeCRule::NotProven,
      "Safe C cannot prove the pointer assigned here holds as many elements as "
      "its count says"},
+    {"bounds-count-wraps", SafeCRule::NotProven,
+     "Safe C cannot prove '%0', which a buffer's size or count is made of, "
+     "fits its type %1"},
     {"bounds-ctype", SafeCRule::NotProven,
      "Safe C cannot prove the argument of '%0' is EOF or an unsigned char's "
      "value (-1 to 255)"},
@@ -716,6 +719,9 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"bounds-note-count-assign", std::nullopt,
      "assign a count the pointer is known to hold, such as the count it came "
      "with"},
+    {"bounds-note-count-wraps", std::nullopt,
+     "test its operands first, for example 'b == 0 || a > MAX / b' for "
+     "'a * b' and 'a > MAX - b' for 'a + b'"},
     {"bounds-note-ctype", std::nullopt,
      "pass '(unsigned char)%0', or check that it is between -1 and 255 first"},
     {"bounds-no-flow", SafeCRule::NotProven,

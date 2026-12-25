@@ -164,6 +164,26 @@ public:
 private:
   std::string text(const Expr *E) const { return spelled(Ctx, E); }
 
+  std::string operandText(const Expr *E, bool Nested) const {
+    const bool Compound =
+        isa<BinaryOperator, AbstractConditionalOperator>(E) && Nested;
+    return Compound ? "(" + text(E) + ")" : text(E);
+  }
+  /// The arithmetic of a count, whose operands may be a call's arguments.
+  std::string countText(const Expr *E, bool Nested = false) const {
+    E = E->IgnoreParenImpCasts();
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E);
+        OVE && OVE->getSourceExpr())
+      return operandText(OVE->getSourceExpr()->IgnoreParenImpCasts(), Nested);
+    const auto *BO = dyn_cast<BinaryOperator>(E);
+    if (!BO)
+      return text(E);
+    std::string Out = countText(BO->getLHS(), true) + " " +
+                      BO->getOpcodeStr().str() + " " +
+                      countText(BO->getRHS(), true);
+    return Nested ? "(" + Out + ")" : Out;
+  }
+
   int64_t bytesOf(QualType T) const {
     if (T.isNull() || T->isIncompleteType() || T->isFunctionType() ||
         T->isSizelessType() || T->isVoidType() || !T->isConstantSizeType())
@@ -490,6 +510,14 @@ void Reporter::report(const Verdict &V) {
     return;
   case CheckKind::BoundsCheck: {
     const Stmt *Guard = triggerOf(E);
+    if (V.Atom) {
+      if (const auto *GE = dyn_cast<Expr>(Guard))
+        Loc = GE->getExprLoc();
+      S.SafeCDiag(Loc, "bounds-count-wraps")
+          << countText(V.Atom) << V.Atom->getType();
+      Note("bounds-note-count-wraps");
+      return;
+    }
     if (const auto *CE = dyn_cast<CallExpr>(Guard)) {
       const FunctionDecl *FD = CE->getDirectCallee();
       Loc = CE->getExprLoc();

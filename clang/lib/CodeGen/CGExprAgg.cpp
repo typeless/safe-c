@@ -344,6 +344,7 @@ public:
       // TODO(dliew): We should have a more specific opt-remark.
       CodeGenFunction::BoundsSafetyOptRemarkScope Scope(CGF, BNS_OR_GENERAL);
       // TODO(dliew): We should have a more specific trap reason.
+      CGF.EmitSafeCCountOverflowChecks(E->getCond());
       CGF.EmitBoundsSafetyTrapCheck(E->getCond(), BNS_TRAP_GENERAL);
     }
     Visit(E->getGuardedExpr());

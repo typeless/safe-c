@@ -8663,6 +8663,32 @@ CodeGenFunction::EmitCXXBindTemporaryLValue(const CXXBindTemporaryExpr *E) {
   return MakeAddrLValue(Slot.getAddress(), E->getType(), AlignmentSource::Decl);
 }
 
+void CodeGenFunction::EmitSafeCCountOverflowChecks(const Expr *Cond) {
+  if (!getLangOpts().SafeC || safeCSkipBoundsCheck())
+    return;
+  Cond = Cond->IgnoreParens();
+  if (const auto *BO = dyn_cast<BinaryOperator>(Cond);
+      BO && (BO->getOpcode() == BO_Mul || BO->getOpcode() == BO_Add) &&
+      BO->getType()->isIntegerType() &&
+      !BO->isIntegerConstantExpr(getContext())) {
+    bool Signed = BO->getType()->isSignedIntegerOrEnumerationType();
+    llvm::Intrinsic::ID ID =
+        BO->getOpcode() == BO_Mul
+            ? (Signed ? llvm::Intrinsic::smul_with_overflow
+                      : llvm::Intrinsic::umul_with_overflow)
+            : (Signed ? llvm::Intrinsic::sadd_with_overflow
+                      : llvm::Intrinsic::uadd_with_overflow);
+    llvm::Value *L = EmitScalarExpr(BO->getLHS());
+    llvm::Value *R = EmitScalarExpr(BO->getRHS());
+    llvm::Value *Pair = Builder.CreateBinaryIntrinsic(ID, L, R);
+    llvm::Value *Ok = Builder.CreateNot(Builder.CreateExtractValue(Pair, 1));
+    EmitBoundsSafetyTrapCheck(Ok, BNS_TRAP_GENERAL);
+  }
+  for (const Stmt *Child : Cond->children())
+    if (const auto *CE = dyn_cast_or_null<Expr>(Child))
+      EmitSafeCCountOverflowChecks(CE);
+}
+
 LValue CodeGenFunction::EmitBoundsCheckExprLValue(const BoundsCheckExpr *E) {
   const auto *BoundsCheck = cast<BoundsCheckExpr>(E);
   typedef CodeGenFunction::OpaqueValueMappingData OVMD;
@@ -8678,6 +8704,7 @@ LValue CodeGenFunction::EmitBoundsCheckExprLValue(const BoundsCheckExpr *E) {
     // TODO(dliew): We should have a more specific opt-remark.
     CodeGenFunction::BoundsSafetyOptRemarkScope Scope(this, BNS_OR_GENERAL);
     // TODO(dliew): We should have a more specific trap reason.
+    EmitSafeCCountOverflowChecks(BoundsCheck->getCond());
     EmitBoundsSafetyTrapCheck(BoundsCheck->getCond(), BNS_TRAP_GENERAL);
   }
   LValue Res = EmitLValue(BoundsCheck->getGuardedExpr());

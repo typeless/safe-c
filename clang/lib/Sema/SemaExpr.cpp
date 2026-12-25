@@ -28282,12 +28282,19 @@ ExprResult BoundsCheckBuilder::BuildLEChecks(
         || !(Bound = BoundResult.get()))
       return ExprError();
 
+    Expr *Reused = Bound;
     if (i != 0 && !IsOpaqueValue) {
       // Bound will be reused in 'Prev <= Bound && Bound <= Next' thus materialize
       // it. If the value was originally an opaque value, it doesn't need to be
       // wrapped in a new one just because of implicit casts.
       OVEs.push_back(OpaqueValueExpr::Wrap(S.Context, Bound));
-      Bound = OVEs.back();
+      Reused = OVEs.back();
+      const bool IsCountArithmetic =
+          S.getLangOpts().SafeC && Bound->getType()->isIntegerType() &&
+          isa<BinaryOperator>(Bound->IgnoreParenCasts()) &&
+          !Bound->HasSideEffects(S.Context);
+      if (!IsCountArithmetic)
+        Bound = Reused;
     }
 
     ExprResult LEBounds = S.CreateBuiltinBinOp(
@@ -28310,7 +28317,7 @@ ExprResult BoundsCheckBuilder::BuildLEChecks(
     // Make sure an implicit cast is not reused in a different node. This
     // may result in an unexpected expression type change since implicit
     // casts are allowed to change their result types during Sema.
-    Next = Bound->IgnoreImpCasts();
+    Next = Reused->IgnoreImpCasts();
   }
 
   return CondAccum;
