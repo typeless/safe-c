@@ -5372,8 +5372,14 @@ private:
       NameBlock.push_back(NameBlock[N - NumRegs - 1]);
     return It->second;
   }
+  /// Swaps X and Y where K allows it and Y is numbered first.
+  static void sortOperands(Arith K, Term &X, unsigned &Y) {
+    if (auto *XV = std::get_if<unsigned>(&X); XV && K != Arith::Sub && Y < *XV)
+      std::swap(*XV, Y);
+  }
   static std::tuple<unsigned, void *, std::vector<uint64_t>, unsigned>
-  numberKey(Arith K, QualType Ty, const Term &X, unsigned Y) {
+  numberKey(Arith K, QualType Ty, Term X, unsigned Y) {
+    sortOperands(K, X, Y);
     std::vector<uint64_t> XKey;
     if (const auto *C = std::get_if<llvm::APInt>(&X)) {
       XKey.push_back(1);
@@ -5384,8 +5390,10 @@ private:
     }
     return {unsigned(K), Ty.getCanonicalType().getAsOpaquePtr(), XKey, Y};
   }
-  /// The numbered term X K Y in type Ty.
-  unsigned numbered(Arith K, QualType Ty, const Term &X, unsigned Y) {
+  /// The numbered term X K Y in type Ty: the same one for Y K X where the order
+  /// of the operands does not matter.
+  unsigned numbered(Arith K, QualType Ty, Term X, unsigned Y) {
+    sortOperands(K, X, Y);
     auto [It, New] = Numbers.try_emplace(
         numberKey(K, Ty, X, Y), unsigned(NumRegs + 1 + NameBlock.size()));
     unsigned N = It->second;
@@ -5903,9 +5911,8 @@ private:
         !provesLE(St, Term(None), X, None))
       return true;
     const Share &By = *Shares[*V - 1];
-    const auto [A, B] =
-        std::minmax({numberedAs(St, X), numberedAs(St, Term(By.By))});
-    const unsigned N = numbered(Arith::Mul, By.Type, Term(A), B);
+    const unsigned N = numbered(Arith::Mul, By.Type, Term(numberedAs(St, X)),
+                                numberedAs(St, Term(By.By)));
     St.Fits.insert(N);
     return le(St, Term(N), By.Divided, None) && positive(St, N);
   }
@@ -6635,8 +6642,8 @@ private:
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS);
           X && Y && std::holds_alternative<unsigned>(*X) &&
           std::holds_alternative<unsigned>(*Y)) {
-        const auto [A, B] = std::minmax({numberedAs(*X), numberedAs(*Y)});
-        const unsigned N = numbered(Arith::Mul, I.Type, Term(A), B);
+        const unsigned N =
+            numbered(Arith::Mul, I.Type, Term(numberedAs(*X)), numberedAs(*Y));
         NumberedOf[I.Result.Id] = N;
         const llvm::APInt None(ProofBits, 0);
         const Term ZeroTerm(None), Result(I.Result.Id + 1);
@@ -7001,8 +7008,10 @@ private:
       const llvm::SmallVector<unsigned, 2> Over(NumberedOver[*XV]);
       for (unsigned M : Over) {
         const Numbered &Of = NumberedOperands.find(M)->second;
-        if (M == N || Of.Kind != K || Of.X != X->Base ||
-            !Ctx.hasSameType(Of.Type, Ty) || !equal(*S, *YV, Of.Y))
+        const auto *OfX = std::get_if<unsigned>(&Of.X);
+        if (M == N || !OfX || Of.Kind != K || !Ctx.hasSameType(Of.Type, Ty) ||
+            !((*OfX == *XV && equal(*S, *YV, Of.Y)) ||
+              (Forward && Of.Y == *XV && equal(*S, *YV, *OfX))))
           continue;
         if (!order(*S, Cmp::Eq, Term(N), Term(M), llvm::APInt(ProofBits, 0))) {
           S.reset();
@@ -7661,10 +7670,8 @@ private:
     if (XV && YV) {
       if (*XV == Zero || *YV == Zero)
         return;
-      unsigned A = numberedAs(*X), B = numberedAs(*Y);
-      if (C.Kind == Arith::Mul && A > B)
-        std::swap(A, B);
-      const unsigned N = numbered(C.Kind, C.Type, Term(A), B);
+      const unsigned N =
+          numbered(C.Kind, C.Type, Term(numberedAs(*X)), numberedAs(*Y));
       S->Fits.insert(N);
       if (C.Kind == Arith::Mul && !positive(*S, N))
         S.reset();
@@ -10090,9 +10097,8 @@ private:
           if (!L.coef(T).isZero() || !exact(St, Sum, Left - 1, Search))
             continue;
           Linear R = L;
-          R.add(V, -K);
           R.add(T, K);
-          R.add(Sum.Y, -K);
+          expand(R, Sum, -K);
           if (searchLinear(St, R, Left - 1, Search))
             return true;
         }
@@ -10223,16 +10229,15 @@ private:
                *YV = std::get_if<unsigned>(&*Y);
     Linear Sum;
     if (C.Kind == Arith::Add) {
-      if (XV && YV)
-        for (auto [A, B] : {std::pair(X, Y), std::pair(Y, X)})
-          if (sumFits(*S, Numbered{Arith::Add, C.Type, Term(numberedAs(*A)),
-                                   numberedAs(*B)}))
-            return true;
+      if (XV && YV &&
+          sumFits(*S, Numbered{Arith::Add, C.Type, Term(numberedAs(*X)),
+                               numberedAs(*Y)}))
+        return true;
       Sum.add(*X, llvm::APInt(ProofBits, 1));
       Sum.add(*Y, llvm::APInt(ProofBits, 1));
     } else if (XV && YV) {
-      const auto [A, B] = std::minmax({numberedAs(*X), numberedAs(*Y)});
-      return productFits(*S, Numbered{Arith::Mul, C.Type, Term(A), B});
+      return productFits(*S, Numbered{Arith::Mul, C.Type, Term(numberedAs(*X)),
+                                      numberedAs(*Y)});
     } else {
       const llvm::APInt &K = std::get<llvm::APInt>(XV ? *Y : *X);
       if (!fitsFact(K))

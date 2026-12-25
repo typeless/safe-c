@@ -160,12 +160,12 @@ A state per block, joined where blocks meet and widened at loop heads. It holds:
 - facts that hold while a pointer is not null, or while a stored comparison is true;
 - for a buffer, the offset of a 0 stored in it.
 
-A sum, a difference or a product of two values is a numbered term. A bounds check that the difference
-bounds do not settle is tried as a linear proof over those terms, at most 16384 steps per function; past that it is
-unproven. A value too large for a fact (67 bits) is dropped, never rounded. The prover counts in 256 bits, and a form
-with a coefficient over 96 bits or a constant over 192 is refused, so that no step of a proof wraps. A quotient by a
-constant `k` is related to what was divided where a comparison reads it: `k * (x / k) <= x` where `x >= 0` or `x / k >=
-1`, and the two are at most `k - 1` apart.
+A sum, a difference or a product of two values is a numbered term, and `a + b` and `b + a` are the same one. A bounds
+check that the difference bounds do not settle is tried as a linear proof over those terms, at most 16384 steps per
+function; past that it is unproven. A value too large for a fact (67 bits) is dropped, never rounded. The prover counts
+in 256 bits, and a form with a coefficient over 96 bits or a constant over 192 is refused, so that no step of a proof
+wraps. A quotient by a constant `k` is related to what was divided where a comparison reads it: `k * (x / k) <= x` where
+`x >= 0` or `x / k >= 1`, and the two are at most `k - 1` apart.
 
 Two products by the same factor `w >= 0`, of any types, are related where neither wraps: `j - h <= c` gives `j * w <= h
 * w + c * w`, so `j < h` and `i < w` put `q[j * w + i]` inside `h * w` elements. A product does not wrap if its factors'
