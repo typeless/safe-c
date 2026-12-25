@@ -144,9 +144,11 @@ Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `termi
 A count's `*` and `+` must not wrap: `if (h * w > n) return; f(q, h, w);` with `f`'s parameter counted by `rows * cols`
 is refused, since `h * w` is 0 for two factors of 65536. The run-time check traps there too. An argument may wrap: it is
 the value the callee gets. A pointer that already has a count gives the fact back: inside `f`, `rows * cols` does not
-wrap, since each caller has checked it. What a call returns gives no such fact: a types file states a library's count, and
-nothing has checked its arithmetic. An unsigned `a + b` also fits where it is not below `a`, and a signed one where the
-sum and one operand are not below 0.
+wrap, since each caller has checked it. A call gives the same fact about the count of what it returns where the function
+is defined before the call and none of its returns is `__unsafe` or in a system header: each was checked. For any other
+function the count is only stated, as in a types file, and nothing has checked its arithmetic.
+
+An unsigned `a + b` also fits where it is not below `a`, and a signed one where the sum and one operand are not below 0.
 
 ## The prover
 

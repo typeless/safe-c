@@ -2041,15 +2041,37 @@ private:
       check(noWrap(BO, lower(BO->getLHS()), lower(BO->getRHS())),
             CheckKind::BoundsCheck, E, BO);
   }
-  /// PPE gives bounds to what a call returns: a library's count is its types
-  /// file's word, and nothing has checked the count's arithmetic.
-  static bool returned(const BoundsSafetyPointerPromotionExpr *PPE) {
+  /// Every return of F was checked, by a proof or at run time: F is defined
+  /// here, and none is __unsafe or in a system header.
+  bool returnsChecked(const FunctionDecl *F) const {
+    const FunctionDecl *Def = nullptr;
+    if (!F || !F->isDefined(Def) || !Def->getBody())
+      return false;
+    llvm::SmallVector<const Stmt *, 16> Work{Def->getBody()};
+    while (!Work.empty()) {
+      const Stmt *St = Work.pop_back_val();
+      if (isa<ReturnStmt>(St) &&
+          (S.isInSafeCUnsafeRegion(St->getBeginLoc()) ||
+           S.getSourceManager().isInSystemHeader(St->getBeginLoc())))
+        return false;
+      for (const Stmt *Child : St->children())
+        if (Child)
+          Work.push_back(Child);
+    }
+    return true;
+  }
+  /// PPE gives bounds to what a function returns whose returns were not all
+  /// checked: its count is a declaration's word, and nothing need have checked
+  /// the count's arithmetic.
+  bool returnedUnchecked(const BoundsSafetyPointerPromotionExpr *PPE) const {
     const Expr *P = PPE->getPointer()->IgnoreParenCasts();
     while (const auto *OVE = dyn_cast<OpaqueValueExpr>(P)) {
       if (!OVE->getSourceExpr())
         return true;
       P = OVE->getSourceExpr()->IgnoreParenCasts();
     }
+    if (const auto *Call = dyn_cast<CallExpr>(P))
+      return !returnsChecked(Call->getDirectCallee());
     return !isa<DeclRefExpr, MemberExpr, ArraySubscriptExpr, UnaryOperator>(P);
   }
   /// The arithmetic of the count N of P does not wrap, which whoever gave P its
@@ -3724,7 +3746,7 @@ private:
     const Expr *N = Upper->getRHS();
     if (const auto *CAT =
             PPE->getPointer()->getType()->getAs<CountAttributedType>();
-        CAT && CAT->getCountExpr() && !Flexible && !returned(PPE))
+        CAT && CAT->getCountExpr() && !Flexible && !returnedUnchecked(PPE))
       assumeCountArithmetic(CAT->getCountExpr(), N, P, PPE->getNullCheck(),
                             [&](const Expr *E) { return lower(E); });
     Operand Lowered = lower(N);
@@ -4679,9 +4701,9 @@ using WhereSets = std::map<std::pair<unsigned, Cmp>, std::optional<Facts>>;
 /// shows not 0 (c9's non-null pointers, and integers: Lean's Cond.ne r 0),
 /// the bytes from an origin that hold a 0 unless a result says not, the terms
 /// an assume read through a held cell gave bytes (null or that many, until
-/// NotZero shows them non-null), the comparisons that hold where a guard is
-/// non-null, the byte loaded from or stored to the address in a register with
-/// no store or call since, and Where.
+/// NotZero shows them non-null), the comparisons that hold and the numbered
+/// terms that do not wrap where a guard is non-null, the byte loaded from or
+/// stored to the address in a register with no store or call since, and Where.
 struct State {
   std::map<Place, Term> Cells;
   Facts Bounds;
@@ -4690,12 +4712,14 @@ struct State {
   std::map<ZeroUnless, Term> CallZeros;
   std::map<unsigned, Term> SizedBy;
   std::vector<GuardedLE> Guarded;
+  std::set<std::pair<unsigned, unsigned>> GuardedFits;
   std::map<unsigned, Term> Bytes;
   WhereSets Where;
   bool operator==(const State &O) const {
     return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
            Fits == O.Fits && CallZeros == O.CallZeros && SizedBy == O.SizedBy &&
-           Guarded == O.Guarded && Bytes == O.Bytes && Where == O.Where;
+           Guarded == O.Guarded && GuardedFits == O.GuardedFits &&
+           Bytes == O.Bytes && Where == O.Where;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -5990,11 +6014,21 @@ private:
         M && M->nullOrInBounds())
       Shown.append(M->Guards.begin(), M->Guards.end());
     St.NotZero.insert(Shown.begin(), Shown.end());
+    for (const auto &[Guard, N] : St.GuardedFits)
+      if (llvm::is_contained(Shown, Guard) && !fits(St, N))
+        return false;
     for (const GuardedLE &G : St.Guarded)
       if (llvm::is_contained(Shown, G.Guard) &&
           !compare(St, Cmp::Le, G.LHS, G.RHS))
         return false;
     return true;
+  }
+  /// The numbered term N does not wrap in St; false if St becomes
+  /// contradictory.
+  bool fits(State &St, unsigned N) {
+    St.Fits.insert(N);
+    return NumberedOperands.find(N)->second.Kind != Arith::Mul ||
+           positive(St, N);
   }
   /// What a quotient D's divisor times D is, against what was divided, stated
   /// in St; false if St becomes contradictory.
@@ -6254,6 +6288,11 @@ private:
     });
     llvm::erase_if(S->Guarded, [&](const GuardedLE &G) {
       return Of.count(G.Guard) || Is(G.LHS) || Is(G.RHS);
+    });
+    EraseIf(S->GuardedFits, [&](const auto &G) {
+      return Of.count(G.first) ||
+             llvm::any_of(reached(G.second),
+                          [&](unsigned U) { return Of.count(U); });
     });
     EraseIf(S->SizedBy, [&](const auto &Sized) {
       return Of.count(Sized.first) || Is(Sized.second);
@@ -7768,23 +7807,26 @@ private:
     if (!I.Kept.empty() && I.Kept.front() == ArgAddress::Returned)
       ReturnedFrom.insert_or_assign(I.Result.Id, I.Args.front());
   }
-  /// The sum or product C does not wrap here: its operand's range where the
-  /// other is a constant, else a fact of the numbered term.
-  void holdsNoWrap(const NoWrap &C) {
+  /// The sum or product C does not wrap here, or not where the pointer Guard is
+  /// not null: its operand's range where the other is a constant, else a fact
+  /// of the numbered term.
+  void holdsNoWrap(const NoWrap &C, std::optional<unsigned> Guard) {
     const std::optional<Term> X = term(C.LHS), Y = term(C.RHS);
     const std::optional<Interval> Range = typeRange(Ctx, C.Type);
     if (!S || !X || !Y || !Range)
       return;
+    if (Guard && S->NotZero.count(*Guard))
+      Guard = std::nullopt;
     const auto *XV = std::get_if<unsigned>(&*X),
                *YV = std::get_if<unsigned>(&*Y);
-    const llvm::APInt None(ProofBits, 0);
     if (XV && YV) {
       if (*XV == Zero || *YV == Zero)
         return;
       const unsigned N =
           numbered(C.Kind, C.Type, Term(numberedAs(*X)), numberedAs(*Y));
-      S->Fits.insert(N);
-      if (C.Kind == Arith::Mul && !positive(*S, N))
+      if (Guard)
+        S->GuardedFits.insert({*Guard, N});
+      else if (!fits(*S, N))
         S.reset();
       return;
     }
@@ -7794,12 +7836,18 @@ private:
     const llvm::APInt &K = std::get<llvm::APInt>(XV ? *Y : *X);
     if (!fitsFact(K) || (C.Kind == Arith::Mul && !K.isStrictlyPositive()))
       return;
-    const llvm::APInt Most =
-        C.Kind == Arith::Mul ? Range->Hi->sdiv(K) : *Range->Hi - K;
-    const llvm::APInt Least =
-        C.Kind == Arith::Mul ? Range->Lo->sdiv(K) : *Range->Lo - K;
-    if (!le(*S, V, Term(None), Most) || !le(*S, Term(None), V, -Least))
-      S.reset();
+    const Term Most(C.Kind == Arith::Mul ? Range->Hi->sdiv(K) : *Range->Hi - K);
+    const Term Least(C.Kind == Arith::Mul ? Range->Lo->sdiv(K)
+                                          : *Range->Lo - K);
+    for (const auto &[L, R] : {std::pair(V, Most), std::pair(Least, V)})
+      if (Guard)
+        guard({*Guard, L, R});
+      else if (S && !compare(*S, Cmp::Le, L, R))
+        S.reset();
+  }
+  void guard(const GuardedLE &Record) {
+    if (!llvm::is_contained(S->Guarded, Record))
+      S->Guarded.push_back(Record);
   }
   /// A fact other than a comparison that holds here.
   void holds(const Cond &Fact) {
@@ -7864,14 +7912,14 @@ private:
       return;
     }
     if (const auto *Sum = std::get_if<NoWrap>(&Fact))
-      return holdsNoWrap(*Sum);
+      return holdsNoWrap(*Sum, std::nullopt);
     const auto *G = std::get_if<When>(&Fact);
     const auto *Test = G ? std::get_if<NonNull>(&G->Test) : nullptr;
     if (const auto *Sum = Test ? std::get_if<NoWrap>(&G->Then) : nullptr) {
       const std::optional<Term> P = term(Test->Pointer);
       const auto *Var = P ? std::get_if<unsigned>(&*P) : nullptr;
-      if (Var && S && S->NotZero.count(*Var))
-        holdsNoWrap(*Sum);
+      if (Var)
+        holdsNoWrap(*Sum, *Var);
       return;
     }
     if (const auto *C = Test ? std::get_if<Compare>(&G->Then) : nullptr;
@@ -7881,9 +7929,7 @@ private:
       std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
       if (!Var || !X || !Y || !S)
         return;
-      GuardedLE Record{*Var, *X, *Y};
-      if (!llvm::is_contained(S->Guarded, Record))
-        S->Guarded.push_back(Record);
+      guard({*Var, *X, *Y});
       if (S->NotZero.count(*Var) && !compare(*S, Cmp::Le, *X, *Y))
         S.reset();
       return;
@@ -8450,6 +8496,8 @@ private:
         AddTerm(G.LHS);
         AddTerm(G.RHS);
       }
+      for (const auto &G : A->GuardedFits)
+        Add(G.first);
       for (const auto &[At, Byte] : A->Bytes) {
         Add(At);
         AddTerm(Byte);
@@ -9421,6 +9469,11 @@ private:
             return llvm::is_contained(A->Guarded, G);
           }))
         J.Guarded.push_back(G);
+    for (const auto &G : Arms[0]->GuardedFits)
+      if (!isNameOf(B, G.first) && !boundToNameOf(B, G.second) &&
+          llvm::all_of(Arms,
+                       [&](const State *A) { return A->GuardedFits.count(G); }))
+        J.GuardedFits.insert(G);
     boundProducts(J, B);
     for (const Guess &G : Guesses) {
       Entered[B].erase(factKey(G.X, G.Y));
@@ -9760,6 +9813,9 @@ private:
     llvm::erase_if(New.Guarded, [&](const GuardedLE &G) {
       return !llvm::is_contained(Before.Guarded, G);
     });
+    for (auto It = New.GuardedFits.begin(); It != New.GuardedFits.end();)
+      It = Before.GuardedFits.count(*It) ? std::next(It)
+                                         : New.GuardedFits.erase(It);
     boundProducts(New, B);
     return New;
   }
@@ -11157,10 +11213,15 @@ private:
                             return impliesZero(Z.first, Z.second);
                           }) &&
              Same(From.Bytes, To->Bytes) && Same(From.SizedBy, To->SizedBy) &&
-             llvm::all_of(To->Guarded, [&](const GuardedLE &G) {
-               return llvm::is_contained(From.Guarded, G) &&
-                      !changes(Term(G.Guard)) && !changes(G.LHS) &&
-                      !changes(G.RHS);
+             llvm::all_of(To->Guarded,
+                          [&](const GuardedLE &G) {
+                            return llvm::is_contained(From.Guarded, G) &&
+                                   !changes(Term(G.Guard)) && !changes(G.LHS) &&
+                                   !changes(G.RHS);
+                          }) &&
+             llvm::all_of(To->GuardedFits, [&](const auto &G) {
+               return From.GuardedFits.count(G) && !changes(Term(G.first)) &&
+                      !changes(Term(G.second));
              });
     }
   };
