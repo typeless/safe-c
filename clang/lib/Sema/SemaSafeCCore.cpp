@@ -4366,6 +4366,7 @@ struct LinearSearch {
   std::map<Polynomial, unsigned> Failed;
   llvm::SmallDenseSet<unsigned, 4> Exact;
   bool Cut = false;
+  bool Balances = true, UsedBalanced = false;
   std::optional<llvm::SmallVector<std::pair<uint64_t, Number>, 0>> OfSums;
   /// Each variable as a multiple of a product of variables (Lean's
   /// product_expands).
@@ -4382,6 +4383,13 @@ struct LinearSearch {
   std::map<std::pair<unsigned, bool>,
            std::unique_ptr<llvm::SmallVector<Named, 2>>>
       Bounds;
+  /// K times the variable W is at most (or at least) the sum Sum plus (or
+  /// minus) By.
+  struct Multiple {
+    unsigned W, Sum;
+    Number K, By;
+  };
+  std::optional<llvm::SmallVector<Multiple, 0>> Multiples[2];
 };
 
 /// A scalar cell of a slot: its offset in bytes, from the slot's start or from
@@ -4882,7 +4890,7 @@ class Prover {
   /// The long searches that found no proof, so that a later pass does not
   /// repeat them: a clash of two hashes loses a proof and makes none.
   mutable std::set<size_t> FailedLinear;
-  /// The products each block's balanced sums start from.
+  /// The numbered terms each block's balanced sums start from.
   llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> StartsFrom;
   /// For each loop head, how often a pair's bound its widening dropped was
   /// stated again in the visit.
@@ -5781,16 +5789,9 @@ private:
         return Measured{At, llvm::APInt(ProofBits, 0)};
       }
       unsigned V = std::get<unsigned>(M.Base);
-      std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
-      if (auto Op = NumberedOperands.find(V); (!L || !H) &&
-                                              Op != NumberedOperands.end() &&
-                                              Op->second.Kind == Arith::Mul)
-        if (std::optional<Interval> Of = productRange(St, Op->second)) {
-          L = Of->Lo;
-          H = Of->Hi;
-        }
-      if (!L || !H || (*L + M.Shift).slt(*Range->Lo) ||
-          (*H + M.Shift).sgt(*Range->Hi))
+      const std::optional<Interval> Is = rangeIn(St, V);
+      if (!Is || (*Is->Lo + M.Shift).slt(*Range->Lo) ||
+          (*Is->Hi + M.Shift).sgt(*Range->Hi))
         return std::nullopt;
       return M;
     };
@@ -8821,7 +8822,7 @@ private:
              (!boundOf(In[B]->Bounds, X, Y) || !boundOf(In[B]->Bounds, Y, X));
     };
     auto Balance = [&](const Phi &P, const Phi &Counter, const llvm::APInt &K,
-                       const llvm::APInt &Fall) {
+                       const llvm::APInt &Fall, Arith Kind) {
       const QualType Ty = Ctx.getPointerDiffType();
       if (!K.isOne())
         for (unsigned I = 0; I < Arms.size(); ++I)
@@ -8834,7 +8835,13 @@ private:
       const std::optional<Phi> Scaled = Scale(Counter, K);
       if (!Scaled)
         return;
-      const unsigned T = numbered(Arith::Add, Ty, Term(P.Name), Scaled->Name);
+      for (unsigned I = 0; I < Arms.size(); ++I)
+        if (!StepOf(Counter, I))
+          if (const auto *X = std::get_if<unsigned>(&P.Held[I]),
+              *Y = std::get_if<unsigned>(&Scaled->Held[I]);
+              X && Y)
+            numbered(Kind, Ty, Term(*X), *Y);
+      const unsigned T = numbered(Kind, Ty, Term(P.Name), Scaled->Name);
       Carry(NumberedOperands.find(T)->second, &P, &*Scaled);
       if (Sums.empty() || Sums.back().Name != T)
         return;
@@ -8863,45 +8870,50 @@ private:
           Of ? Start->Shift : std::get<llvm::APInt>(Start->Base) + Start->Shift;
       if (!fitsFact(By))
         return;
-      if (auto Op = NumberedOperands.find(W);
-          Op != NumberedOperands.end() && Op->second.Kind == Arith::Mul)
+      if (NumberedOperands.count(W))
         StartsFrom[B].insert(W);
+      const bool Falls = Kind == Arith::Add;
       const llvm::APInt Ahead = K * Fall;
       addThreshold(factKey(T, W), By);
       addThreshold(factKey(W, T), -By);
-      addThreshold(factKey(P.Name, T), Ahead);
+      if (Falls)
+        addThreshold(factKey(P.Name, T), Ahead);
       if (Of && IsRead(W))
         for (uint64_t Key : {factKey(T, W), factKey(W, T)})
           Paired.insert(Key);
       if (Guessed[B].insert(factKey(T, W)).second) {
         Guesses.push_back({T, W, By});
         Guesses.push_back({W, T, -By});
-        Guesses.push_back({P.Name, T, Ahead});
+        if (Falls)
+          Guesses.push_back({P.Name, T, Ahead});
       }
     };
     auto Relate = [&](const Phi &P, const Phi &Counter, bool Falls) {
       if (Unrelated[B].count(factKey(P.Name, Counter.Name)))
         return false;
       std::optional<llvm::APInt> K, Step, From;
+      unsigned Entries = 0;
       for (unsigned I = 0; I < Arms.size(); ++I) {
         const std::optional<llvm::APInt> By = StepOf(P, I),
                                          One = StepOf(Counter, I);
-        if (!By || !One)
+        if (!By || !One) {
+          ++Entries;
           continue;
+        }
         if (!By->srem(*One).isZero() || (K && *K != By->sdiv(*One)))
           return false;
         K = By->sdiv(*One);
         if (!Step || Step->abs().slt(One->abs()))
           Step = One;
       }
-      if (!K || K->isZero() || K->isOne())
+      if (!K || K->isZero())
         return false;
       if (K->isNegative() != Falls)
         return false;
       if (Falls) {
         if (IntegerNames.count(P.Name))
           return false;
-        Balance(P, Counter, -*K, Step->abs());
+        Balance(P, Counter, -*K, Step->abs(), Arith::Add);
         return true;
       }
       for (unsigned I = 0; I < Arms.size(); ++I) {
@@ -8909,8 +8921,12 @@ private:
           continue;
         const auto *X = std::get_if<llvm::APInt>(&P.Held[I]),
                    *Y = std::get_if<llvm::APInt>(&Counter.Held[I]);
-        if (!X || !Y)
-          return false;
+        if (!X || !Y) {
+          if (!ComparedNames.count(Counter.Name) || Entries != 1)
+            return false;
+          Balance(P, Counter, *K, Step->abs(), Arith::Sub);
+          return true;
+        }
         const llvm::APInt Is = *X + P.Shift[I] - *K * (*Y + Counter.Shift[I]);
         if (From && *From != Is)
           return false;
@@ -9819,8 +9835,34 @@ private:
     boundProducts(New, B);
     return New;
   }
-  /// States in St the range of each product of a name of B by a constant, and
-  /// of each that a balanced sum of B starts from, that does not wrap.
+  /// The values the variable V has in St, by its bounds, else by those of the
+  /// operands of the term it numbers where that does not wrap.
+  std::optional<Interval> rangeIn(const State &St, unsigned V) const {
+    const std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
+    if (L && H)
+      return Interval{L, H};
+    const auto Op = NumberedOperands.find(V);
+    if (Op == NumberedOperands.end())
+      return std::nullopt;
+    const Numbered &Of = Op->second;
+    const std::optional<Interval> Range = typeRange(Ctx, Of.Type);
+    if (Of.Kind == Arith::Mul)
+      return productRange(St, Of);
+    const auto *C = std::get_if<llvm::APInt>(&Of.X);
+    const std::optional<Interval> X = C ? exactly(*C)
+                                        : rangeIn(St, std::get<unsigned>(Of.X)),
+                                  Y = rangeIn(St, Of.Y);
+    if (!X || !Y || !Range)
+      return std::nullopt;
+    const bool Adds = Of.Kind == Arith::Add;
+    const llvm::APInt Least = *X->Lo + (Adds ? *Y->Lo : -*Y->Hi),
+                      Most = *X->Hi + (Adds ? *Y->Hi : -*Y->Lo);
+    if (Least.slt(*Range->Lo) || Most.sgt(*Range->Hi))
+      return std::nullopt;
+    return Interval{Least, Most};
+  }
+  /// States in St the range of each product of a name of B by a constant that
+  /// does not wrap, and of each term that a balanced sum of B starts from.
   void boundProducts(State &St, unsigned B) {
     llvm::SmallSetVector<unsigned, 4> Products;
     for (const auto &[At, Held] : St.Cells)
@@ -9828,17 +9870,21 @@ private:
         if (auto Over = NumberedOver.find(std::get<unsigned>(Held));
             Over != NumberedOver.end())
           Products.insert(Over->second.begin(), Over->second.end());
-    if (auto Starts = StartsFrom.find(B); Starts != StartsFrom.end())
-      Products.insert(Starts->second.begin(), Starts->second.end());
     const llvm::APInt None(ProofBits, 0);
+    auto Within = [&](unsigned N, const Interval &Is) {
+      le(St, Term(N), Term(None), *Is.Hi);
+      le(St, Term(None), Term(N), -*Is.Lo);
+    };
+    if (auto Starts = StartsFrom.find(B); Starts != StartsFrom.end())
+      for (unsigned N : Starts->second)
+        if (const std::optional<Interval> Is = rangeIn(St, N))
+          Within(N, *Is);
     for (unsigned N : Products) {
       const Numbered &Of = NumberedOperands.find(N)->second;
       if (Of.Kind != Arith::Mul || std::holds_alternative<unsigned>(Of.X))
         continue;
-      if (const std::optional<Interval> Is = productRange(St, Of)) {
-        le(St, Term(N), Term(None), *Is->Hi);
-        le(St, Term(None), Term(N), -*Is->Lo);
-      }
+      if (const std::optional<Interval> Is = productRange(St, Of))
+        Within(N, *Is);
     }
   }
   /// The measures N's value names, each with T's as its operand in St.
@@ -10401,6 +10447,25 @@ private:
     if (closes(St, P, Search))
       return true;
     std::optional<llvm::hash_code> Asked;
+    if (deepens(St, L, P, Search, Asked))
+      return true;
+    if (Asked && FailedLinear.count(*Asked))
+      return false;
+    if (Search.Fuel == 0 && Search.UsedBalanced) {
+      LinearSearch Without;
+      Without.Balances = false;
+      if (deepens(St, L, P, Without, Asked))
+        return true;
+    }
+    if (Asked)
+      FailedLinear.insert(*Asked);
+    return false;
+  }
+  /// provesLinear's search for P, which is L, with a step limit that grows from
+  /// 1 to Steps; Asked is set once the search is worth looking up.
+  bool deepens(const State &St, const Linear &L, const Polynomial &P,
+               LinearSearch &Search,
+               std::optional<llvm::hash_code> &Asked) const {
     for (unsigned Left = 1; Left <= Steps && Search.Fuel; ++Left) {
       if (!Asked && LinearFuel - Search.Fuel >= RepeatedFuel) {
         Asked = askedOf(St, L);
@@ -10413,8 +10478,6 @@ private:
       if (!Search.Cut)
         break;
     }
-    if (Asked)
-      FailedLinear.insert(*Asked);
     return false;
   }
   /// What a search for L <= 0 in St starts from: the terms with their
@@ -10604,10 +10667,14 @@ private:
           if (searchLinear(St, R, Left - 1, Search))
             return true;
         }
-        if (auto Of = Balanced.find(V); Of != Balanced.end())
+        if (auto Of = Balanced.find(V); Search.Balances && Of != Balanced.end())
           for (unsigned T : Of->second) {
+            Search.UsedBalanced = true;
             const Numbered &Sum = NumberedOperands.find(T)->second;
-            if (L.has(Monomial(T)) || !exact(St, Sum, Left - 1, Search))
+            const Numbered Back{
+                Sum.Kind == Arith::Add ? Arith::Sub : Arith::Add, Sum.Type,
+                Term(T), Sum.Y == V ? std::get<unsigned>(Sum.X) : Sum.Y};
+            if (L.has(Monomial(T)) || !exact(St, Back, Left - 1, Search))
               continue;
             Polynomial R = L;
             R.add(Monomial(T), K);
@@ -10646,10 +10713,56 @@ private:
             return true;
         }
       }
+      if (M.degree() == 1 &&
+          searchMultiples(St, L, M.Of[0], K, Left - 1, Search))
+        return true;
     }
     unsigned &Most = Search.Failed[std::move(Form)];
     Most = std::max(Most, Search.Cut ? Left : LinearBudget + 1);
     Search.Cut |= CutBefore;
+    return false;
+  }
+  /// The multiples of one variable that a sum bounds from above (Upper) or
+  /// from below.
+  const llvm::SmallVector<LinearSearch::Multiple, 0> &
+  multiplesOf(const State &St, bool Upper, LinearSearch &Search) const {
+    auto &Out = Search.Multiples[Upper];
+    if (!Out) {
+      Out.emplace();
+      for (const auto &[Key, D] : ofSums(St, Search)) {
+        const unsigned N = Upper ? factLeft(Key) : factRight(Key),
+                       Sum = Upper ? factRight(Key) : factLeft(Key);
+        auto Of = NumberedOperands.find(N);
+        if (Of == NumberedOperands.end() || Of->second.Kind != Arith::Mul ||
+            !NumberedOperands.count(Sum))
+          continue;
+        const Scaled Is = flat(St, N, Search);
+        if (Is.M.degree() == 1 && Is.M.Of[0] != N && Is.K > 0)
+          Out->push_back({Is.M.Of[0], Sum, Is.K, D});
+      }
+    }
+    return *Out;
+  }
+  /// The term K * V of L is bounded by a sum: V by a variable W, and a multiple
+  /// of W by the sum (Lean's bound_by_multiple).
+  bool searchMultiples(const State &St, const Polynomial &L, unsigned V,
+                       const Number &K, unsigned Left,
+                       LinearSearch &Search) const {
+    const bool Upper = K > 0;
+    for (const LinearSearch::Multiple &Of : multiplesOf(St, Upper, Search)) {
+      if (Of.W == V || L.has(Monomial(Of.Sum)) || K % Of.K != 0)
+        continue;
+      const std::optional<FactBound> By =
+          Upper ? boundOf(St.Bounds, V, Of.W) : boundOf(St.Bounds, Of.W, V);
+      if (!By)
+        continue;
+      Polynomial R = L;
+      R.add(Monomial(V), -K);
+      R.add(Monomial(Of.Sum), K / Of.K);
+      R.C += abs(K) * Number(*By) + abs(K / Of.K) * Of.By;
+      if (searchLinear(St, R, Left, Search))
+        return true;
+    }
     return false;
   }
   /// Sh's sum does not wrap in its type in St, by intervals.

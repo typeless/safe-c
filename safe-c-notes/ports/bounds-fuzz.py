@@ -698,6 +698,50 @@ size t = 0, ec = 0, gc = 0, aec = 0, dec = 0, p = 0, q = 0;""", {
 })
 
 
+SHAPES["strides"] = Shape("""static char *_Nullable __sized_by_or_null(a * b * c) made(int a, int b, int c) {
+  if (a <= 0 || b <= 0 || c <= 0) return 0;
+  if (a > 0x7fffffff / b || a * b > 0x7fffffff / c || a * b * c > 100) return 0;
+  return resize(a * b * c);
+}
+static __SIZE_TYPE__ far(__SIZE_TYPE__ x) { return x; }""", """{type} h = far({dim}), w = far({dim}), c = far({count}), s = far({small});
+int i = 0, j = 0, k = 0;""", {
+    "type": ["int", "int", "int", "unsigned", "unsigned", "long", "short"],
+    "dim": ["input()", "{small}", "{small}", "{small}", "(go(0) ? {huge} : {small})"],
+    "count": ["{small}", "{small}", "{small}", "input()", "(go(0) ? {huge} : {small})"],
+    "small": ["1", "2", "3", "4", "5", "0"],
+    "huge": ["65536", "0x40000001", "0x80000001u", "0x7fffffff", "0x100000001", "-1"],
+    "k": ["0", "0", "0", "1", "2"],
+    "step": ["c", "2", "3", "1", "4"],
+    "body": ["{sign}\n{range}\nchar *b = made({sizes});\nif (!b) return;\n{odd}\n{rows}{rows}",
+             "{sign}\n{range}\nchar *b = made({sizes});\nif (!b) return;\n{odd}\n{rows}"],
+    "sizes": ["h, w, c", "c, w, h", "w, c, h", "2, w, h", "3, h, w", "h, w, 1"],
+    "sign": ["if (h < 1 || w < 1 || h > 1000 || w > 1000) return;",
+             "if (h < 1 || w < 1 || h > 1000 || w > 1000) return;",
+             "if (h <= 0 || w <= 0) return;", "if (h < 0 || w < 0) return;", ";"],
+    "range": ["if (c < 1 || c > 4) return;", "if (c < 1 || c > 4) return;", "if (c != 2) return;",
+              "if (c * 8 + s != 19 || s < 1 || s > 4) return;", "if (c * 3 > 9 || c * 3 < 6) return;",
+              ";"],
+    "odd": [";"] * 8 + ["++w;", "--h;", "c = {small};", "w = w - 1;", "if (go(0)) h = {small};"],
+    "start": ["j * w * {step#1}", "j * w * {step#1}", "j * (w * {step#1})", "{step#1} * j * w",
+              "j * w * c", "(h - 1 - j) * w * {step#1}", "j * w * {step#1} + {k}", "j * w"],
+    "rows": ["for (j = {k}; j < (int)h && ++fuel < 90; ++j) {\n"
+             "char *p = b + {start};\n{odd}\n{row}\n}\n"] * 4 +
+            ["{\nchar *p = b + {k};\n{row}\n}\n",
+             "if (s < 0 || s > 100) return;\n{\nchar *p = b + s;\n{row}\n}\n"],
+    "row": ["for (i = {k}; i < (int)w && ++fuel < 90; ++i, p += {step#1}) {\n{access}\n}",
+            "for (i = w - 1; i >= {k} && ++fuel < 90; --i, p += {step#1}) {\n{access}\n}",
+            "for (i = w; i > {k} && ++fuel < 90; --i, p += {step#1}) {\n{access}\n}",
+            "for (i = {k}; i < (int)w && ++fuel < 90; ++i) {\n{access}\n{jump}\np += {step#1};\n}",
+            "for (i = {k}; i < (int)w && ++fuel < 90; ++i, p += {step#1}, k += {step#1}) {\n"
+            "{access}\nb[k] = 1;\n}",
+            "k = {start};\nfor (i = {k}; i < (int)w && ++fuel < 90; ++i, k += {step#1}) {\nb[k] = 1;\n}",
+            "switch (c * 8 + s) {\ncase 17: case 18: for (i = w - 1; i >= 0 && ++fuel < 90; --i, p += 2) {\n"
+            "{access}\n} break;\ndefault: break;\n}"],
+    "jump": [";"] * 5 + ["if (go(0)) continue;", "if (go(0)) break;", "if (i == {k}) p += {k};"],
+    "access": ["p[0] = 1;", "p[0] = 1;", "p[{step#1} - 1] = 1;", "p[1] = 1;", "p[{k}] = 1;",
+               "p[-1] = 1;", "b[(j * w + i) * {step#1}] = 1;"],
+})
+
 SHAPES["again"] = Shape("""struct P { int a, n; };
 static int get(struct P *p) { return p->a; }
 static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};
