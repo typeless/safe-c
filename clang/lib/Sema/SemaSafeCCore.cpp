@@ -4041,9 +4041,12 @@ private:
   }
 };
 
-/// The width of the prover's integers: a constant or a type range wider than
-/// it is unknown, and an end whose arithmetic overflows it is unbounded.
+/// The width of the prover's integers: an end whose arithmetic overflows it is
+/// unbounded.
 constexpr unsigned ProofBits = 256;
+/// The widest type whose values the prover knows: such a value times the
+/// constant of a fact fits its integers.
+constexpr unsigned WidestType = 128;
 
 /// An integer's least and greatest values; an absent end is unbounded.
 struct Interval {
@@ -4109,7 +4112,7 @@ struct MaybeNull {
 using Value = std::variant<std::monostate, Interval, PointerValue, MaybeNull>;
 
 static std::optional<llvm::APInt> widen(const llvm::APSInt &C) {
-  if (C.getBitWidth() >= ProofBits)
+  if (C.getBitWidth() > WidestType)
     return std::nullopt;
   return C.extend(ProofBits);
 }

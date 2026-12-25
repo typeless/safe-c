@@ -264,4 +264,5 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
 - Writing a flexible array member's count is rarely proven.
 - A string's terminator is known only from a string literal, a stored 0, `snprintf`, or `_Terminated`.
 - Only bounds and contracts: null, overflow, division and shift traps stay.
+- Nothing is known of an integer wider than 128 bits: convert it to a narrower type, then test it.
 - C only, and only for 64-bit addresses: on a 32-bit target a step of an `__indexable` pointer may wrap.
