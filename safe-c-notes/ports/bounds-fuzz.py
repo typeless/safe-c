@@ -472,6 +472,45 @@ int *r = &v[1];""", {
     ],
 })
 
+SHAPES["nested"] = Shape("", """int b[{size}] = {0};
+{type} n = {k}, m = {k}, i = {k};
+int c = input(), e = {k}, f = {k}, s = 0;""", {
+    "size": ["8", "16", "24"],
+    "type": ["int", "int", "int", "long", "unsigned", "short", "signed char"],
+    "k": ["0", "0", "1", "2", "3", "5"],
+    "limit": ["4", "8", "12", "16", "24", "{limit} - {k}"],
+    "x": ["n", "n", "m", "i"],
+    "end": ["e", "e", "f"],
+    "from": ["{x} + {k}", "{x} + {k}", "{x} + c", "{x} - {k}", "{x}",
+             "(go(0) ? {k} : {k}) + {x}", "{end} + {k}", "{limit}"],
+    "body": ["{assign}\n{loop}\n{assign}\n{loop}\n{access}\n"],
+    "loop": [
+        "while ({x#1} < {limit} && ++fuel < 40) {\n{inside}{x#1}{step};\n}",
+        "while ({x#1} < {limit} && ++fuel < 40) {\n{inside}}",
+        "for (; {x#1} < {limit} && ++fuel < 40; {x#1}{step}) {\n{inside}}",
+        "{x#1} = {limit};\nwhile ({x#1} > {k} && ++fuel < 40) {\n{inside}--{x#1};\n}",
+    ],
+    "inside": ["{inner}\n", "{assign}\n{inner}\n", "{inner}\n{access}\n",
+               "{assign}\n{inner}\n{access}\n", "{inner}\n{inner}\n"],
+    "inner": [
+        "{end#1} = {x#1} + {k};\nwhile ({x#1} < {end#1} && ++fuel < 40) {\n{hit}{x#1}{step};\n}",
+        "{end#1} = {from};\nwhile ({x#1} < {end#1} && ++fuel < 40) {\n{hit}{x#1}{step};\n{hit}}",
+        "{end#1} = {from};\nif ({x} >= 0 && {end#1} <= {limit})"
+        " for (; {x#1} < {end#1} && ++fuel < 40; {x#1}{step}) {\n{hit}}",
+        "{end#1} = {from};\nwhile ({x#1} > {end#1} && ++fuel < 40) {\n--{x#1};\n{hit}}",
+        "{end#1} = {x#1} + {k};\nwhile ({x#1} < {end#1} && ++fuel < 40) {\n{hit}{inner}\n{x#1}{step};\n}",
+        "{end#1} = {from};\ndo {\n{hit}{x#1}{step};\n} while ({x#1} < {end#1} && ++fuel < 40);",
+    ],
+    "step": ["++", "++", "++", " += {k}"],
+    "hit": ["{access}\n", "{access}\n", "{assign}\n{access}\n",
+            "if ({cond}) break;\n{access}\n"],
+    "cond": ["go(0)", "{x} >= {limit}", "{x} < 0", "{x} < {end}"],
+    "assign": ["c &= 7;", "if (c < 0 || c > 5) goto out;", "{x} = {k};", "{end} = {from};",
+               "if ({x} < 0) goto out;", "s += {x};", "c = input();"],
+    "access": ["b[{x}] = 1;", "b[{x}] = 1;", "b[{x} + {k}] = 1;", "s = b[{end}];",
+               "if ({cond}) b[{x}] = 1;"],
+})
+
 SHAPES["again"] = Shape("""struct P { int a, n; };
 static int get(struct P *p) { return p->a; }
 static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};

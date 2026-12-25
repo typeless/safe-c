@@ -4087,8 +4087,9 @@ static llvm::cl::opt<bool> SafeCBoundsJoin(
 /// proven verdict; also the most block runs, counted in passes, that the loop
 /// visits take before the passes start.
 constexpr unsigned MaxSweeps = 64;
-/// How often a loop head's widening may drop a fact that the facts left then
-/// state again with a greater bound; dropped once more, it stays dropped.
+/// How often a loop head's widening may drop a fact in one visit that the facts
+/// left then state again with a greater bound; dropped once more, it stays
+/// dropped.
 constexpr unsigned MaxRestated = 4;
 
 /// The most nested steps of a linear proof (an expansion, a
@@ -4640,7 +4641,7 @@ class Prover {
   /// The products each block's balanced sums start from.
   llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> StartsFrom;
   /// For each loop head, how often a pair's bound its widening dropped was
-  /// stated again.
+  /// stated again in the visit.
   std::vector<llvm::DenseMap<uint64_t, unsigned>> Dropped;
   /// In the block being run, the comparison X Kind Y + By each
   /// register holds the value of, 1 where it holds and 0 where not, while its
@@ -5139,6 +5140,7 @@ private:
       for (unsigned P : Preds[B])
         if (Rank[P] < Rank[B])
           Entry.push_back(P);
+      Dropped[B].clear();
       std::optional<State> I = join(B, Entry);
       bool NamesMoved = false;
       for (unsigned VisitChanges = 0;;) {
@@ -9284,7 +9286,8 @@ private:
   /// where both hold it, else B's name; a fact keeps Old's bound where New's is
   /// as tight or tighter, and a fact that weakened rises to the next threshold
   /// for its two variables, or is dropped (and, where two facts each state the
-  /// other again from a third, stays dropped after MaxRestated times).
+  /// other again from a third, stays dropped after MaxRestated times). A lower
+  /// bound of 0 or more that the facts left then state below 0 becomes 0.
   State widenAt(unsigned B, const State &Old, State New) {
     State Before = Old;
     for (const auto &[Name, Was] : NewlyNamed)
@@ -9315,7 +9318,8 @@ private:
       ++It;
     }
     auto Widen = [&](Facts &Now, const Facts &Was) {
-      llvm::SmallVector<uint64_t, 8> Gone;
+      const FactBound AtZero(llvm::APInt(ProofBits, 0));
+      llvm::SmallVector<uint64_t, 8> Gone, NotNegative;
       for (auto &[K, C] : Now) {
         std::optional<FactBound> Bound =
             boundOf(Was, factLeft(K), factRight(K));
@@ -9344,14 +9348,25 @@ private:
                 Next = Is;
         if (Next)
           C = *Next;
-        else
+        else {
           Gone.push_back(K);
+          if (factLeft(K) == Zero && C.sle(AtZero))
+            NotNegative.push_back(K);
+        }
       }
       for (uint64_t K : Gone) {
         Now.erase(K);
         Dropped[B].try_emplace(K, 0);
       }
       closeFacts(Now);
+      bool Raised = false;
+      for (uint64_t K : NotNegative)
+        if (auto It = Now.find(K); It != Now.end() && AtZero.slt(It->second)) {
+          It->second = AtZero;
+          Raised = true;
+        }
+      if (Raised)
+        closeFacts(Now);
       for (uint64_t K : Gone)
         if (Now.count(K) && ++Dropped[B][K] > MaxRestated)
           Now.erase(K);
