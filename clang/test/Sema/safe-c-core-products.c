@@ -147,3 +147,39 @@ void swapped(u8 *__counted_by(n) q, size_t n, size_t h, size_t w) {
       q[j * h + i] = 0;
   // CHECK: :[[@LINE-1]]:7: error: Safe C cannot prove 'j * h + i < n'
 }
+
+// Each test 'x <= y + BIG' weighs the next product by BIG. Three of them pass
+// the 256 bits the prover counts in, and its sum must not wrap there.
+#define BIG 0xF000000000000000u
+#define LOW 0x0fffffffffffffffu
+void large_bounds(u8 *__counted_by(n) q, size_t n, size_t v, size_t w, size_t a,
+                  size_t a2, size_t b, size_t b2, size_t c) {
+  if (c == 0 || w > LOW || a2 > LOW || b2 > LOW)
+    return;
+  size_t tw = w + BIG, ta = a2 + BIG, tb = b2 + BIG;
+  if (v > tw || a > ta || b > tb)
+    return;
+  if (b > __SIZE_MAX__ / c)
+    return;
+  size_t bc = b * c;
+  if (b2 > __SIZE_MAX__ / c)
+    return;
+  size_t b2c = b2 * c;
+  if (bc == 0 || a > __SIZE_MAX__ / bc)
+    return;
+  size_t abc = a * bc;
+  if (a2 > __SIZE_MAX__ / bc)
+    return;
+  size_t a2bc = a2 * bc;
+  if (abc == 0 || v > __SIZE_MAX__ / abc)
+    return;
+  size_t vabc = v * abc;
+  if (w > __SIZE_MAX__ / abc)
+    return;
+  size_t wabc = w * abc;
+  q[vabc] = 0;
+  // CHECK: :[[@LINE-1]]:3: error: Safe C cannot prove 'vabc < n'
+  (void)wabc;
+  (void)a2bc;
+  (void)b2c;
+}
