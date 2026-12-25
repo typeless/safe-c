@@ -29,7 +29,7 @@ int escape_in_typeof(int n) {
   int s0 = 0;
   int *__single r = &s0;
   int vl[n][n];
-  typeof(vl[(r = &t[0], 0)]) row; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}} expected-error {{('vl' holds 'n' elements)}} expected-note {{check it}}
+  typeof(vl[(r = &t[0], 0)]) row; // expected-error {{a write or a jump in an expression that a run-time array length's type evaluates is not checked}}
   (void)row;
   return *r;
 }

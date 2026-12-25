@@ -162,15 +162,20 @@ A state per block, joined where blocks meet and widened at loop heads. It holds:
 
 A sum, a difference or a product of two values is a numbered term, and `a + b` and `b + a` are the same one. A bounds
 check that the difference bounds do not settle is tried as a linear proof over those terms, at most 16384 steps per
-function; past that it is unproven. A value too large for a fact (67 bits) is dropped, never rounded. The prover counts
-in 256 bits, and a form with a coefficient over 96 bits or a constant over 192 is refused, so that no step of a proof
-wraps. A quotient by a constant `k` is related to what was divided where a comparison reads it: `k * (x / k) <= x` where
-`x >= 0` or `x / k >= 1`, and the two are at most `k - 1` apart.
+function; past that it is unproven. A value too large for a fact (67 bits) is dropped, never rounded. The numbers of a
+linear proof grow as they need to, so no step of a proof wraps. A quotient by a constant `k` is related to what was
+divided where a comparison reads it: `k * (x / k) <= x` where `x >= 0` or `x / k >= 1`, and the two are at most `k - 1`
+apart.
 
 Two products by the same factor `w >= 0`, of any types, are related where neither wraps: `j - h <= c` gives `j * w <= h
 * w + c * w`, so `j < h` and `i < w` put `q[j * w + i]` inside `h * w` elements. A product does not wrap if its factors'
 ranges say so, if a test such as `h <= MAX / w` was passed, or if its other factor is between 0 and that of a product by
 `w` that does not.
+
+A product of up to eight values is one product however it is grouped or ordered, where no part of it wraps. So `(j * w +
+i) * c + k` is inside `h * (w * c)` elements where `j < h`, `i < w` and `k < c`. A part does not wrap where a larger
+product by the same factors, each at least 1, does not. A factor may be below 0 where it is in a product known to be at
+least 0, as in `d * c > 0`.
 
 At a loop head, a pointer or an index that steps with a counter is related to it. If both rise, the prover guesses that
 `p - k * i` keeps its value from the loop's entry. If the counter falls, as in `while (n--) *p++ = 0`, it guesses that
@@ -251,8 +256,11 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
 
 ## Limits
 
-- Products are related only by a factor they share. `(j * w) * c` and `j * (w * c)` are different terms, and so are
-  `h * w * 4` and `h * (w * 4)`, so write the size and the index with the same grouping.
+- A product of more than eight values, or one with a part that may wrap, is compared only as it is written. A product of
+  exactly eight is expanded and its product with an index is not, so `j * p + i` is not proven for such a `p`. For a
+  count of three factors, test that each is at least 1: a product that fits says nothing of its parts where a factor may
+  be 0.
+- A square is not expanded into bounds: `j * j + 2 * j` is not related to `(j + 1) * (j + 1)`.
 - A test `h <= MAX / w` counts only where `h >= 0` and `w >= 1` are known before it, so test the signs first.
 - A variable is related to at most two rising and two falling counters of a loop: the one of the smallest step and the
   one of the largest step, where a counter that a comparison names comes first.

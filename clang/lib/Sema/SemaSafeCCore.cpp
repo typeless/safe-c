@@ -34,6 +34,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/DynamicAPInt.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/CommandLine.h"
@@ -4219,19 +4220,6 @@ constexpr unsigned LinearFuel = 16384;
 /// How many forms a search takes before it is worth looking up.
 constexpr unsigned RepeatedFuel = 64;
 
-/// One linear proof's search: the forms it may still visit, and each form
-/// it failed for with the most steps it had left then (a form fails again
-/// with no more steps, so it is not searched again); the numbered terms proved
-/// exact; whether a pass left a form for want of steps or of Fuel; and the
-/// facts with a numbered term. One search asks one state.
-struct LinearSearch {
-  unsigned Fuel = LinearFuel;
-  std::map<std::vector<uint64_t>, unsigned> Failed;
-  llvm::SmallDenseSet<unsigned, 4> Exact;
-  bool Cut = false;
-  std::optional<llvm::SmallVector<std::pair<uint64_t, llvm::APInt>, 0>> OfSums;
-};
-
 /// A numbered term: Kind, an `add`, a `sub`, or a `mul`, of X and Y in Type; a
 /// constant is only the X of a `mul`.
 struct Numbered {
@@ -4241,42 +4229,137 @@ struct Numbered {
   unsigned Y;
 };
 
-/// sum(k * v) + C over variables.
-struct Linear {
-  llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> T;
-  llvm::APInt C = llvm::APInt(ProofBits, 0);
-  llvm::APInt coef(unsigned V) const {
-    for (const auto &[W, K] : T)
-      if (W == V)
-        return K;
-    return llvm::APInt(ProofBits, 0);
+/// The most variables a monomial multiplies.
+constexpr unsigned MostFactors = 8;
+/// The most monomials of two factors or more a step of a linear proof leaves.
+constexpr unsigned MostProducts = 8;
+
+/// A product of variables, the greatest first and Zero after the last.
+struct Monomial {
+  std::array<unsigned, MostFactors> Of{};
+  Monomial() = default;
+  Monomial(unsigned V) { Of[0] = V; }
+  llvm::ArrayRef<unsigned> factors() const {
+    unsigned N = 0;
+    while (N < MostFactors && Of[N] != Zero)
+      ++N;
+    return llvm::ArrayRef<unsigned>(Of.data(), N);
   }
-  void add(unsigned V, const llvm::APInt &K) {
-    if (V == Zero)
+  unsigned degree() const { return factors().size(); }
+  bool has(unsigned V) const { return llvm::is_contained(factors(), V); }
+  Monomial without(unsigned V) const {
+    Monomial R;
+    unsigned N = 0;
+    bool Gone = false;
+    for (unsigned W : factors())
+      if (W == V && !Gone)
+        Gone = true;
+      else
+        R.Of[N++] = W;
+    return R;
+  }
+  std::optional<Monomial> times(const Monomial &O) const {
+    if (degree() + O.degree() > MostFactors)
+      return std::nullopt;
+    Monomial R;
+    std::merge(factors().begin(), factors().end(), O.factors().begin(),
+               O.factors().end(), R.Of.begin(), std::greater<unsigned>());
+    return R;
+  }
+  bool operator==(const Monomial &O) const { return Of == O.Of; }
+  bool operator!=(const Monomial &O) const { return Of != O.Of; }
+  bool operator<(const Monomial &O) const { return Of < O.Of; }
+};
+
+/// A number of a proof's search, which cannot wrap.
+using Number = llvm::DynamicAPInt;
+static Number number(const llvm::APInt &C) {
+  const std::optional<int64_t> Word = C.trySExtValue();
+  return Word ? Number(*Word) : Number(C.trunc(C.getSignificantBits()));
+}
+
+/// sum(k * t) + C over terms.
+template <class Of, class N> struct SumOf {
+  llvm::SmallVector<std::pair<Of, N>, 4> T;
+  N C;
+  void add(const Of &V, const N &K) {
+    if (V == Of(Zero))
       return;
     for (unsigned I = 0; I < T.size(); ++I)
       if (T[I].first == V) {
         T[I].second += K;
-        if (T[I].second.isZero())
+        if (T[I].second == 0)
           T.erase(T.begin() + I);
         return;
       }
-    if (!K.isZero())
+    if (K != 0)
       T.push_back({V, K});
   }
+};
+
+/// What a proof is asked for, over variables.
+struct Linear : SumOf<unsigned, llvm::APInt> {
+  Linear() { C = llvm::APInt(ProofBits, 0); }
+  using SumOf::add;
   void add(const Term &X, const llvm::APInt &K) {
     if (const auto *C0 = std::get_if<llvm::APInt>(&X))
       C += K * *C0;
     else
       add(std::get<unsigned>(X), K);
   }
-  /// No step of a proof from this form wraps in ProofBits: a step adds a
-  /// coefficient times a fact's bound or an interval's end.
+  /// None of the sums and products that made this wrapped: each multiplied one
+  /// that was bounded by a fact's bound or an end of a type.
   bool bounded() const {
     return C.getSignificantBits() <= 192 && llvm::all_of(T, [](const auto &VK) {
              return VK.second.getSignificantBits() <= 96;
            });
   }
+};
+
+/// What a proof's search holds, over products of variables.
+struct Polynomial : SumOf<Monomial, Number> {
+  bool has(const Monomial &M) const {
+    return llvm::any_of(T, [&](const auto &MK) { return MK.first == M; });
+  }
+  bool operator<(const Polynomial &O) const {
+    return C != O.C ? C < O.C
+                    : std::lexicographical_compare(T.begin(), T.end(),
+                                                   O.T.begin(), O.T.end());
+  }
+};
+
+/// K * M.
+struct Scaled {
+  Number K;
+  Monomial M;
+};
+
+/// One linear proof's search: the forms it may still visit, and each form
+/// it failed for with the most steps it had left then (a form fails again
+/// with no more steps, so it is not searched again); the numbered terms proved
+/// exact; whether a pass left a form for want of steps or of Fuel; and the
+/// facts with a numbered term. One search asks one state.
+struct LinearSearch {
+  unsigned Fuel = LinearFuel;
+  std::map<Polynomial, unsigned> Failed;
+  llvm::SmallDenseSet<unsigned, 4> Exact;
+  bool Cut = false;
+  std::optional<llvm::SmallVector<std::pair<uint64_t, Number>, 0>> OfSums;
+  /// Each variable as a multiple of a product of variables (Lean's
+  /// product_expands).
+  llvm::DenseMap<unsigned, Scaled> Flat;
+  /// A numbered product that does not wrap, and its factors.
+  struct Named {
+    unsigned N;
+    Scaled Is;
+  };
+  /// What St says each product is at most and at least.
+  std::map<std::pair<Monomial, bool>, std::optional<Number>> Ends;
+  /// The products that a fact bounds each variable by, from above (true) or
+  /// from below.
+  std::map<std::pair<unsigned, bool>,
+           std::unique_ptr<llvm::SmallVector<Named, 2>>>
+      Bounds;
 };
 
 /// A scalar cell of a slot: its offset in bytes, from the slot's start or from
@@ -4403,6 +4486,12 @@ public:
   operator llvm::APInt() const {
     const uint64_t Sign = High < 0 ? ~uint64_t(0) : 0;
     return llvm::APInt(ProofBits, {Low, uint64_t(High), Sign, Sign});
+  }
+  explicit operator Number() const {
+    const int64_t Whole = int64_t(Low);
+    return High == (Whole < 0 ? -1 : 0)
+               ? Number(Whole)
+               : Number(llvm::APInt(128, {Low, uint64_t(High)}));
   }
   bool fits() const {
     const int64_t Above = High >> (FactBits - 65);
@@ -4653,6 +4742,8 @@ class Prover {
       Numbers;
   llvm::DenseMap<unsigned, Numbered> NumberedOperands;
   llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> NumberedOver;
+  /// The products that each variable is a factor of, or a factor of a factor.
+  llvm::DenseMap<unsigned, llvm::SmallVector<unsigned, 2>> ProductsOver;
   /// The registers that hold each term converted to an integer type.
   llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> ConversionsOf;
   std::vector<AddressOf> Address;
@@ -5408,6 +5499,23 @@ private:
         NumberedOver[*XV].push_back(N);
       if (!XV || Y != *XV)
         NumberedOver[Y].push_back(N);
+      if (K == Arith::Mul) {
+        llvm::SmallVector<unsigned, 8> Factors{Y};
+        if (XV)
+          Factors.push_back(*XV);
+        for (unsigned I = 0; I < Factors.size(); ++I) {
+          const unsigned V = Factors[I];
+          if (llvm::is_contained(ProductsOver[V], N))
+            continue;
+          ProductsOver[V].push_back(N);
+          auto Of = NumberedOperands.find(V);
+          if (Of == NumberedOperands.end() || Of->second.Kind != Arith::Mul)
+            continue;
+          Factors.push_back(Of->second.Y);
+          if (const auto *W = std::get_if<unsigned>(&Of->second.X))
+            Factors.push_back(*W);
+        }
+      }
     }
     return N;
   }
@@ -9802,60 +9910,181 @@ private:
       return false;
     return provesLinear(St, L);
   }
-  /// L with K times the mathematical result of N's operation added.
-  static void expand(Linear &L, const Numbered &N, const llvm::APInt &K) {
+  /// L with K times R times the mathematical result of N's operation added;
+  /// false where a product has too many factors.
+  static bool expand(Polynomial &L, const Monomial &R, const Numbered &N,
+                     const Number &K) {
+    const auto *XV = std::get_if<unsigned>(&N.X);
+    const std::optional<Monomial> Y = R.times(Monomial(N.Y));
+    if (!Y)
+      return false;
     if (N.Kind == Arith::Mul) {
-      L.add(N.Y, K * std::get<llvm::APInt>(N.X));
-      return;
+      const std::optional<Monomial> XY = XV ? Y->times(Monomial(*XV)) : Y;
+      if (XY)
+        L.add(*XY, XV ? K : K * number(std::get<llvm::APInt>(N.X)));
+      return XY.has_value();
     }
-    L.add(N.X, K);
-    L.add(N.Y, N.Kind == Arith::Add ? K : -K);
+    if (XV)
+      L.add(*R.times(Monomial(*XV)), K);
+    else if (const Number X = number(std::get<llvm::APInt>(N.X)); R.degree())
+      L.add(R, K * X);
+    else
+      L.C += K * X;
+    L.add(*Y, N.Kind == Arith::Add ? K : -K);
+    return true;
   }
-  /// The terms that are products of W and another variable, each with that
-  /// other factor.
-  llvm::SmallVector<std::pair<unsigned, unsigned>, 4>
-  productsWith(unsigned W) const {
-    llvm::SmallVector<std::pair<unsigned, unsigned>, 4> Out;
-    if (auto Over = NumberedOver.find(W); Over != NumberedOver.end())
-      for (unsigned V : Over->second) {
-        const Numbered &Of = NumberedOperands.find(V)->second;
-        const auto *X = std::get_if<unsigned>(&Of.X);
-        if (Of.Kind == Arith::Mul && X)
-          Out.push_back({V, *X == W ? Of.Y : *X});
-      }
-    return Out;
+  /// V as a multiple of a product of variables: a product that does not wrap is
+  /// its factors, also within another.
+  Scaled flat(const State &St, unsigned V, LinearSearch &Search) const {
+    if (auto It = Search.Flat.find(V); It != Search.Flat.end())
+      return It->second;
+    const unsigned N = numberedAs(St, Term(V));
+    Scaled Is{Number(1), Monomial(N)};
+    Search.Flat.try_emplace(V, Is);
+    if (auto Op = NumberedOperands.find(N);
+        Op != NumberedOperands.end() && Op->second.Kind == Arith::Mul)
+      if (std::optional<Scaled> Of = factorsOf(St, Op->second, Search);
+          Of && (Search.Exact.contains(N) || withinType(St, Op->second, *Of)))
+        Is = *Of;
+    Search.Flat.insert_or_assign(V, Is);
+    return Is;
   }
-  /// The product N of two variables does not wrap in its type in St: by their
-  /// ranges, or since St says so, or since one factor is between 0 and the one
-  /// that another product by the same factor has, which does not wrap in a type
-  /// that reaches no higher (Lean's product_fits).
-  bool productFits(const State &St, const Numbered &N,
-                   unsigned Depth = 2) const {
+  static std::optional<Scaled> times(const Scaled &X, const Scaled &Y) {
+    const std::optional<Monomial> M = X.M.times(Y.M);
+    return M ? std::optional(Scaled{X.K * Y.K, *M}) : std::nullopt;
+  }
+  /// The product N, where it does not wrap, as a multiple of variables.
+  std::optional<Scaled> factorsOf(const State &St, const Numbered &N,
+                                  LinearSearch &Search) const {
+    const auto *K = std::get_if<llvm::APInt>(&N.X);
+    return times(K ? Scaled{number(*K), {}}
+                   : flat(St, std::get<unsigned>(N.X), Search),
+                 flat(St, N.Y, Search));
+  }
+  /// The product N, which is Is where it does not wrap, does not wrap: by its
+  /// factors' ranges, since St says so, or since it is at most a product that
+  /// St says does not wrap and that has no greater value than N's type
+  /// (Lean's monomial_fits). Factors that may be below 0 are in both, in a
+  /// product that St says is not (Lean's signed_part_fits).
+  bool withinType(const State &St, const Numbered &N, const Scaled &Is) const {
     if (productRange(St, N))
       return true;
     if (auto It = Numbers.find(numberKey(N.Kind, N.Type, N.X, N.Y));
         It != Numbers.end() && St.Fits.count(It->second))
       return true;
-    if (Depth == 0)
+    const std::optional<Interval> Range = typeRange(Ctx, N.Type);
+    if (!Range || Is.K <= 0 || St.Fits.empty())
       return false;
-    const llvm::APInt None(ProofBits, 0);
-    const unsigned X = std::get<unsigned>(N.X);
-    for (auto [W, A] : {std::pair(X, N.Y), std::pair(N.Y, X)}) {
-      if (!provesLE(St, Term(None), Term(W), None) ||
-          !provesLE(St, Term(None), Term(A), None))
-        continue;
-      for (const auto &[M, B] : productsWith(W)) {
-        const Numbered &Of = NumberedOperands.find(M)->second;
-        const std::optional<Interval> Range = typeRange(Ctx, N.Type),
-                                      Larger = typeRange(Ctx, Of.Type);
-        if (Range && Larger && Larger->Hi->sle(*Range->Hi) &&
-            (B != A || !Ctx.hasSameType(Of.Type, N.Type)) &&
-            provesLE(St, Term(A), Term(B), None) &&
-            productFits(St, Of, Depth - 1))
-          return true;
-      }
+    Monomial Signed;
+    for (unsigned V : Is.M.factors())
+      if (!notNegative(St, V))
+        Signed = *Signed.times(Monomial(V));
+    if (Signed.degree() > 0) {
+      const std::optional<Monomial> Whole = notNegativePart(St, Signed, Is.M);
+      if (!Whole)
+        return false;
+      Signed = *Whole;
     }
-    return false;
+    const Monomial Rest = *rest(Is.M, Signed);
+    return llvm::any_of(St.Fits, [&](unsigned W) {
+      const Numbered &Of = NumberedOperands.find(W)->second;
+      const std::optional<Interval> Larger = typeRange(Ctx, Of.Type);
+      std::optional<llvm::APInt> Most = hi(St, W);
+      if (Of.Kind != Arith::Mul || !Larger)
+        return false;
+      if (!Most || Larger->Hi->slt(*Most))
+        Most = *Larger->Hi;
+      const std::optional<Scaled> Whole =
+          Most->sle(*Range->Hi) ? stated(St, W) : std::nullopt;
+      const std::optional<Monomial> Left =
+          Whole ? rest(Whole->M, Signed) : std::nullopt;
+      return Left && atMostProduct(St, Is.K, Rest, Whole->K, *Left);
+    });
+  }
+  /// The factors of a numbered product that does not wrap and that St says is
+  /// at least 0: those of M among them, and all of them in Of.
+  std::optional<Monomial> notNegativePart(const State &St, const Monomial &M,
+                                          const Monomial &Of) const {
+    auto Over = ProductsOver.find(M.Of[0]);
+    if (Over != ProductsOver.end())
+      for (unsigned N : Over->second)
+        if (notNegative(St, N))
+          if (const std::optional<Scaled> Is = stated(St, N);
+              Is && Is->K > 0 && rest(Is->M, M) && rest(Of, Is->M))
+            return Is->M;
+    return std::nullopt;
+  }
+  bool notNegative(const State &St, unsigned V) const {
+    const std::optional<llvm::APInt> L = lo(St, V);
+    return L && !L->isNegative();
+  }
+  /// The product W that St says does not wrap, with the factors in it that St
+  /// says do not or whose ranges say so.
+  std::optional<Scaled> stated(const State &St, unsigned W) const {
+    auto Op = NumberedOperands.find(W);
+    if (Op == NumberedOperands.end() || Op->second.Kind != Arith::Mul ||
+        (!St.Fits.count(W) && !productRange(St, Op->second)))
+      return std::nullopt;
+    auto Factor = [&](unsigned V) {
+      const unsigned N = numberedAs(St, Term(V));
+      const std::optional<Scaled> Is = stated(St, N);
+      return Is ? *Is : Scaled{Number(1), Monomial(N)};
+    };
+    const auto *K = std::get_if<llvm::APInt>(&Op->second.X);
+    return times(K ? Scaled{number(*K), {}}
+                   : Factor(std::get<unsigned>(Op->second.X)),
+                 Factor(Op->second.Y));
+  }
+  /// K * X <= C * Y, for K > 0 and factors of X at least 0: each factor of X is
+  /// at most one of Y of its own, or a product of several, and those left of Y
+  /// are at least 1 (Lean's factor_by_product).
+  bool atMostProduct(const State &St, const Number &K, const Monomial &X,
+                     const Number &C, const Monomial &Y) const {
+    if (X.degree() == 0) {
+      Number Least = C;
+      for (unsigned V : Y.factors()) {
+        const std::optional<llvm::APInt> L = lo(St, V);
+        if (!L || !L->isStrictlyPositive())
+          return false;
+        Least *= number(*L);
+      }
+      return K <= Least;
+    }
+    if (X.degree() > Y.degree())
+      return false;
+    const unsigned V = X.factors().front();
+    if (Y.has(V))
+      return atMostProduct(St, K, X.without(V), C, Y.without(V));
+    const llvm::APInt None(ProofBits, 0);
+    if (llvm::any_of(Y.factors(), [&](unsigned W) {
+          return provesLE(St, Term(V), Term(W), None) &&
+                 atMostProduct(St, K, X.without(V), C, Y.without(W));
+        }))
+      return true;
+    return llvm::any_of(Y.factors(), [&](unsigned W) {
+      auto Over = ProductsOver.find(W);
+      return Over != ProductsOver.end() &&
+             llvm::any_of(Over->second, [&](unsigned N) {
+               const std::optional<FactBound> By = boundOf(St.Bounds, V, N);
+               if (!By || llvm::APInt(*By).isStrictlyPositive())
+                 return false;
+               const std::optional<Scaled> Is = stated(St, N);
+               const std::optional<Monomial> Left =
+                   Is && Is->K > 0 ? rest(Y, Is->M) : std::nullopt;
+               return Left &&
+                      atMostProduct(St, K * Is->K, X.without(V), C, *Left);
+             });
+    });
+  }
+  /// The product N does not wrap in its type in St.
+  bool productFits(const State &St, const Numbered &N) const {
+    LinearSearch Search;
+    return productFits(St, N, Search);
+  }
+  bool productFits(const State &St, const Numbered &N,
+                   LinearSearch &Search) const {
+    const std::optional<Scaled> Is = factorsOf(St, N, Search);
+    return Is ? withinType(St, N, *Is) : productRange(St, N).has_value();
   }
   /// States in St that the product N of two variables at least 0 is at least
   /// their least values' product, where it does not wrap; false if St becomes
@@ -9896,8 +10125,18 @@ private:
   /// that its mathematical result lies in the type's range.
   bool exact(const State &St, const Numbered &N, unsigned Left,
              LinearSearch &Search) const {
-    if (N.Kind == Arith::Mul && std::holds_alternative<unsigned>(N.X))
-      return productFits(St, N);
+    if (N.Kind == Arith::Mul) {
+      if (productFits(St, N, Search))
+        return true;
+      const std::optional<Scaled> Is = factorsOf(St, N, Search);
+      if (std::holds_alternative<unsigned>(N.X) &&
+          (!Is || llvm::none_of(Is->M.factors(), [&](unsigned V) {
+            auto Op = NumberedOperands.find(V);
+            return Op != NumberedOperands.end() &&
+                   Op->second.Kind != Arith::Mul;
+          })))
+        return false;
+    }
     if (N.Kind == Arith::Add && !St.Fits.empty())
       if (const auto It = Numbers.find(numberKey(N.Kind, N.Type, N.X, N.Y));
           It != Numbers.end() && St.Fits.count(It->second))
@@ -9905,57 +10144,206 @@ private:
     std::optional<Interval> Range = typeRange(Ctx, N.Type);
     if (!Range || !Range->Lo || !Range->Hi)
       return false;
-    llvm::APInt One(ProofBits, 1);
-    Linear Above, Below;
-    expand(Above, N, One);
-    Above.C -= *Range->Hi;
-    expand(Below, N, -One);
-    Below.C += *Range->Lo;
+    Polynomial Above, Below;
+    if (!expand(Above, Monomial(), N, Number(1)) ||
+        !expand(Below, Monomial(), N, Number(-1)))
+      return false;
+    Above.C -= number(*Range->Hi);
+    Below.C += number(*Range->Lo);
     return searchLinear(St, Below, Left, Search) &&
            searchLinear(St, Above, Left, Search);
   }
+  /// L with each product that does not wrap as its factors.
+  Polynomial normal(const State &St, const Polynomial &L,
+                    LinearSearch &Search) const {
+    Polynomial R;
+    R.C = L.C;
+    for (const auto &[M, K] : L.T) {
+      std::optional<Scaled> Is = Scaled{K, {}};
+      for (unsigned V : M.factors())
+        if (Is)
+          Is = times(*Is, flat(St, V, Search));
+      if (Is)
+        R.add(Is->M, Is->K);
+      else
+        R.add(M, K);
+    }
+    return R;
+  }
+  /// The numbered products that do not wrap and have M among their factors, or
+  /// that are a multiple of M alone (Whole).
+  llvm::SmallVector<LinearSearch::Named, 2>
+  productsOf(const State &St, const Monomial &M, bool Whole,
+             LinearSearch &Search) const {
+    auto Uses = [&](unsigned V) {
+      auto Over = NumberedOver.find(V);
+      return Over == NumberedOver.end()
+                 ? llvm::ArrayRef<unsigned>()
+                 : llvm::ArrayRef<unsigned>(Over->second);
+    };
+    llvm::SmallSetVector<unsigned, 4> From;
+    From.insert(*llvm::min_element(M.factors(), [&](unsigned V, unsigned W) {
+      return Uses(V).size() < Uses(W).size();
+    }));
+    llvm::SmallVector<LinearSearch::Named, 2> Out;
+    for (unsigned I = 0; I < From.size(); ++I)
+      for (unsigned N : Uses(From[I])) {
+        const Numbered &Op = NumberedOperands.find(N)->second;
+        if (Op.Kind != Arith::Mul || (Whole && M.degree() == 1 &&
+                                      std::holds_alternative<unsigned>(Op.X)))
+          continue;
+        const Scaled Is = flat(St, N, Search);
+        if (Is.M == Monomial(N) || (Whole && !rest(M, Is.M)))
+          continue;
+        if (From.insert(N) && Is.K > 0 && rest(Is.M, M) &&
+            (!Whole || Is.M == M))
+          Out.push_back({N, Is});
+      }
+    return Out;
+  }
+  const llvm::SmallVector<std::pair<uint64_t, Number>, 0> &
+  ofSums(const State &St, LinearSearch &Search) const {
+    if (!Search.OfSums) {
+      Search.OfSums.emplace();
+      for (const auto &[Key, D] : St.Bounds)
+        if (NumberedOperands.count(factLeft(Key)) ||
+            NumberedOperands.count(factRight(Key)))
+          Search.OfSums->push_back({Key, Number(D)});
+    }
+    return *Search.OfSums;
+  }
+  /// The variables that are a multiple of M, each with how many times.
+  llvm::SmallVector<std::pair<unsigned, Number>, 2>
+  namesOf(const State &St, const Monomial &M, LinearSearch &Search) const {
+    llvm::SmallVector<std::pair<unsigned, Number>, 2> Out;
+    if (M.degree() == 1)
+      Out.push_back({M.Of[0], Number(1)});
+    for (const LinearSearch::Named &P : productsOf(St, M, true, Search))
+      Out.push_back({P.N, P.Is.K});
+    return Out;
+  }
+  /// M without the factors of Of, if it has them.
+  static std::optional<Monomial> rest(Monomial M, const Monomial &Of) {
+    for (unsigned V : Of.factors()) {
+      if (!M.has(V))
+        return std::nullopt;
+      M = M.without(V);
+    }
+    return M;
+  }
+  /// What St says V is at most (Upper) or at least.
+  std::optional<Number> endOf(const State &St, unsigned V, bool Upper) const {
+    if (V == Zero)
+      return Number(0);
+    std::optional<Number> Out;
+    if (!isName(V))
+      if (const auto *I = std::get_if<Interval>(&Values[V - 1]))
+        if (const std::optional<llvm::APInt> &End = Upper ? I->Hi : I->Lo)
+          Out = number(*End);
+    if (const std::optional<FactBound> C =
+            Upper ? boundOf(St.Bounds, V, Zero) : boundOf(St.Bounds, Zero, V)) {
+      const Number Fact = Upper ? Number(*C) : -Number(*C);
+      if (!Out || (Upper ? Fact < *Out : Fact > *Out))
+        Out = Fact;
+    }
+    return Out;
+  }
+  /// What St says M is at most (Upper) or at least: by one bound of each of its
+  /// factors, of a multiple of it, or of a product of it and others that are at
+  /// least 1 (Lean's part_of_product).
+  std::optional<Number> endOf(const State &St, const Monomial &M, bool Upper,
+                              LinearSearch &Search) const {
+    if (M.degree() == 1 && !NumberedOver.count(M.Of[0]))
+      return endOf(St, M.Of[0], Upper);
+    if (auto It = Search.Ends.find({M, Upper}); It != Search.Ends.end())
+      return It->second;
+    std::optional<Number> Out;
+    auto Put = [&](const Number &C) {
+      if (!Out || (Upper ? C < *Out : C > *Out))
+        Out = C;
+    };
+    for (const auto &[N, K] : namesOf(St, M, Search))
+      if (const std::optional<Number> C = endOf(St, N, Upper))
+        Put(Upper ? floorDiv(*C, K) : ceilDiv(*C, K));
+    if (Upper && M.degree() > 1 && llvm::all_of(M.factors(), [&](unsigned V) {
+          return notNegative(St, V);
+        }))
+      for (const LinearSearch::Named &P : productsOf(St, M, false, Search))
+        if (P.Is.M != M && atMostProduct(St, Number(1), Monomial(), Number(1),
+                                         *rest(P.Is.M, M)))
+          if (const std::optional<Number> H = endOf(St, P.N, true))
+            Put(floorDiv(*H, P.Is.K));
+    if (M.degree() > 1) {
+      std::optional<std::pair<Number, Number>> Ends(std::in_place, 1, 1);
+      for (unsigned V : M.factors()) {
+        const std::optional<Number> L = endOf(St, V, false),
+                                    H = endOf(St, V, true);
+        if (!L || !H) {
+          Ends = std::nullopt;
+          break;
+        }
+        Ends = std::minmax({Ends->first * *L, Ends->first * *H,
+                            Ends->second * *L, Ends->second * *H});
+      }
+      if (Ends)
+        Put(Upper ? Ends->second : Ends->first);
+    }
+    Search.Ends.insert({{M, Upper}, Out});
+    return Out;
+  }
   /// L <= 0 from constant bounds and from pairs of terms of opposite sign
   /// through a difference fact.
-  bool closes(const State &St, const Linear &L) const {
+  bool closes(const State &St, const Polynomial &L,
+              LinearSearch &Search) const {
     if (L.T.empty())
-      return !L.C.isStrictlyPositive();
-    auto [X, A] = L.T[0];
-    Linear Rest = L;
-    Rest.T.erase(Rest.T.begin());
-    if (std::optional<llvm::APInt> M =
-            A.isStrictlyPositive() ? hi(St, X) : lo(St, X);
-        M && M->getSignificantBits() <= 129) {
+      return L.C <= 0;
+    const auto &[X, A] = L.T[0];
+    if (const std::optional<Number> M = endOf(St, X, A > 0, Search)) {
+      Polynomial Rest = L;
+      Rest.T.erase(Rest.T.begin());
       Rest.C += A * *M;
-      if (closes(St, Rest))
+      if (closes(St, Rest, Search))
         return true;
     }
     for (unsigned J = 1; J < L.T.size(); ++J) {
-      auto [Y, B] = L.T[J];
-      if (A.isNegative() == B.isNegative())
+      const auto &[Y, B] = L.T[J];
+      if ((A < 0) == (B < 0))
         continue;
-      llvm::APInt K = A.abs().slt(B.abs()) ? A.abs() : B.abs();
-      std::optional<llvm::APInt> D = A.isStrictlyPositive()
-                                         ? boundOf(St.Bounds, X, Y)
-                                         : boundOf(St.Bounds, Y, X);
-      if (!D)
-        continue;
-      Linear P = L;
-      P.C += K * *D;
-      P.add(X, A.isStrictlyPositive() ? -K : K);
-      P.add(Y, B.isStrictlyPositive() ? -K : K);
-      if (closes(St, P))
-        return true;
+      for (const auto &[N, KN] : namesOf(St, X, Search))
+        for (const auto &[M, KM] : namesOf(St, Y, Search)) {
+          const std::optional<FactBound> D =
+              A > 0 ? boundOf(St.Bounds, N, M) : boundOf(St.Bounds, M, N);
+          if (!D)
+            continue;
+          const Number K = std::min(abs(A) / KN, abs(B) / KM);
+          if (K == 0)
+            continue;
+          Polynomial P = L;
+          P.C += K * Number(*D);
+          P.add(X, A > 0 ? -K * KN : K * KN);
+          P.add(Y, B > 0 ? -K * KM : K * KM);
+          if (closes(St, P, Search))
+            return true;
+        }
     }
     return false;
   }
-  /// L <= 0 in St: by constant bounds and pairs, else with
-  /// one more of LinearBudget's steps spent, a numbered term that does not
-  /// wrap expanded into its operands, a product that does not wrap into its
-  /// factor, or a term replaced by a numbered term through a bound, an upper
-  /// bound for a positive coefficient and a lower bound for a negative one;
-  /// the step limit grows from 1 to LinearBudget.
+  /// L <= 0 in St: by constant bounds and pairs, else with one more of
+  /// LinearBudget's steps spent, a numbered term that does not wrap expanded
+  /// into its operands, a factor of a product replaced through a bound, or a
+  /// term replaced by a numbered term through a bound, an upper bound for a
+  /// positive coefficient and a lower bound for a negative one; the step limit
+  /// grows from 1 to LinearBudget.
   bool provesLinear(const State &St, const Linear &L) const {
+    if (!L.bounded())
+      return false;
     LinearSearch Search;
+    Polynomial P;
+    P.C = number(L.C);
+    for (const auto &[V, K] : L.T)
+      P.add(Monomial(V), number(K));
+    if (closes(St, P, Search))
+      return true;
     std::optional<llvm::hash_code> Asked;
     for (unsigned Left = 1; Left <= Steps && Search.Fuel; ++Left) {
       if (!Asked && LinearFuel - Search.Fuel >= RepeatedFuel) {
@@ -9964,7 +10352,7 @@ private:
           return false;
       }
       Search.Cut = false;
-      if (searchLinear(St, L, Left, Search))
+      if (searchLinear(St, P, Left, Search))
         return true;
       if (!Search.Cut)
         break;
@@ -9987,147 +10375,223 @@ private:
       Of = llvm::hash_combine(Of, V, K, lo(St, V), hi(St, V));
     return Of;
   }
-  /// L <= 0 with K times V, the product Of of two variables that does not
-  /// wrap, replaced by another product by the same factor and that factor times
-  /// the bound of the other two (Lean's product_row). Their types may differ:
-  /// neither wraps, so each is its factors' product.
-  bool searchRows(const State &St, const Linear &L, unsigned V,
-                  const Numbered &Of, const llvm::APInt &K, unsigned Left,
-                  LinearSearch &Search) const {
-    const unsigned X = std::get<unsigned>(Of.X);
-    for (auto [W, A] : {std::pair(X, Of.Y), std::pair(Of.Y, X)}) {
-      if (!provesLE(St, Term(llvm::APInt(ProofBits, 0)), Term(W),
-                    llvm::APInt(ProofBits, 0)))
+  /// The products that do not wrap and that a fact of St bounds V by, from
+  /// above (Upper) or from below.
+  llvm::ArrayRef<LinearSearch::Named> boundsOf(const State &St, unsigned V,
+                                               bool Upper,
+                                               LinearSearch &Search) const {
+    auto [It, New] = Search.Bounds.try_emplace({V, Upper});
+    if (!New)
+      return *It->second;
+    auto Out = std::make_unique<llvm::SmallVector<LinearSearch::Named, 2>>();
+    for (const auto &[Key, By] : ofSums(St, Search)) {
+      const unsigned N = Upper ? factRight(Key) : factLeft(Key);
+      if ((Upper ? factLeft(Key) : factRight(Key)) != V || N == Zero)
         continue;
-      for (const auto &[M, B] : productsWith(W)) {
-        if (M == V ||
-            !L.coef(M).isZero() && L.coef(M).isNegative() == K.isNegative())
-          continue;
-        const std::optional<llvm::APInt> By =
-            A == B ? std::optional(llvm::APInt(ProofBits, 0))
-            : K.isStrictlyPositive()
-                ? std::optional<llvm::APInt>(boundOf(St.Bounds, A, B))
-                : std::optional<llvm::APInt>(boundOf(St.Bounds, B, A));
-        if (!By || !exact(St, NumberedOperands.find(M)->second, Left, Search))
-          continue;
-        Linear R = L;
-        R.add(V, -K);
-        R.add(M, K);
-        R.add(W, K.abs() * *By);
-        if (searchLinear(St, R, Left, Search))
-          return true;
-      }
+      const Scaled Is = flat(St, N, Search);
+      if (Is.K > 0 && !(Is.M == Monomial(N)))
+        Out->push_back({N, Is});
     }
+    return *(Search.Bounds[{V, Upper}] = std::move(Out));
+  }
+  /// L <= 0 with K times M replaced through a bound of its factor V, where the
+  /// product of the others is at least 0: by a product that L has with the
+  /// other sign, by one a bound says more of, or by the others times a constant
+  /// (Lean's row_step).
+  bool searchRows(const State &St, const Polynomial &L, const Monomial &M,
+                  const Number &K, unsigned V, unsigned Left,
+                  LinearSearch &Search) const {
+    const Monomial R = M.without(V);
+    if (!llvm::all_of(R.factors(),
+                      [&](unsigned W) { return notNegative(St, W); })) {
+      const std::optional<Number> Least = endOf(St, R, false, Search);
+      if (!Least || *Least < 0)
+        return false;
+    }
+    const bool Upper = K > 0;
+    auto With = [&](unsigned W, const Number &By) {
+      Polynomial Next = L;
+      Next.add(M, -K);
+      if (W != Zero)
+        Next.add(*R.times(Monomial(W)), K);
+      Next.add(R, abs(K) * By);
+      return searchLinear(St, Next, Left, Search);
+    };
+    auto Bound = [&](unsigned W) {
+      return Upper ? boundOf(St.Bounds, V, W) : boundOf(St.Bounds, W, V);
+    };
+    bool Paired = false;
+    for (const auto &[Of, B] : L.T)
+      if (const std::optional<Monomial> W = rest(Of, R);
+          W && W->degree() == 1 && Of != M && (B < 0) != (K < 0))
+        if (const std::optional<FactBound> By = Bound(W->Of[0])) {
+          Paired = true;
+          if (With(W->Of[0], Number(*By)))
+            return true;
+        }
+    if (!Paired) {
+      struct Other {
+        unsigned W;
+        Number By, End;
+      };
+      llvm::SmallVector<Other, 4> Best;
+      auto NoWorse = [&](const Other &A, const Other &B) {
+        return A.By <= B.By && (Upper ? A.End <= B.End : A.End >= B.End);
+      };
+      auto Put = [&](unsigned W, const Number &Times, const Monomial &To) {
+        const std::optional<FactBound> By = Bound(W);
+        const std::optional<Number> End =
+            By ? endOf(St, To, Upper, Search) : std::nullopt;
+        if (!End || (!Upper && *End <= 0))
+          return;
+        const Other Is{W, Number(*By), Times * *End};
+        if (llvm::any_of(Best, [&](const Other &A) { return NoWorse(A, Is); }))
+          return;
+        llvm::erase_if(Best, [&](const Other &A) { return NoWorse(Is, A); });
+        Best.push_back(Is);
+      };
+      for (const LinearSearch::Named &P : productsOf(St, R, false, Search))
+        for (unsigned W : P.Is.M.factors())
+          if (const std::optional<Monomial> To = R.times(Monomial(W));
+              W != V && To && rest(P.Is.M, *To))
+            Put(W, Number(1), *To);
+      for (const LinearSearch::Named &P : boundsOf(St, V, Upper, Search))
+        if (const std::optional<Monomial> To = R.times(P.Is.M))
+          Put(P.N, P.Is.K, *To);
+      for (const Other &A : Best)
+        if (With(A.W, A.By))
+          return true;
+    }
+    if (const std::optional<Number> Least = endOf(St, V, false);
+        !Upper && Least && *Least > 0)
+      return With(Zero, -*Least);
     return false;
   }
+  /// L > 0 at every value its terms have in St.
+  bool isPositive(const State &St, const Polynomial &L,
+                  LinearSearch &Search) const {
+    Number Least = L.C;
+    for (const auto &[M, K] : L.T) {
+      const std::optional<Number> End = endOf(St, M, K < 0, Search);
+      if (!End)
+        return false;
+      Least += K * *End;
+    }
+    return Least > 0;
+  }
   /// One pass of provesLinear's search, with Left steps left.
-  bool searchLinear(const State &St, const Linear &L, unsigned Left,
+  bool searchLinear(const State &St, const Polynomial &Asked, unsigned Left,
                     LinearSearch &Search) const {
-    if (!L.bounded())
-      return false;
     if (Search.Fuel == 0) {
       Search.Cut = true;
       return false;
     }
     --Search.Fuel;
+    const Polynomial L = normal(St, Asked, Search);
+    if (llvm::count_if(L.T,
+                       [](const auto &T) { return T.first.degree() > 1; }) >
+            MostProducts ||
+        isPositive(St, L, Search))
+      return false;
     if (Left == 0) {
-      if (closes(St, L))
+      if (closes(St, L, Search))
         return true;
       Search.Cut = true;
       return false;
     }
-    auto Words = [](std::vector<uint64_t> &Out, const llvm::APInt &K) {
-      Out.insert(Out.end(), K.getRawData(), K.getRawData() + K.getNumWords());
-    };
-    llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Sorted = L.T;
-    llvm::sort(Sorted,
+    Polynomial Form = L;
+    llvm::sort(Form.T,
                [](const auto &A, const auto &B) { return A.first < B.first; });
-    std::vector<uint64_t> Form;
-    for (const auto &[V, K] : Sorted) {
-      Form.push_back(V);
-      Words(Form, K);
-    }
-    Words(Form, L.C);
     if (auto It = Search.Failed.find(Form); It == Search.Failed.end()) {
-      if (closes(St, L))
+      if (closes(St, L, Search))
         return true;
     } else if (It->second >= Left) {
       Search.Cut |= It->second <= LinearBudget;
       return false;
     }
     const bool CutBefore = std::exchange(Search.Cut, false);
-    if (!Search.OfSums) {
-      Search.OfSums.emplace();
-      for (const auto &[Key, D] : St.Bounds)
-        if (NumberedOperands.count(factLeft(Key)) ||
-            NumberedOperands.count(factRight(Key)))
-          Search.OfSums->push_back({Key, D});
-    }
-    for (const auto &[V, K] : L.T) {
-      if (auto It = NumberedOperands.find(V);
-          It != NumberedOperands.end() &&
-          (Search.Exact.contains(V) ||
-           exact(St, It->second, Left - 1, Search))) {
-        Search.Exact.insert(V);
-        const Numbered &Of = It->second;
-        const auto *X = std::get_if<unsigned>(&Of.X);
-        if (Of.Kind == Arith::Mul && X) {
-          if (searchRows(St, L, V, Of, K, Left - 1, Search))
-            return true;
-        } else {
-          Linear R = L;
-          R.add(V, -K);
-          expand(R, Of, K);
-          if (searchLinear(St, R, Left - 1, Search))
-            return true;
-        }
-      }
-      if (V != Zero && !isName(V) && Shifted[V - 1] &&
-          (exactProduct(St, Term(Shifted[V - 1]->Source)) ||
-           !provesLE(St, Term(V), Term(Shifted[V - 1]->Source),
-                     Shifted[V - 1]->K)) &&
-          keepsRange(St, *Shifted[V - 1])) {
-        Linear R = L;
-        R.add(V, -K);
-        R.add(Shifted[V - 1]->Source, K);
-        R.C += K * Shifted[V - 1]->K;
-        if (searchLinear(St, R, Left - 1, Search))
-          return true;
-      }
-      if (auto Of = Balanced.find(V); Of != Balanced.end())
-        for (unsigned T : Of->second) {
-          const Numbered &Sum = NumberedOperands.find(T)->second;
-          if (!L.coef(T).isZero() || !exact(St, Sum, Left - 1, Search))
-            continue;
-          Linear R = L;
-          R.add(T, K);
-          expand(R, Sum, -K);
-          if (searchLinear(St, R, Left - 1, Search))
-            return true;
-        }
-      if (const Product *P = exactProduct(St, Term(V))) {
-        Linear R = L;
-        R.add(V, -K);
-        R.add(P->Factor, K * P->K);
-        if (searchLinear(St, R, Left - 1, Search))
-          return true;
-      }
-      bool Upper = K.isStrictlyPositive();
-      for (const auto &[Key, D] : *Search.OfSums) {
-        unsigned W = Upper ? factRight(Key) : factLeft(Key);
-        if ((Upper ? factLeft(Key) : factRight(Key)) != V ||
-            !NumberedOperands.count(W) || !L.coef(W).isZero() ||
-            llvm::is_contained(reached(W), V))
+    for (const auto &[M, K] : L.T) {
+      unsigned Last = Zero;
+      for (unsigned V : M.factors()) {
+        if (V == std::exchange(Last, V))
           continue;
-        Linear R = L;
-        R.C += K.abs() * D;
-        R.add(V, -K);
-        R.add(W, K);
-        if (searchLinear(St, R, Left - 1, Search))
+        if (auto It = NumberedOperands.find(V);
+            It != NumberedOperands.end() &&
+            (Search.Exact.contains(V) ||
+             exact(St, It->second, Left - 1, Search))) {
+          if (Search.Exact.insert(V).second && It->second.Kind == Arith::Mul)
+            Search.Flat.clear();
+          Polynomial R = L;
+          bool Whole = true;
+          for (const auto &[Of, By] : L.T)
+            if (Whole && Of.has(V)) {
+              R.add(Of, -By);
+              Whole = expand(R, Of.without(V), It->second, By);
+            }
+          if (Whole && searchLinear(St, R, Left - 1, Search))
+            return true;
+        }
+        if (M.degree() > 1 && searchRows(St, L, M, K, V, Left - 1, Search))
           return true;
       }
+      if (M.degree() == 1) {
+        const unsigned V = M.Of[0];
+        if (!isName(V) && Shifted[V - 1] &&
+            (exactProduct(St, Term(Shifted[V - 1]->Source)) ||
+             !provesLE(St, Term(V), Term(Shifted[V - 1]->Source),
+                       Shifted[V - 1]->K)) &&
+            keepsRange(St, *Shifted[V - 1])) {
+          Polynomial R = L;
+          R.add(M, -K);
+          R.add(Monomial(Shifted[V - 1]->Source), K);
+          R.C += K * number(Shifted[V - 1]->K);
+          if (searchLinear(St, R, Left - 1, Search))
+            return true;
+        }
+        if (auto Of = Balanced.find(V); Of != Balanced.end())
+          for (unsigned T : Of->second) {
+            const Numbered &Sum = NumberedOperands.find(T)->second;
+            if (L.has(Monomial(T)) || !exact(St, Sum, Left - 1, Search))
+              continue;
+            Polynomial R = L;
+            R.add(Monomial(T), K);
+            if (expand(R, Monomial(), Sum, -K) &&
+                searchLinear(St, R, Left - 1, Search))
+              return true;
+          }
+        if (const Product *P = exactProduct(St, Term(V))) {
+          Polynomial R = L;
+          R.add(M, -K);
+          if (const auto *F = std::get_if<unsigned>(&P->Factor))
+            R.add(Monomial(*F), K * number(P->K));
+          else
+            R.C += K * number(P->K) * number(std::get<llvm::APInt>(P->Factor));
+          if (searchLinear(St, R, Left - 1, Search))
+            return true;
+        }
+      }
+      const bool Upper = K > 0;
+      for (const auto &[V, Times] : namesOf(St, M, Search)) {
+        if (K % Times != 0)
+          continue;
+        const Number By = K / Times;
+        for (const auto &[Key, D] : ofSums(St, Search)) {
+          const unsigned W = Upper ? factRight(Key) : factLeft(Key);
+          if ((Upper ? factLeft(Key) : factRight(Key)) != V ||
+              !NumberedOperands.count(W) || L.has(Monomial(W)) ||
+              llvm::is_contained(reached(W), V) ||
+              (M.degree() > 1 && flat(St, W, Search).M == M))
+            continue;
+          Polynomial R = L;
+          R.C += abs(By) * D;
+          R.add(M, -K);
+          R.add(Monomial(W), By);
+          if (searchLinear(St, R, Left - 1, Search))
+            return true;
+        }
+      }
     }
-    unsigned &Most = Search.Failed[Form];
+    unsigned &Most = Search.Failed[std::move(Form)];
     Most = std::max(Most, Search.Cut ? Left : LinearBudget + 1);
     Search.Cut |= CutBefore;
     return false;
@@ -10239,8 +10703,11 @@ private:
       Sum.add(*X, llvm::APInt(ProofBits, 1));
       Sum.add(*Y, llvm::APInt(ProofBits, 1));
     } else if (XV && YV) {
-      return productFits(*S, Numbered{Arith::Mul, C.Type, Term(numberedAs(*X)),
-                                      numberedAs(*Y)});
+      LinearSearch Search;
+      return exact(
+          *S,
+          Numbered{Arith::Mul, C.Type, Term(numberedAs(*X)), numberedAs(*Y)},
+          Steps, Search);
     } else {
       const llvm::APInt &K = std::get<llvm::APInt>(XV ? *Y : *X);
       if (!fitsFact(K))
