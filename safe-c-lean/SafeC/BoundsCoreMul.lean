@@ -215,4 +215,20 @@ theorem bound_by_multiple {k n v w s b d : Int} (hk : 0 ≤ k) (hn : 0 ≤ n) (h
   have e : k * n * w = k * (n * w) := Int.mul_assoc k n w
   omega
 
+/-- The bounds `l` and `h` of a product of `n` by a constant `k` above 0, which does not wrap, are carried back to `n`:
+`h / k` rounded down and `l / k` rounded up. -/
+theorem factor_bounds {k n l h : Int} (hk : 0 < k) (hl : l ≤ k * n) (hh : k * n ≤ h) :
+    -(-l / k) ≤ n ∧ n ≤ h / k := by
+  constructor
+  · have : -n ≤ -l / k := by
+      rw [Int.le_ediv_iff_mul_le hk, Int.neg_mul, Int.mul_comm]
+      omega
+    omega
+  · rw [Int.le_ediv_iff_mul_le hk, Int.mul_comm]
+    exact hh
+
+/-- The least value of a sum that does not wrap and the most the other operand can be give the least of an operand. -/
+theorem sum_operand_least {t x y l h : Int} (ht : t = x + y) (hl : l ≤ t) (hh : y ≤ h) : l - h ≤ x := by
+  omega
+
 end SafeC.BoundsCore
