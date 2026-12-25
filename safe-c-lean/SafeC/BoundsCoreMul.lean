@@ -191,4 +191,28 @@ theorem factor_by_product {k n c v s x y : Int} (hk : 0 < k) (hx : 0 ≤ x) (hs 
   have e2 : c * (s * y) = s * (c * y) := by ac_rfl
   omega
 
+/-- A name `p` and the inverse `t - y` of the sum `t` that a loop keeps are the same number: both are in the range of a
+type of `m` values, and `t` is `p + y` in that type. So `p` is replaced where `t - y` does not wrap, whether or not `p +
+y` does. -/
+theorem balanced_step {p t y lo m : Int} (hp : lo ≤ p ∧ p < lo + m) (hb : lo ≤ t - y ∧ t - y < lo + m)
+    (hc : (t - (p + y)) % m = 0) : p = t - y := by
+  obtain ⟨k, hk⟩ := Int.dvd_of_emod_eq_zero hc
+  have hm : 0 < m := by omega
+  have h1 : m * k < m * 1 := by omega
+  have h2 : m * (-1) < m * k := by omega
+  have h3 := Int.lt_of_mul_lt_mul_left h1 (Int.le_of_lt hm)
+  have h4 := Int.lt_of_mul_lt_mul_left h2 (Int.le_of_lt hm)
+  have : k = 0 := by omega
+  subst this
+  omega
+
+/-- `v` is at most `w + b`, and `n` times `w` at most `s + d`: a multiple of `v` is bounded by one of `s`. -/
+theorem bound_by_multiple {k n v w s b d : Int} (hk : 0 ≤ k) (hn : 0 ≤ n) (hv : v ≤ w + b) (hs : n * w ≤ s + d) :
+    k * n * v ≤ k * s + k * n * b + k * d := by
+  have h1 := Int.mul_le_mul_of_nonneg_left hv (Int.mul_nonneg hk hn)
+  have h2 := Int.mul_le_mul_of_nonneg_left hs hk
+  rw [Int.mul_add] at h1 h2
+  have e : k * n * w = k * (n * w) := Int.mul_assoc k n w
+  omega
+
 end SafeC.BoundsCore
