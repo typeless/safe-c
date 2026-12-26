@@ -735,11 +735,48 @@ int i = 0, j = 0, k = 0;""", {
             "for (i = {k}; i < (int)w && ++fuel < 90; ++i, p += {step#1}, k += {step#1}) {\n"
             "{access}\nb[k] = 1;\n}",
             "k = {start};\nfor (i = {k}; i < (int)w && ++fuel < 90; ++i, k += {step#1}) {\nb[k] = 1;\n}",
+            "k = {start};\nfor (i = {k}; i < (int)w && ++fuel < 90; ++i) {\nb[k] = 1;\n{jump}\nk += {step#1};\n}",
+            "for (i = {k}; i < (int)w && ++fuel < 90; ++i, p += s) {\n{access}\n{jump}\n}",
+            "for (i = {k}; i < (int)w && ++fuel < 90; ++i) {\n{access}\nif (go(0)) {\np += {step#1};\ncontinue;\n}\n"
+            "p += {step};\n}",
             "switch (c * 8 + s) {\ncase 17: case 18: for (i = w - 1; i >= 0 && ++fuel < 90; --i, p += 2) {\n"
             "{access}\n} break;\ndefault: break;\n}"],
-    "jump": [";"] * 5 + ["if (go(0)) continue;", "if (go(0)) break;", "if (i == {k}) p += {k};"],
+    "jump": [";"] * 8 + ["if (go(0)) continue;", "if (go(0)) break;", "if (i == {k}) p += {k};",
+                         "if (go(0)) c = {small};", "c = c - 1;", "if (go(0)) ++i;", "if (go(0)) --i;"],
     "access": ["p[0] = 1;", "p[0] = 1;", "p[{step#1} - 1] = 1;", "p[1] = 1;", "p[{k}] = 1;",
                "p[-1] = 1;", "b[(j * w + i) * {step#1}] = 1;"],
+})
+
+SHAPES["variable"] = Shape("""static char *_Nullable __sized_by_or_null(a * b + c) made(int a, int b, int c) {
+  if (a < 0 || b < 0 || c < 0 || a > 40 || b > 40 || c > 40) return 0;
+  return resize(a * b + c);
+}""", """{type} n = input(), w = input(), s = input(), m = n;
+int i = 0, j = 0, k = 0;""", {
+    "type": ["int", "int", "int", "unsigned", "long", "short", "unsigned char"],
+    "k": ["0", "0", "0", "0", "1", "2", "-1"],
+    "v": ["n", "n", "n", "n", "m", "s"],
+    "body": ["if ({low} || n > 5 || w > 8) return;\nif (s < 0 || s > 6) return;\n"
+             "char *b = made({size});\nif (!b) return;\nchar *p = b;\n{loop}{loop}"],
+    "low": ["n < 1 || w < 1", "n < 1 || w < 1", "n < 0 || w < 0", "n <= {k} || w <= {k}"],
+    "size": ["n, w, 0", "n, w, 0", "w, n, 0", "n, w, s", "n, w * 2, 0", "n, w, {k} & 3"],
+    "from": ["0", "0", "0", "s", "{k} & 3", "n * j", "n * w"],
+    "head": ["i = 0; i < (int)w && ++fuel < 90; ++i", "i = 0; i < (int)w && ++fuel < 90; ++i",
+             "i = 0; i < (int)w && ++fuel < 90; i++", "i = {k}; i < (int)w && ++fuel < 90; ++i",
+             "i = 0; i <= (int)w && ++fuel < 90; ++i", "i = 0; i < (int)w && ++fuel < 90; i += 2",
+             "i = 0; i < (int)w - 1 && ++fuel < 90; ++i", "i = 0; i < (int)w && ++fuel < 90; ++i, ++j"],
+    "loop": ["{\nchar *p = b + ({from});\nfor ({head}) {\n{odd}\n{at}\n{odd}\np += {v};\n{odd}\n}\n{after}\n}\n",
+             "{\nchar *p = b + ({from});\nfor ({head}, p += {v}) {\n{odd}\n{at}\n{odd}\n}\n{after}\n}\n",
+             "k = {from};\nfor ({head}) {\n{odd}\nb[k] = 1;\n{odd}\nk += {v};\n}\nb[k] = 1;\n",
+             "for (j = 0; j < 2 && ++fuel < 90; ++j) {\nchar *p = b + ({from});\nfor ({head}, p += {v}) {\n"
+             "{at}\n{odd}\n}\n}\n",
+             "{\nchar *p = b + ({from});\nfor ({head}) {\n{at}\nif (go(0)) {\np += {v};\ncontinue;\n}\n"
+             "{odd}\np += {v};\n}\n}\n"],
+    "at": ["p[0] = 1;", "p[0] = 1;", "p[n - 1] = 1;", "p[n] = 1;", "p[1] = 1;", "p[{k}] = 1;", "p[s] = 1;",
+           "if (i > 0) p[-1] = 1;", "if (n > 2) p[2] = 1;"],
+    "odd": [";"] * 16 + ["if (go(0)) n = {k};", "n = m;", "m = n;", "if (go(0)) --i;", "if (go(0)) ++i;",
+                         "if (go(0)) continue;", "if (go(0)) break;", "if (go(0)) p = b;", "if (go(0)) k = 0;",
+                         "if (go(0)) ++n;", "n = s;", "if (go(0)) --w;", "p += {k};", "if (go(0)) i = 0;"],
+    "after": [";", "p[0] = 1;", "p[-1] = 1;"],
 })
 
 SHAPES["again"] = Shape("""struct P { int a, n; };

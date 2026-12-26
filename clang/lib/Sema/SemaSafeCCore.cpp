@@ -4842,6 +4842,9 @@ class Prover {
   /// The slots whose contents each block or a later one may read before it
   /// stores to the whole slot.
   std::vector<llvm::BitVector> SlotsLiveIn;
+  /// The slots whose contents reach a check, a branch, a call or another
+  /// object, not only the values the slots themselves are given.
+  llvm::BitVector SlotsUsed;
   std::optional<State> S;
   unsigned Cur = 0;
   bool Recording = false;
@@ -4912,6 +4915,9 @@ class Prover {
   mutable std::set<size_t> FailedLinear;
   /// The numbered terms each block's balanced sums start from.
   llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> StartsFrom;
+  /// Block -> the differences P - N * I of a name P that the block's loop steps
+  /// by a variable N and its counter I.
+  llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> VariableSteps;
   /// For each loop head, how often a pair's bound its widening dropped was
   /// stated again in the visit.
   std::vector<llvm::DenseMap<uint64_t, unsigned>> Dropped;
@@ -4955,9 +4961,10 @@ public:
         Changes(F.Blocks.size()), Preds(F.Blocks.size()),
         LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
-        OneAddress(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()),
-        Dropped(F.Blocks.size()), Guessed(F.Blocks.size()),
-        Unrelated(F.Blocks.size()), Sem(Sem), RangeOnly(std::move(RangeOnly)) {
+        SlotsUsed(F.Slots.size()), OneAddress(NumRegs), Shifted(NumRegs),
+        Entered(F.Blocks.size()), Dropped(F.Blocks.size()),
+        Guessed(F.Blocks.size()), Unrelated(F.Blocks.size()), Sem(Sem),
+        RangeOnly(std::move(RangeOnly)) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -5411,6 +5418,7 @@ private:
       Dropped[B].clear();
       Guessed[B].clear();
       Unrelated[B].clear();
+      VariableSteps.erase(B);
       std::optional<State> I = join(B, Entry);
       bool NamesMoved = false;
       for (unsigned VisitChanges = 0;;) {
@@ -5739,32 +5747,85 @@ private:
       return Measured{*K + Shift, llvm::APInt(ProofBits, 0)};
     return Measured{*Base, Shift};
   }
+  /// The range of the product in type Ty of values in X and Y, where it does
+  /// not wrap.
+  std::optional<Interval> productRange(QualType Ty, const Interval &X,
+                                       const Interval &Y) const {
+    const std::optional<Interval> Range = typeRange(Ctx, Ty);
+    if (!Range || !X.Lo || !X.Hi || !Y.Lo || !Y.Hi || !fitsFact(*X.Lo) ||
+        !fitsFact(*X.Hi) || !fitsFact(*Y.Lo) || !fitsFact(*Y.Hi))
+      return std::nullopt;
+    const auto [Least, Most] = std::minmax(
+        {*X.Lo * *Y.Lo, *X.Lo * *Y.Hi, *X.Hi * *Y.Lo, *X.Hi * *Y.Hi},
+        [](const auto &A, const auto &B) { return A.slt(B); });
+    if (Least.slt(*Range->Lo) || Most.sgt(*Range->Hi))
+      return std::nullopt;
+    return Interval{Least, Most};
+  }
   /// The range of the product Of in St, where it does not wrap in its type.
   std::optional<Interval> productRange(const State &St,
                                        const Numbered &Of) const {
-    const std::optional<Interval> Range = typeRange(Ctx, Of.Type);
-    const std::optional<llvm::APInt> L = lo(St, Of.Y), H = hi(St, Of.Y);
-    if (!Range || !L || !H)
+    const Interval Y = ends(St, Term(Of.Y));
+    if (!Y.Lo || !Y.Hi)
       return std::nullopt;
-    Interval Is;
-    if (const auto *K = std::get_if<llvm::APInt>(&Of.X)) {
-      if (!fitsFact(*K))
-        return std::nullopt;
-      Is = {*K * *L, *K * *H};
-    } else {
-      const std::optional<llvm::APInt> XL = lo(St, std::get<unsigned>(Of.X)),
-                                       XH = hi(St, std::get<unsigned>(Of.X));
-      if (!XL || !XH || !fitsFact(*XL) || !fitsFact(*XH) || !fitsFact(*L) ||
-          !fitsFact(*H))
-        return std::nullopt;
-      const auto [Least, Most] =
-          std::minmax({*XL * *L, *XL * *H, *XH * *L, *XH * *H},
-                      [](const auto &A, const auto &B) { return A.slt(B); });
-      Is = {Least, Most};
-    }
+    const auto *K = std::get_if<llvm::APInt>(&Of.X);
+    if (!K)
+      return productRange(Of.Type, ends(St, Of.X), Y);
+    const std::optional<Interval> Range = typeRange(Ctx, Of.Type);
+    if (!Range || !fitsFact(*K))
+      return std::nullopt;
+    Interval Is{*K * *Y.Lo, *K * *Y.Hi};
     if (Is.Lo->slt(*Range->Lo) || Is.Hi->sgt(*Range->Hi))
       return std::nullopt;
     return Is;
+  }
+  /// The range of a value, signed or unsigned, of at most Ty's size that is
+  /// From more than By modulo that size, where the range is not below 0 (Lean's
+  /// balanced_step).
+  std::optional<Interval>
+  steppedRange(QualType Ty, const Interval &From,
+               const std::optional<Interval> &By) const {
+    const std::optional<Interval> Range = typeRange(Ctx, Ty);
+    if (!Range || !From.Lo || !From.Hi || !By)
+      return std::nullopt;
+    const Interval Is = add(From, *By);
+    if (Is.Lo->isNegative() || Is.Hi->sgt(*Range->Hi))
+      return std::nullopt;
+    return Is;
+  }
+  /// The range in St of the name V, where V steps by a variable.
+  std::optional<Interval> steppedRange(const State &St, unsigned V) const {
+    const unsigned B = NameBlock[V - NumRegs - 1];
+    const auto Steps = B == ~0u ? VariableSteps.end() : VariableSteps.find(B);
+    if (Steps == VariableSteps.end())
+      return std::nullopt;
+    for (unsigned T : Steps->second) {
+      const Numbered &Less = NumberedOperands.find(T)->second;
+      if (Less.X != Term(V))
+        continue;
+      if (const std::optional<Interval> Is = steppedRange(
+              Less.Type, ends(St, Term(T)),
+              productRange(St, NumberedOperands.find(Less.Y)->second)))
+        return Is;
+    }
+    return std::nullopt;
+  }
+  /// The variable whose sum with the name P is Is in St, where that sum does
+  /// not wrap.
+  std::optional<unsigned> addedTo(const State &St, const Measured &Is,
+                                  unsigned P) const {
+    const auto *V = std::get_if<unsigned>(&Is.Base);
+    if (!V || !Is.Shift.isZero())
+      return std::nullopt;
+    const auto Op = NumberedOperands.find(numberedAs(St, Term(*V)));
+    if (Op == NumberedOperands.end() || Op->second.Kind != Arith::Add)
+      return std::nullopt;
+    const auto *X = std::get_if<unsigned>(&Op->second.X);
+    const unsigned Y = Op->second.Y;
+    LinearSearch Search;
+    if (!X || (*X != P && Y != P) || !exact(St, Op->second, 1, Search))
+      return std::nullopt;
+    return numberedAs(St, Term(*X == P ? Y : *X));
   }
   /// The variables M is a constant step from in St, each with the step.
   llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 2>
@@ -7210,7 +7271,18 @@ private:
     if (const auto *From = std::get_if<llvm::APInt>(&X->Base); From && Forward)
       return Sum(*YV, *From + Y->Shift);
     const QualType Ty = Ctx.getPointerDiffType();
-    const Interval At = ends(*S, X->Base), By = ends(*S, Y->Base);
+    Interval At = ends(*S, X->Base);
+    const Interval By = ends(*S, Y->Base);
+    if (const auto *V = std::get_if<unsigned>(&X->Base);
+        V && *V != Zero && isName(*V) && (!At.Lo || !At.Hi))
+      if (const std::optional<Interval> Is = steppedRange(*S, *V)) {
+        const Term None(llvm::APInt(ProofBits, 0));
+        At = *Is;
+        if (!le(*S, X->Base, None, *At.Hi) || !le(*S, None, X->Base, -*At.Lo)) {
+          S.reset();
+          return std::nullopt;
+        }
+      }
     const Interval To = Forward ? add(At, By) : subtract(At, By);
     const std::optional<Interval> Range = typeRange(Ctx, Ty);
     if (!Range || !To.Lo || !To.Hi || To.Lo->slt(*Range->Lo) ||
@@ -8455,6 +8527,17 @@ private:
     }
   }
 
+  /// The register that I assumes a comparison of with a constant.
+  static std::optional<Reg> comparedWithConstant(const Instruction &I) {
+    const auto *A = std::get_if<Assume>(&I);
+    const auto *Is = A ? std::get_if<Compare>(&A->Fact) : nullptr;
+    if (!Is)
+      return std::nullopt;
+    const auto *X = std::get_if<Reg>(&Is->LHS), *Y = std::get_if<Reg>(&Is->RHS);
+    if (!X == !Y)
+      return std::nullopt;
+    return X ? *X : *Y;
+  }
   void findLive(const std::vector<unsigned> &PostOrder) {
     const unsigned NumSlots = F.Slots.size();
     std::vector<llvm::BitVector> Live(F.Blocks.size(),
@@ -8520,6 +8603,44 @@ private:
           LiveIn[B].push_back(R);
         else
           SlotsLiveIn[B].set(R - NumRegs);
+    llvm::BitVector Used(NumRegs + NumSlots);
+    auto Use = [&](const Operand &O) {
+      if (const auto *R = std::get_if<Reg>(&O)) {
+        Used.set(R->Id);
+        for (unsigned Sl : SlotsOf[R->Id])
+          Used.set(NumRegs + Sl);
+      }
+    };
+    for (const Block &B : F.Blocks)
+      if (const auto *T = std::get_if<CondBr>(&B.Term)) {
+        Use(T->Condition.LHS);
+        Use(T->Condition.RHS);
+      } else if (const auto *T = std::get_if<Ret>(&B.Term); T && T->Value) {
+        Use(*T->Value);
+      }
+    for (unsigned Before = ~0u; Before != Used.count();) {
+      Before = Used.count();
+      for (unsigned B : PostOrder)
+        for (const Instruction &I : llvm::reverse(F.Blocks[B].Insts)) {
+          if ((std::holds_alternative<Op>(I) ||
+               std::holds_alternative<Load>(I)) &&
+              !Used.test(result(I)->Id))
+            continue;
+          if (const std::optional<Reg> Of = comparedWithConstant(I);
+              Of && !Used.test(Of->Id))
+            continue;
+          if (const std::optional<unsigned> Sl = Overwritten(I)) {
+            if (Used.test(NumRegs + *Sl))
+              Use(std::get<Store>(I).Value);
+            continue;
+          }
+          for (const Operand *O : uses(I))
+            Use(*O);
+        }
+    }
+    for (unsigned Sl = 0; Sl < NumSlots; ++Sl)
+      if (Used.test(NumRegs + Sl))
+        SlotsUsed.set(Sl);
   }
   /// Whether block B or a later one may read place P.
   bool isLive(unsigned B, const Place &P) const {
@@ -8654,7 +8775,7 @@ private:
     };
     llvm::SmallVector<Phi, 8> Phis, Measures;
     const llvm::APInt NoShift(ProofBits, 0);
-    llvm::SmallDenseSet<unsigned, 8> IntegerNames;
+    llvm::SmallDenseSet<unsigned, 8> IntegerNames, UnusedNames;
     auto Join = [&](const Place &C, llvm::SmallVector<Term, 4> Held) {
       if (llvm::all_equal(Held) && !isNameOf(B, Held.front())) {
         J.Cells[C] = Held.front();
@@ -8669,6 +8790,9 @@ private:
       setNameValue(N, nameHull(N, unitOf(Ty), Held2));
       if (!Ty || Ty->isIntegerType())
         IntegerNames.insert(N);
+      if (const auto *At = std::get_if<Cell>(&C);
+          At && !SlotsUsed.test(At->Slot))
+        UnusedNames.insert(N);
       if (Ty && Ty->isPointerType()) {
         llvm::SmallVector<Phi, 2> Of;
         for (unsigned I = 0; I < Arms.size(); ++I)
@@ -8912,28 +9036,8 @@ private:
       return Guessed[B].contains(factKey(X, Y)) && In[B] &&
              (!boundOf(In[B]->Bounds, X, Y) || !boundOf(In[B]->Bounds, Y, X));
     };
-    auto Balance = [&](const Phi &P, const Phi &Counter, const llvm::APInt &K,
-                       const llvm::APInt &Fall, Arith Kind) {
-      const QualType Ty = Ctx.getPointerDiffType();
-      if (!K.isOne())
-        for (unsigned I = 0; I < Arms.size(); ++I)
-          if (!MoveOf(Counter, I) &&
-              std::holds_alternative<unsigned>(Counter.Held[I]))
-            numbered(Arith::Mul, Ty, K,
-                     steps(*Arms[I], {Counter.Held[I], Counter.Shift[I]})
-                         .back()
-                         .first);
-      const std::optional<Phi> Scaled = Scale(Counter, K);
-      if (!Scaled)
-        return;
-      for (unsigned I = 0; I < Arms.size(); ++I)
-        if (!MoveOf(Counter, I))
-          if (const auto *X = std::get_if<unsigned>(&P.Held[I]),
-              *Y = std::get_if<unsigned>(&Scaled->Held[I]);
-              X && Y)
-            numbered(Kind, Ty, Term(*X), *Y);
-      const unsigned T = numbered(Kind, Ty, Term(P.Name), Scaled->Name);
-      Carry(NumberedOperands.find(T)->second, &P, &*Scaled);
+    auto GuessKept = [&](const Phi &P, const Phi &Counter, unsigned T,
+                         const std::optional<llvm::APInt> &Ahead) {
       if (Sums.empty() || Sums.back().Name != T)
         return;
       const Phi &Sum = Sums.back();
@@ -8963,21 +9067,44 @@ private:
         return;
       if (NumberedOperands.count(W))
         StartsFrom[B].insert(W);
-      const bool Falls = Kind == Arith::Add;
-      const llvm::APInt Ahead = K * Fall;
       addThreshold(factKey(T, W), By);
       addThreshold(factKey(W, T), -By);
-      if (Falls)
-        addThreshold(factKey(P.Name, T), Ahead);
+      if (Ahead)
+        addThreshold(factKey(P.Name, T), *Ahead);
       if (Of && IsRead(W))
         for (uint64_t Key : {factKey(T, W), factKey(W, T)})
           Paired.insert(Key);
       if (Guessed[B].insert(factKey(T, W)).second) {
         Guesses.push_back({T, W, By});
         Guesses.push_back({W, T, -By});
-        if (Falls)
-          Guesses.push_back({P.Name, T, Ahead});
+        if (Ahead)
+          Guesses.push_back({P.Name, T, *Ahead});
       }
+    };
+    auto Balance = [&](const Phi &P, const Phi &Counter, const llvm::APInt &K,
+                       const llvm::APInt &Fall, Arith Kind) {
+      const QualType Ty = Ctx.getPointerDiffType();
+      if (!K.isOne())
+        for (unsigned I = 0; I < Arms.size(); ++I)
+          if (!MoveOf(Counter, I) &&
+              std::holds_alternative<unsigned>(Counter.Held[I]))
+            numbered(Arith::Mul, Ty, K,
+                     steps(*Arms[I], {Counter.Held[I], Counter.Shift[I]})
+                         .back()
+                         .first);
+      const std::optional<Phi> Scaled = Scale(Counter, K);
+      if (!Scaled)
+        return;
+      for (unsigned I = 0; I < Arms.size(); ++I)
+        if (!MoveOf(Counter, I))
+          if (const auto *X = std::get_if<unsigned>(&P.Held[I]),
+              *Y = std::get_if<unsigned>(&Scaled->Held[I]);
+              X && Y)
+            numbered(Kind, Ty, Term(*X), *Y);
+      const unsigned T = numbered(Kind, Ty, Term(P.Name), Scaled->Name);
+      Carry(NumberedOperands.find(T)->second, &P, &*Scaled);
+      GuessKept(P, Counter, T,
+                Kind == Arith::Add ? std::optional(K * Fall) : std::nullopt);
     };
     auto Relate = [&](const Phi &P, const Phi &Counter, bool Falls) {
       if (Unrelated[B].count(factKey(P.Name, Counter.Name)))
@@ -9080,6 +9207,50 @@ private:
                   break;
                 }
           }
+    auto RelateVariable = [&](const Phi &P, const Phi &Counter) {
+      if (Unrelated[B].count(factKey(P.Name, Counter.Name)) ||
+          !ComparedNames.count(Counter.Name))
+        return false;
+      std::optional<unsigned> By;
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        if (I == *Entry)
+          continue;
+        const std::optional<unsigned> Is =
+            addedTo(*Arms[I], {P.Held[I], P.Shift[I]}, P.Name);
+        const std::optional<llvm::APInt> One = StepOf(Counter, I);
+        if (!Is || !One || !One->isOne() || (By && *By != *Is) ||
+            !IsRead(*Is) || boundToNameOf(B, *Is))
+          return false;
+        By = Is;
+      }
+      const std::optional<llvm::APInt> From = Only(Counter, *Entry);
+      if (!By || !From || !From->isZero())
+        return false;
+      const QualType Ty = Ctx.getPointerDiffType();
+      const unsigned T =
+          numbered(Arith::Sub, Ty, Term(P.Name),
+                   numbered(Arith::Mul, Ty, Term(*By), Counter.Name));
+      if (!Tried.insert(T).second)
+        return false;
+      Phi Sum{T, {}, {}};
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        Sum.Held.push_back(I == *Entry ? P.Held[I] : Term(T));
+        Sum.Shift.push_back(I == *Entry ? P.Shift[I] : NoShift);
+      }
+      Sums.push_back(std::move(Sum));
+      GuessKept(P, Counter, T, std::nullopt);
+      if (!Unrelated[B].count(factKey(P.Name, Counter.Name)))
+        VariableSteps[B].insert(T);
+      return true;
+    };
+    if (Entry)
+      for (const auto *Of : {&Measures, &Phis})
+        for (const Phi &P : *Of)
+          if (Of == &Measures ||
+              (IntegerNames.count(P.Name) && !UnusedNames.count(P.Name)))
+            for (const auto &[By, Counter] : Smallest)
+              if (P.Name != Counter->Name && RelateVariable(P, *Counter))
+                break;
     for (const auto &[Y, X] : Subtracted) {
       auto AtY = J.Cells.find(Y), AtX = J.Cells.find(X);
       if (AtY == J.Cells.end() || AtX == J.Cells.end())
@@ -9583,11 +9754,11 @@ private:
           llvm::all_of(Arms,
                        [&](const State *A) { return A->GuardedFits.count(G); }))
         J.GuardedFits.insert(G);
-    boundProducts(J, B);
     for (const Guess &G : Guesses) {
       Entered[B].erase(factKey(G.X, G.Y));
       le(J, G.X, G.Y, G.By);
     }
+    boundProducts(J, B);
     return J;
   }
 
@@ -9955,7 +10126,8 @@ private:
     return Interval{Least, Most};
   }
   /// States in St the range of each product of a name of B by a constant that
-  /// does not wrap, and of each term that a balanced sum of B starts from.
+  /// does not wrap, of each term that a balanced sum of B starts from, and of
+  /// each name of B that steps by a variable (Lean's balanced_step).
   void boundProducts(State &St, unsigned B) {
     llvm::SmallSetVector<unsigned, 4> Products;
     for (const auto &[At, Held] : St.Cells)
@@ -9972,6 +10144,13 @@ private:
       for (unsigned N : Starts->second)
         if (const std::optional<Interval> Is = rangeIn(St, N))
           Within(N, *Is);
+    if (auto Steps = VariableSteps.find(B); Steps != VariableSteps.end())
+      for (unsigned T : Steps->second) {
+        const unsigned V =
+            std::get<unsigned>(NumberedOperands.find(T)->second.X);
+        if (const std::optional<Interval> Is = steppedRange(St, V))
+          Within(V, *Is);
+      }
     for (unsigned N : Products) {
       const Numbered &Of = NumberedOperands.find(N)->second;
       if (Of.Kind != Arith::Mul || std::holds_alternative<unsigned>(Of.X))
@@ -11244,7 +11423,7 @@ private:
       std::optional<Linear> Is;
       if (auto Op = Of.NumberedOperands.find(V);
           Op != Of.NumberedOperands.end()) {
-        Is = result(Op->second);
+        Is = keepsDifference(Op->second) ? linear(Term(V)) : result(Op->second);
       } else if (auto At = Of.PlaceOf.find(V); At != Of.PlaceOf.end()) {
         if (std::optional<Term> T = holds(V, At->second))
           Is = linear(*T);
@@ -11258,6 +11437,60 @@ private:
     std::optional<Linear> given(const Term &T) {
       const auto *V = std::get_if<unsigned>(&T);
       return V ? given(*V) : linear(T);
+    }
+    /// N is P - S * I, and this edge adds S to P and 1 to I (Lean's
+    /// variable_step).
+    bool keepsDifference(const Numbered &N) {
+      if (N.Kind != Arith::Sub)
+        return false;
+      const auto *P = std::get_if<unsigned>(&N.X);
+      const auto By = Of.NumberedOperands.find(N.Y);
+      if (!P || By == Of.NumberedOperands.end() ||
+          By->second.Kind != Arith::Mul ||
+          !Of.Ctx.hasSameType(N.Type, By->second.Type))
+        return false;
+      const auto *X = std::get_if<unsigned>(&By->second.X);
+      if (!X)
+        return false;
+      const unsigned Y = By->second.Y;
+      const std::optional<Linear> Now = given(*P);
+      const std::optional<Measured> Is = Now ? asMeasured(*Now) : std::nullopt;
+      const std::optional<unsigned> S =
+          Is ? Of.addedTo(From, *Is, *P) : std::nullopt;
+      if (!S || (*S != *X && *S != Y) || changes(Term(*S)))
+        return false;
+      const unsigned I = *S == *X ? Y : *X;
+      const std::optional<Linear> Next = given(I);
+      const std::optional<Measured> At =
+          Next ? asMeasured(*Next) : std::nullopt;
+      return At && std::holds_alternative<unsigned>(At->Base) &&
+             llvm::any_of(Of.steps(From, *At), [&](const auto &Step) {
+               return Step.first == I && Step.second.isOne();
+             });
+    }
+    /// The range of what this edge gives T.
+    Interval range(const Term &T) {
+      const std::optional<Linear> L = given(T);
+      const std::optional<Measured> Is = L ? asMeasured(*L) : std::nullopt;
+      return Is ? add(Of.ends(From, Is->Base), exactly(Is->Shift)) : Interval{};
+    }
+    /// The range of what this edge gives the name V, where V steps by a
+    /// variable: from the ranges of the difference that stays and the product.
+    std::optional<Interval> rangeOfStepped(unsigned V) {
+      const auto Steps = Of.VariableSteps.find(B);
+      if (Steps == Of.VariableSteps.end())
+        return std::nullopt;
+      for (unsigned T : Steps->second) {
+        const Numbered Less = Of.NumberedOperands.find(T)->second;
+        if (Less.X != Term(V))
+          continue;
+        const Numbered By = Of.NumberedOperands.find(Less.Y)->second;
+        if (const std::optional<Interval> Is = Of.steppedRange(
+                Less.Type, range(Term(T)),
+                Of.productRange(By.Type, range(By.X), range(Term(By.Y)))))
+          return Is;
+      }
+      return std::nullopt;
     }
     /// The value of the operation N on what this edge gives its operands: the
     /// numbered term over them, or their sum or difference where it fits N's
@@ -11281,10 +11514,13 @@ private:
     }
     static std::optional<Linear> sum(Arith Kind, Linear X, const Linear &Y) {
       if (Kind == Arith::Mul) {
-        if (!X.T.empty())
+        if (!X.T.empty() && !Y.T.empty())
           return std::nullopt;
         Linear Product;
-        addTo(Product, Y, X.C);
+        if (X.T.empty())
+          addTo(Product, Y, X.C);
+        else if (!Y.C.isZero())
+          addTo(Product, X, Y.C);
         return Product;
       }
       addTo(X, Y, llvm::APInt(ProofBits, Kind == Arith::Add ? 1 : -1, true));
@@ -11302,8 +11538,12 @@ private:
     /// difference this edge has no name for lies in its type, and wraps only
     /// down from above its type and only up from below.
     llvm::SmallVector<Linear, 2> limits(unsigned V, int Sign) {
-      if (std::optional<Linear> Is = given(V))
-        return {*Is};
+      if (std::optional<Linear> Is = given(V)) {
+        llvm::SmallVector<Linear, 2> Out{*Is};
+        if (const std::optional<Interval> Range = rangeOfStepped(V))
+          Out.push_back(linear(Term(Sign > 0 ? *Range->Hi : *Range->Lo)));
+        return Out;
+      }
       auto Op = Of.NumberedOperands.find(V);
       if (Op == Of.NumberedOperands.end())
         return {};

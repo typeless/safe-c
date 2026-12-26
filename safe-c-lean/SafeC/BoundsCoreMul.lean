@@ -55,6 +55,19 @@ theorem balanced_offset {p i k t : Int} (hk : 0 < k) (ht : p + k * i = t) (hi : 
   have := Int.mul_nonneg (Int.le_of_lt hk) hi
   omega
 
+/-- A loop that adds a variable `s` to `p` and 1 to its counter `i` keeps `p - s * i`, whatever wraps on the way. -/
+theorem variable_step (p s i : Int) :
+    wrap (wrap (p + s) - wrap (s * (i + 1))) = wrap (p - wrap (s * i)) := by
+  rw [Int.mul_add, Int.mul_one]
+  generalize s * i = x
+  simp only [wrap, M]
+  omega
+
+/-- Where the counter enters at 0, `p - s * i` enters at `p`. -/
+theorem variable_step_enters {p s : Int} (hp : -M ≤ p ∧ p < M) : wrap (p - wrap (s * 0)) = p := by
+  simp only [Int.mul_zero, wrap, M] at *
+  omega
+
 /-- A quotient `q` of `x ≥ 0` by a constant `k > 0`, against `x`: the product does not wrap where `x` does not. -/
 theorem quotient_product {x k : Int} (hk : 0 < k) (hx : 0 ≤ x) (hr : x < M) :
     wrap (k * (x / k)) ≤ x ∧ x ≤ wrap (k * (x / k)) + (k - 1) := by
