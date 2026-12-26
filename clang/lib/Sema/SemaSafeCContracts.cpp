@@ -811,6 +811,42 @@ std::string safec::spelled(const ASTContext &Ctx, const Expr *E) {
   return Out;
 }
 
+std::string safec::spelledOperand(const ASTContext &Ctx, const Expr *E) {
+  const Expr *Inner = E->IgnoreImpCasts();
+  const auto *BO = dyn_cast<BinaryOperator>(Inner);
+  const bool Loose = isa<AbstractConditionalOperator>(Inner) ||
+                     (BO && !BO->isMultiplicativeOp() && !BO->isAdditiveOp() &&
+                      !BO->isShiftOp());
+  return Loose ? "(" + spelled(Ctx, E) + ")" : spelled(Ctx, E);
+}
+
+bool safec::isRepeatable(const ASTContext &Ctx, const Expr *E) {
+  E = safeCAsWritten(E);
+  if (E->isGLValue() &&
+      (E->getType().isVolatileQualified() || E->getType()->isAtomicType() ||
+       E->refersToBitField() || safeCThreadVariable(E)))
+    return false;
+  if (isa<DeclRefExpr>(E) ||
+      (!E->isValueDependent() && E->isIntegerConstantExpr(Ctx)))
+    return true;
+  if (const auto *From = dyn_cast<TerminatedByFromIndexableExpr>(E))
+    return isRepeatable(Ctx, From->getPointer());
+  if (const auto *CE = dyn_cast<CallExpr>(E)) {
+    const FunctionDecl *FD = CE->getDirectCallee();
+    return FD && FD->getIdentifier() && FD->getName() == "strlen" &&
+           isWrittenByLibrary(Ctx, FD) && CE->getNumArgs() == 1 &&
+           isRepeatable(Ctx, CE->getArg(0));
+  }
+  if (const auto *ME = dyn_cast<MemberExpr>(E))
+    return isRepeatable(Ctx, ME->getBase());
+  if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
+    return isRepeatable(Ctx, ASE->getBase()) &&
+           isRepeatable(Ctx, ASE->getIdx());
+  const auto *UO = dyn_cast<UnaryOperator>(E);
+  return UO && UO->getOpcode() == UO_Deref &&
+         isRepeatable(Ctx, UO->getSubExpr());
+}
+
 std::string
 safec::renderCond(const ASTContext &Ctx, const Expr *E, ContractOwner Owner,
                   SafeCContractKind K,
