@@ -4783,10 +4783,10 @@ static void stbi__png_set_out(stbi__png *a, stbi_uc *_Owned _Nullable __indexabl
 }
 
 // create the png data from post-deflated data
-static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi_uc *__indexable raw, stbi__uint32 raw_len, int out_n, stbi__uint32 x, stbi__uint32 y, int depth, int color)
+static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi_uc *__counted_by(raw_len) data, stbi__uint32 raw_len, int out_n, stbi__uint32 x, stbi__uint32 y, int depth, int color)
 {
    int bytes = (depth == 16 ? 2 : 1);
-   stbi__uint32 i,j,stride = x*out_n*bytes;
+   stbi__uint32 i,j,stride;
    stbi__uint32 img_len, img_width_bytes;
    stbi_uc *_Owned _Nullable __indexable filter_buf;
    stbi_uc *_Nullable out;
@@ -4794,19 +4794,30 @@ static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi
    int k;
    int img_n = s->img_n; // copy it into a local for later
 
-   int output_bytes = out_n*bytes;
    int filter_bytes = img_n*bytes;
-   int width = x;
 
    STBI_ASSERT(out_n == s->img_n || out_n == s->img_n+1);
-   stbi__png_set_out(a, stbi__malloc_mad3(x, y, output_bytes, 0)); // extra bytes to write off the end into
+   // (Safe C port: the ranges the row sizes below rest on)
+   if (out_n < 1 || out_n > 4 || depth < 1 || depth > 16) return stbi__err("bad format", "Corrupt PNG");
+   if (x < 1 || x > STBI_MAX_DIMENSIONS || y < 1 || y > STBI_MAX_DIMENSIONS) return stbi__err("too large", "Corrupt PNG");
+   stride = x*out_n*bytes;
+   STBI_FREE(_Take(a->out));
+   a->out = stbi__malloc_mad3(x, y, out_n*bytes, 0); // extra bytes to write off the end into
    out = a->out;
    if (!out) return stbi__err("outofmem", "Out of memory");
 
    // note: error exits here don't need to clean up a->out individually,
    // stbi__do_png always does on error.
    if (!stbi__mad3sizes_valid(img_n, x, depth, 7)) return stbi__err("too large", "Corrupt PNG");
-   img_width_bytes = (((img_n * x * depth) + 7) >> 3);
+   if (depth < 8) {
+      // Filtering for low-bit-depth images
+      filter_bytes = 1;
+      img_width_bytes = (((img_n * x * depth) + 7) >> 3);
+   } else {
+      img_width_bytes = x * filter_bytes;
+   }
+   // (Safe C port: never; a row holds a pixel and fits in the output row)
+   if ((stbi__uint32) filter_bytes > img_width_bytes || img_width_bytes > stride) return stbi__err("too large", "Corrupt PNG");
    if (!stbi__mad2sizes_valid(img_width_bytes, y, img_width_bytes)) return stbi__err("too large", "Corrupt PNG");
    img_len = (img_width_bytes + 1) * y;
 
@@ -4819,18 +4830,13 @@ static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi
    filter_buf = stbi__malloc_mad2(img_width_bytes, 2, 0);
    if (!filter_buf) return stbi__err("outofmem", "Out of memory");
 
-   // Filtering for low-bit-depth images
-   if (depth < 8) {
-      filter_bytes = 1;
-      width = img_width_bytes;
-   }
-
    for (j=0; j < y; ++j) {
       // cur/prior filter buffers alternate
       stbi_uc *__indexable cur = filter_buf + (j & 1)*img_width_bytes;
       stbi_uc *__indexable prior = filter_buf + (~j & 1)*img_width_bytes;
       stbi_uc *__indexable dest = out + stride*j;
-      int nk = width * filter_bytes;
+      const stbi_uc *__indexable raw = data + (img_width_bytes + 1)*j; // (Safe C port: from the row number, not stepped row by row)
+      int nk = img_width_bytes;
       int filter = *raw++;
 
       // check filter type
@@ -4875,8 +4881,6 @@ static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi
          break;
       }
 
-      raw += nk;
-
       // expand decoded bits in cur to dest, also adding an extra alpha channel if desired
       if (depth < 8) {
          stbi_uc scale = (color == 0) ? stbi__depth_scale_table[depth] : 1; // scale grayscale values to 0..255 range
@@ -4912,14 +4916,14 @@ static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi
             stbi__create_png_alpha_expand8(dest, dest, x, img_n);
       } else if (depth == 8) {
          if (img_n == out_n)
-            memcpy(dest, cur, x*img_n);
+            memcpy(dest, cur, img_width_bytes);
          else
             stbi__create_png_alpha_expand8(dest, cur, x, img_n);
       } else if (depth == 16) {
          // convert the image data from big-endian to platform-native
          // (Safe C port: dest16 counts samples into dest; see stbi__put16n)
          int dest16 = 0;
-         stbi__uint32 nsmp = x*img_n;
+         stbi__uint32 nsmp = img_width_bytes/2;
 
          if (img_n == out_n) {
             for (i = 0; i < nsmp; ++i, ++dest16, cur += 2)
@@ -4927,13 +4931,13 @@ static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi
          } else {
             STBI_ASSERT(img_n+1 == out_n);
             if (img_n == 1) {
-               for (i = 0; i < x; ++i, dest16 += 2, cur += 2) {
+               for (i = 0; i < nsmp; ++i, dest16 += 2, cur += 2) {
                   stbi__put16n(dest, dest16+0, (cur[0] << 8) | cur[1]);
                   stbi__put16n(dest, dest16+1, 0xffff);
                }
             } else {
                STBI_ASSERT(img_n == 3);
-               for (i = 0; i < x; ++i, dest16 += 4, cur += 6) {
+               for (i = 0; i < nsmp/3; ++i, dest16 += 4, cur += 6) {
                   stbi__put16n(dest, dest16+0, (cur[0] << 8) | cur[1]);
                   stbi__put16n(dest, dest16+1, (cur[2] << 8) | cur[3]);
                   stbi__put16n(dest, dest16+2, (cur[4] << 8) | cur[5]);
@@ -4950,7 +4954,7 @@ static int stbi__create_png_image_raw(stbi__context *s, stbi__png *a, const stbi
    return 1;
 }
 
-static int stbi__create_png_image(stbi__context *s, stbi__png *a, const stbi_uc *__indexable image_data, stbi__uint32 image_data_len, int out_n, int depth, int color, int interlaced)
+static int stbi__create_png_image(stbi__context *s, stbi__png *a, const stbi_uc *__counted_by(image_data_len) image_data, stbi__uint32 image_data_len, int out_n, int depth, int color, int interlaced)
 {
    int bytes = (depth == 16 ? 2 : 1);
    int out_bytes = out_n * bytes;
@@ -4989,6 +4993,8 @@ static int stbi__create_png_image(stbi__context *s, stbi__png *a, const stbi_uc 
             }
          }
          stbi__png_set_out(a, NULL);
+         // (Safe C port: never; stbi__create_png_image_raw read img_len bytes)
+         if (image_data_len < img_len) { STBI_FREE(final); return stbi__err("not enough pixels", "Corrupt PNG"); }
          image_data += img_len;
          image_data_len -= img_len;
       }
