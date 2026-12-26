@@ -779,6 +779,39 @@ int i = 0, j = 0, k = 0;""", {
     "after": [";", "p[0] = 1;", "p[-1] = 1;"],
 })
 
+SHAPES["buffers"] = Shape("""static char *_Nullable __sized_by_or_null(a * b + c) made(int a, int b, int c) {
+  if (a < 0 || b < 0 || c < 0 || a > 40 || b > 40 || c > 40) return 0;
+  return resize(a * b + c);
+}
+static char two[2];""", """{type} w = input(), h = input(), r = input();
+int j = 0, k = 0, d = input();""", {
+    "type": ["int", "int", "unsigned", "unsigned", "long", "short"],
+    "k": ["0", "1", "1", "1", "2", "3", "-1"],
+    "low": ["w < 1 || h < 1", "w < 1 || h < 1", "w < 0 || h < 0", "w < {k}"],
+    "body": ["if ({low} || w > 6 || h > 5) return;\n{range}\nint e = d == {k} ? 2 : {k};\n"
+             "char *b = made({size});\nif (!b) return;\nchar *p = b;\n{rows}{rows}"],
+    "range": ["if (r < 0 || r > {k}) return;", "if (r < 0 || r > 1) return;", "if (r < 0 || r >= h) return;",
+              "if (d < 1) return;\nr = r & 1;", "r = r & {k};"],
+    "size": ["2, w, 0", "2, w, 0", "h, w + 1, 0", "h, w + 1, 0", "h, w, {k} & 3", "h, w - 1, 0",
+             "e & 3, w, 0", "h, w, h", "12, 1, 0", "4, 3, 0"],
+    "row": ["r * w", "(j & 1) * w", "(~j & 1) * w", "(w + 1) * j", "j * (w + 1)", "(w + {k}) * j", "(w - 1) * j",
+            "(j & {k}) * w", "j * w + j", "(e & 1) * w", "(1 - (j & 1)) * w",
+            "(1 - r) * (w + {far})", "(1 - (j & 1)) * (w + {far})", "r * (w + {far})", "(r + 1) * (w + {k})",
+            "(1 - r) * (w - {far})"],
+    "far": ["1", "2", "7", "20"],
+    "end": ["k < w", "k < w", "k < w", "k <= w", "k < w + {k}", "k < w - 1", "k < {k}"],
+    "at": ["p[k] = 1;", "p[k] = 1;", "p[k + 1] = 1;", "p[k + {k}] = 1;", "p[0] = 1;",
+           "b[{row} + k] = 1;", "b[{row}] = 1;"],
+    "odd": [";"] * 14 + ["if (go(0)) w = {k};", "if (go(0)) ++w;", "if (go(0)) continue;", "if (go(0)) break;",
+                         "if (go(0)) ++j;", "if (go(0)) r = {k};", "if (go(0)) --h;", "if (d == {k}) e = {k};",
+                         "if (e >= 1) two[e - 1] = 1;"],
+    "rows": ["for (j = 0; j < h && ++fuel < 90; ++j) {\n{odd}\np = b + {row};\n{odd}\n"
+             "for (k = 0; {end} && ++fuel < 90; ++k) {\n{at}\n{odd}\n}\n{odd}\n}\n",
+             "for (j = 0; j < h && ++fuel < 90; ++j) {\n{odd}\nif (d == {k}) {\np = b + {row};\n"
+             "for (k = 0; {end} && ++fuel < 90; ++k) {\n{at}\n}\n}\n{odd}\n}\n",
+             "p = b + {row};\nfor (k = 0; {end} && ++fuel < 90; ++k) {\n{odd}\n{at}\n}\n"],
+})
+
 SHAPES["again"] = Shape("""struct P { int a, n; };
 static int get(struct P *p) { return p->a; }
 static int sum(const int *p) { return p[0]; }""", """int b[4] = {0};
