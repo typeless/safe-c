@@ -183,6 +183,10 @@ Two products by the same factor `w >= 0`, of any types, are related where neithe
 ranges say so, if a test such as `h <= MAX / w` was passed, or if its other factor is between 0 and that of a product by
 `w` that does not.
 
+A factor may also be replaced by its largest value, so `(j & 1) * w + k` with `k < w` stays inside `2 * w` elements. A
+factor that is another value plus a constant is expanded where that sum does not wrap: rows of `w + 1` elements, as in
+`(w + 1) * j + k`, need a bound on `w`.
+
 A product of up to eight values is one product however it is grouped or ordered, where no part of it wraps. So `(j * w +
 i) * c + k` is inside `h * (w * c)` elements where `j < h`, `i < w` and `k < c`. A part does not wrap where a larger
 product by the same factors, each at least 1, does not. A factor may be below 0 where it is in a product known to be at

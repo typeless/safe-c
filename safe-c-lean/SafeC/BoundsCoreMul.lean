@@ -177,6 +177,14 @@ theorem signed_part_fits {s a b m : Int} (hs : 0 ≤ s) (ha : 0 ≤ a) (hab : a 
     0 ≤ a * s ∧ a * s ≤ m :=
   product_fits ha hab hs h
 
+/-- A factor that is another value plus a constant, in range, distributes over a product: rows of `w + 1` elements. -/
+theorem shifted_factor {v x s c r : Int} (h : -M ≤ x + s ∧ x + s < M) (hv : v = wrap (x + s)) :
+    c * (v * r) = c * (x * r) + c * s * r := by
+  have e : wrap (x + s) = x + s := by
+    simp only [wrap, M] at *
+    omega
+  rw [hv, e, Int.add_mul, Int.mul_add, Int.mul_assoc c s r]
+
 /-- One factor `v` of a product replaced through a bound `v - w ≤ c`, where the product `r` of the others is at least 0:
 `k` times the product is at most `k` times the new one and `k * c` times the others. -/
 theorem row_step {k r v w c : Int} (hk : 0 ≤ k) (hr : 0 ≤ r) (h : v - w ≤ c) :
