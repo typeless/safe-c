@@ -424,6 +424,8 @@ void Reporter::report(const Verdict &V) {
           << Cond << text(ASE)
           << (" ('" + Base + "' holds " + (Num ? N : "'" + N + "'") +
               (N == "1" ? " element)" : " elements)"));
+      if (!V.Hard.empty())
+        return;
       const Expr *Idx = ASE->getIdx()->IgnoreParenImpCasts();
       const auto *DRE = dyn_cast<DeclRefExpr>(Idx);
       auto IsParamName = [&](StringRef T) {
@@ -484,7 +486,8 @@ void Reporter::report(const Verdict &V) {
                                                                      : 5;
     S.SafeCDiag(Loc, "bounds-subscript-unknown")
         << text(ASE) << Base << (Why == 1 ? End : Why);
-    NoteWhy(ASE->getBase());
+    if (V.Hard.empty())
+      NoteWhy(ASE->getBase());
     return;
   }
   case CheckKind::Deref:
@@ -501,7 +504,8 @@ void Reporter::report(const Verdict &V) {
       Loc = Ptr->getExprLoc();
     S.SafeCDiag(Loc, Key) << text(V.Kind == CheckKind::ToSingle ? Ptr : E)
                           << text(Ptr->IgnoreImpCasts()) << Why;
-    NoteWhy(Ptr);
+    if (V.Hard.empty())
+      NoteWhy(Ptr);
     return;
   }
   case CheckKind::ToIndexable:
@@ -819,6 +823,8 @@ void clang::reportSafeCVerdicts(Sema &S, const Decl *D,
     if (!BoundsToo && !isContract(V.Kind))
       continue;
     const bool Proven = V.How == Outcome::Proven;
+    if (Proven && !V.Hard.empty())
+      S.noteSafeCUnsafeRegionUsed(V.E->getBeginLoc());
     if (!isContract(V.Kind) && !(Proven && SafeCBoundsDropProofs)) {
       auto [It, New] = Ctx.SafeCBoundsVerdicts.try_emplace(
           V.E, ASTContext::SafeCBoundsVerdict::Proven);
@@ -840,8 +846,21 @@ void clang::reportSafeCVerdicts(Sema &S, const Decl *D,
     return SM.isBeforeInTranslationUnit(LA, LB);
   });
   Reporter R(S, D, Parents);
-  for (const Verdict *V : Failed)
+  for (const Verdict *V : Failed) {
     R.report(*V);
+    for (const BinaryOperator *BO : V->Hard) {
+      const BinaryOperatorKind Of =
+          BO->isCompoundAssignmentOp()
+              ? BinaryOperator::getOpForCompoundAssignment(BO->getOpcode())
+              : BO->getOpcode();
+      S.SafeCDiag(BO->getOperatorLoc(), "bounds-note-hard-index")
+          << spelled(Ctx, BO)
+          << (Of == BO_And   ? 0
+              : Of == BO_Div ? 1
+              : Of == BO_Rem ? 2
+                             : 3);
+    }
+  }
 }
 
 /// Checks the initializer List of a global or static variable against the
