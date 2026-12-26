@@ -169,6 +169,15 @@ linear proof grow as they need to, so no step of a proof wraps. A quotient by a 
 divided where a comparison reads it: `k * (x / k) <= x` where `x >= 0` or `x / k >= 1`, and the two are at most `k - 1`
 apart.
 
+With `-mllvm -safe-c-refuse-hard-index=true` (off by default) an access is also refused where its proof needs what a
+mask, a shift, a division or a remainder by a variable says of another variable, as `x & (n - 1) <= n - 1` does. This
+holds for such an operation in the index, and in a value that a local variable the index reads is set to; a field, an
+array element, a call's result, a variable set to a second variable, and a mask with a constant on either side are not
+followed. An access proven the first time is proven again with a constant range as the only result of those
+operations, and keeps its proof where that succeeds. So a test of the index right before the access is enough, and so
+is a constant bound on the divisor of a remainder that is known before it. The notes name the operations. The second
+proof only takes proofs away, and only where Safe C then reports an error; `__unsafe` code keeps the first.
+
 Two products by the same factor `w >= 0`, of any types, are related where neither wraps: `j - h <= c` gives `j * w <= h
 * w + c * w`, so `j < h` and `i < w` put `q[j * w + i]` inside `h * w` elements. A product does not wrap if its factors'
 ranges say so, if a test such as `h <= MAX / w` was passed, or if its other factor is between 0 and that of a product by

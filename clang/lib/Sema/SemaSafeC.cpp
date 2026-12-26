@@ -694,6 +694,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "Safe C cannot prove a terminator lies within the pointer's bounds; "
      "finding one would be a search at run time"},
     {"bounds-note-check", std::nullopt, "check it first, for example: %0"},
+    {"bounds-note-hard-index", std::nullopt,
+     "'%0' is %select{a mask|a division|a remainder|a shift}1 by a variable, "
+     "which does not prove an index; store the index in a variable, and test "
+     "it against the size right before the access"},
     // _Pre (SemaSafeCBounds.cpp).
     {"pre-unproven", SafeCRule::NotProven,
      "Safe C cannot prove '%0', which %1 requires of every caller"},
