@@ -197,6 +197,11 @@ At a loop head, a pointer or an index that steps with a counter is related to it
 does not confirm it. So a row pointer `p = b + j * w * c` that steps by `c` for each `i < w` stays inside `b`. A guess
 that starts at a variable needs a counter that a test compares, and one way into the loop.
 
+The step may be a variable `n` that the loop does not change. The prover then guesses that `p - n * i` keeps its value.
+Here the counter must start at 0, rise by 1 and be compared by a test, and `p + n` must not wrap. The range of `p` comes
+from the range of that value and of `n * i`, so `n` and the counter's limit need known bounds (`n >= 1 && n <= 4`). A
+counter that falls, or that starts elsewhere, is related to a constant step only.
+
 A pointer that carries its bounds (`__indexable`, `__bidi_indexable`) and comes from a parameter, a load or a call gets
 names for its offset and its size, where the function reads a pointer's bounds. So `__ptr_upper_bound(p) - p >= n` proves
 an access to `n` bytes. Some things C programmers do not expect follow from what those pointers are:
