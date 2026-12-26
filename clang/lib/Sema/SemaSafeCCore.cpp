@@ -8095,8 +8095,13 @@ private:
       narrowDefinition(*C);
     if (X && Y && !compare(*S, C->Kind, *X, *Y))
       S.reset();
-    if (I.Why != AssumeSource::TypeRange)
-      narrowDefinition(*C);
+    if (I.Why == AssumeSource::TypeRange)
+      return;
+    narrowDefinition(*C);
+    for (const std::optional<Term> *Of : {&X, &Y})
+      if (const auto *V = S && *Of ? std::get_if<unsigned>(&**Of) : nullptr;
+          V && *V != Zero && !isName(*V) && !seed(*S, *V))
+        S.reset();
   }
   /// Increment 3's source rule: an assume that a pointer register has a
   /// constant number of bytes gives it that many from offset zero, within the
@@ -10856,6 +10861,11 @@ private:
     if (const std::optional<Number> Least = endOf(St, V, false);
         !Upper && Least && *Least > 0)
       return With(Zero, -*Least);
+    if (const std::optional<Number> Most = endOf(St, V, true);
+        Upper && Most && llvm::any_of(L.T, [&](const auto &Of) {
+          return Of.first == R && Of.second < 0;
+        }))
+      return With(Zero, *Most);
     return false;
   }
   /// L > 0 at every value its terms have in St.
@@ -10869,6 +10879,18 @@ private:
       Least += K * *End;
     }
     return Least > 0;
+  }
+  /// Whether L has a factor that is the source of the shifted V, or shifted
+  /// from the same one: V expanded may then cancel.
+  bool meetsSource(const Polynomial &L, unsigned V) const {
+    const unsigned Source = Shifted[V - 1]->Source;
+    return llvm::any_of(L.T, [&](const auto &Of) {
+      return llvm::any_of(Of.first.factors(), [&](unsigned W) {
+        return W != V && W != Zero &&
+               (W == Source || (!isName(W) && Shifted[W - 1] &&
+                                Shifted[W - 1]->Source == Source));
+      });
+    });
   }
   /// One pass of provesLinear's search, with Left steps left.
   bool searchLinear(const State &St, const Polynomial &Asked, unsigned Left,
@@ -10918,6 +10940,21 @@ private:
             if (Whole && Of.has(V)) {
               R.add(Of, -By);
               Whole = expand(R, Of.without(V), It->second, By);
+            }
+          if (Whole && searchLinear(St, R, Left - 1, Search))
+            return true;
+        }
+        if (M.degree() > 1 && !isName(V) && Shifted[V - 1] &&
+            meetsSource(L, V) && keepsRange(St, *Shifted[V - 1])) {
+          const Shift &Sh = *Shifted[V - 1];
+          const Numbered Sum{Arith::Add, Ctx.getPointerDiffType(), Term(Sh.K),
+                             Sh.Source};
+          Polynomial R = L;
+          bool Whole = true;
+          for (const auto &[Of, By] : L.T)
+            if (Whole && Of.has(V)) {
+              R.add(Of, -By);
+              Whole = expand(R, Of.without(V), Sum, By);
             }
           if (Whole && searchLinear(St, R, Left - 1, Search))
             return true;
