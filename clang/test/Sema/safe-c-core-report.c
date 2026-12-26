@@ -36,7 +36,7 @@ int upper(int i) {
 }
 int lower(int i) {
   int a[10] = {0};
-  return a[i % 10]; // expected-error {{Safe C cannot prove 'i % 10 >= 0' for 'a[i % 10]'}} expected-note {{if (i % 10 < 0) return -1;}}
+  return a[i % 10]; // expected-error {{Safe C cannot prove 'i % 10 >= 0' for 'a[i % 10]'}} expected-note {{int checked = i % 10; if (checked < 0) return -1;}}
 }
 int unsigned_index(const int *__counted_by(n) p, size_t n, size_t i) {
   return p[i]; // expected-error {{Safe C cannot prove 'i < n' for 'p[i]' ('p' holds 'n' elements)}} expected-note {{if (i >= n) return -1;}}

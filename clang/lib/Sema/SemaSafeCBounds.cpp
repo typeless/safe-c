@@ -23,6 +23,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SemaSafeCBounds.h"
+#include "SemaSafeCContracts.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
@@ -4128,7 +4129,8 @@ private:
       const auto *OCE = dyn_cast<CXXOperatorCallExpr>(E);
       if (OCE && !F.BoundsKnown)
         return Unknown(OCE->getArg(0));
-      std::string I = text(cxxIndexOf(E)->IgnoreImpCasts());
+      std::string I =
+          safec::spelledOperand(Ctx, cxxIndexOf(E)->IgnoreImpCasts());
       std::string N;
       if (OCE)
         N = Size(OCE->getArg(0));
@@ -4521,7 +4523,7 @@ void Analyzer::report(const Obligation &O, const Failure &F) {
     return reportCXX(O, F);
   case OblKind::Subscript: {
     const auto *ASE = cast<ArraySubscriptExpr>(E);
-    std::string I = text(ASE->getIdx()->IgnoreImpCasts());
+    std::string I = safec::spelledOperand(Ctx, ASE->getIdx()->IgnoreImpCasts());
     std::string Base = text(ASE->getBase()->IgnoreImpCasts());
     int64_t Es = sizeOf(ASE->getType());
     const PtrVal &P = F.P;

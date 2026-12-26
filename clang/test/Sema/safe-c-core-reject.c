@@ -619,7 +619,7 @@ int read_nothing(char *__counted_by(n) s, int n)
 int past_len(void) {
   char a[8] = "x";
   return a[strlen(a) + 1]; // expected-error {{Safe C cannot prove}} \
-                           // expected-note {{check it first, for example: if (strlen(a) + 1 >= 8) return -1;}}
+                           // expected-note {{check it first, for example: unsigned long checked = strlen(a) + 1; if (checked >= 8) return -1; and use 'checked' in place of 'strlen(a) + 1'}}
 }
 
 int fill_past_end(char *__counted_by(num) str, int num) _Pre(num >= 2) {

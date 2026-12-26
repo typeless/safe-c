@@ -18,7 +18,7 @@ int mask(int *__counted_by(n) p, unsigned n, unsigned x) {
 int mask_direct(int *__counted_by(n) p, unsigned n, unsigned x) {
   if (!n)
     return 0;
-  return p[x & (n - 1)]; // refused-error {{Safe C cannot prove 'x & (n - 1) < n'}} refused-note {{is a mask by a variable}}
+  return p[x & (n - 1)]; // refused-error {{Safe C cannot prove '(x & (n - 1)) < n'}} refused-note {{is a mask by a variable}}
 }
 int remainder_by(int *__counted_by(n) p, unsigned n, unsigned x) {
   if (!n)

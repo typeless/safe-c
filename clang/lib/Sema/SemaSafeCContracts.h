@@ -272,6 +272,13 @@ void libraryPost(const ASTContext &Ctx, const FunctionDecl *FD, FnContracts &C);
 /// E as written, or printed where a macro or its length hides that.
 std::string spelled(const ASTContext &Ctx, const Expr *E);
 
+/// E as spelled, in parentheses if a comparison would take it apart.
+std::string spelledOperand(const ASTContext &Ctx, const Expr *E);
+
+/// A test of E also holds for E computed again after it: E has no effect, and
+/// the prover gives both the same value.
+bool isRepeatable(const ASTContext &Ctx, const Expr *E);
+
 /// A condition as written, with each leaf spelled by Leaf (an argument, the
 /// returned value, a field of an object), the outer comparison negated if
 /// asked: the check to write.

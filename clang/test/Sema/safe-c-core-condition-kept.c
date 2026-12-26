@@ -9,11 +9,11 @@ int condition_kept(unsigned c, int d) {
 }
 int condition_kept_large(unsigned c) {
   int a[4] = {0};
-  return a[(c & 7) ?: 2]; // expected-error {{Safe C cannot prove '(c & 7) ?: 2 < 4'}} expected-note {{}}
+  return a[(c & 7) ?: 2]; // expected-error {{Safe C cannot prove '((c & 7) ?: 2) < 4'}} expected-note {{}}
 }
 int condition_kept_other(unsigned c) {
   int a[4] = {0};
-  return a[(c & 3) ?: 4]; // expected-error {{Safe C cannot prove '(c & 3) ?: 4 < 4'}} expected-note {{}}
+  return a[(c & 3) ?: 4]; // expected-error {{Safe C cannot prove '((c & 3) ?: 4) < 4'}} expected-note {{}}
 }
 int condition_kept_logical(int c, int d) {
   int a[2] = {0}, b[1] = {0};

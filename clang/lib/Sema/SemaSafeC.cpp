@@ -816,7 +816,8 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "Safe C cannot prove '%0' at this return from %1"},
     {"contract-note-post", std::nullopt, "the function promises it here"},
     {"contract-note-post-check", std::nullopt,
-     "return here only after a check that rules out '%0'"},
+     "return here only after a check that rules out '%0'%select{|, of a "
+     "variable that holds '%2' and is returned in its place}1"},
     {"contract-post-param", SafeCRule::ContractNotProven,
      "%0 is named in the _Post of %1, a promise about the value the caller "
      "passed, so the body may not %select{assign it|take its address}2"},

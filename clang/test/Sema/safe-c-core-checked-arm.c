@@ -12,12 +12,12 @@ int rd(char *__counted_by(n) s, int n);
 
 int after_and(int f, char *__counted_by(4) s) {
   int a[1] = {7};
-  return a[f && rd(s, 4)]; // expected-error {{Safe C cannot prove 'f && rd(s, 4) < 1'}} expected-note {{}}
+  return a[f && rd(s, 4)]; // expected-error {{Safe C cannot prove '(f && rd(s, 4)) < 1'}} expected-note {{}}
 }
 
 int after_two_ands(int f, int g, char *__counted_by(4) s) {
   int a[1] = {7};
-  return a[f && (g && rd(s, 4))]; // expected-error {{Safe C cannot prove 'f && (g && rd(s, 4)) < 1'}} expected-note {{}}
+  return a[f && (g && rd(s, 4))]; // expected-error {{Safe C cannot prove '(f && (g && rd(s, 4))) < 1'}} expected-note {{}}
 }
 
 int after_or(int f, char *__counted_by(4) s) {
