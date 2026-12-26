@@ -4220,6 +4220,12 @@ static llvm::cl::opt<bool> SafeCBoundsJoin(
     llvm::cl::desc("Safe C: join the bounds of the blocks before a block; "
                    "off, those of one are kept, which its edges refuse"));
 
+static llvm::cl::opt<bool> SafeCRefuseHardIndex(
+    "safe-c-refuse-hard-index", llvm::cl::Hidden, llvm::cl::init(false),
+    llvm::cl::desc("Safe C: refuse an access whose index a mask, a shift, a "
+                   "division or a remainder by a variable computes, unless "
+                   "constant ranges or a test of the index prove it"));
+
 /// The most passes over the blocks before the prover gives the function no
 /// proven verdict; also the most block runs, counted in passes, that the loop
 /// visits take before the passes start.
@@ -4732,6 +4738,19 @@ struct State {
   bool operator!=(const State &O) const { return !(*this == O); }
 };
 
+static std::optional<Reg> result(const Instruction &I) {
+  return std::visit(
+      [](const auto &X) -> std::optional<Reg> {
+        if constexpr (std::is_same_v<std::decay_t<decltype(X)>, Store> ||
+                      std::is_same_v<std::decay_t<decltype(X)>, Assume> ||
+                      std::is_same_v<std::decay_t<decltype(X)>, Check>)
+          return std::nullopt;
+        else
+          return X.Result;
+      },
+      I);
+}
+
 /// The prover (safe-c-notes/core-language.md): a state per block (cells of
 /// non-escaped fixed-size slots and difference bounds over registers and
 /// names), joined where blocks meet and widened at loop heads to the bounds
@@ -4919,9 +4938,12 @@ class Prover {
   /// The most bytes a load or a store of a held cell or field had.
   int64_t WidestHeld = 0;
   const Sema &Sem;
+  /// The registers a mask, a shift, a division or a remainder gives a constant
+  /// range and no relation to a variable.
+  const llvm::BitVector RangeOnly;
 
 public:
-  Prover(const Function &F, const Sema &Sem)
+  Prover(const Function &F, const Sema &Sem, llvm::BitVector RangeOnly)
       : F(F), Ctx(F.D->getASTContext()), Ghosts(ghostsOf(F)),
         NumRegs(F.Regs.size() + Ghosts.size()), Values(NumRegs),
         DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
@@ -4935,7 +4957,7 @@ public:
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
         OneAddress(NumRegs), Shifted(NumRegs), Entered(F.Blocks.size()),
         Dropped(F.Blocks.size()), Guessed(F.Blocks.size()),
-        Unrelated(F.Blocks.size()), Sem(Sem) {
+        Unrelated(F.Blocks.size()), Sem(Sem), RangeOnly(std::move(RangeOnly)) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -5148,18 +5170,6 @@ private:
       CondUses(CondUses, X->Fact);
     }
     return U;
-  }
-  static std::optional<Reg> result(const Instruction &I) {
-    return std::visit(
-        [](const auto &X) -> std::optional<Reg> {
-          if constexpr (std::is_same_v<std::decay_t<decltype(X)>, Store> ||
-                        std::is_same_v<std::decay_t<decltype(X)>, Assume> ||
-                        std::is_same_v<std::decay_t<decltype(X)>, Check>)
-            return std::nullopt;
-          else
-            return X.Result;
-        },
-        I);
   }
 
   /// Lean's escape set (BoundsCore.lean, Esc.Closed): the slots each register
@@ -6894,6 +6904,13 @@ private:
           S.reset();
       }
     }
+    auto AtMost = [&](const Term &X, const Term &Y, const llvm::APInt &C) {
+      const auto *V = std::get_if<unsigned>(&Y);
+      if (!V || !RangeOnly.test(I.Result.Id))
+        return le(*S, X, Y, C);
+      const std::optional<llvm::APInt> Most = hi(*S, *V);
+      return !Most || le(*S, X, Term(*Most), C);
+    };
     if (S && K && *K == Arith::Rem && typeRange(Ctx, I.Type))
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS);
           X && Y &&
@@ -6902,9 +6919,9 @@ private:
         Term Rem(I.Result.Id + 1);
         llvm::APInt ZeroBits(ProofBits, 0);
         Term ZeroTerm(ZeroBits);
-        if (!le(*S, Rem, *Y, -llvm::APInt(ProofBits, 1)) ||
+        if (!AtMost(Rem, *Y, -llvm::APInt(ProofBits, 1)) ||
             (provesLE(*S, ZeroTerm, *X, ZeroBits) &&
-             (!le(*S, ZeroTerm, Rem, ZeroBits) || !le(*S, Rem, *X, ZeroBits))))
+             (!le(*S, ZeroTerm, Rem, ZeroBits) || !AtMost(Rem, *X, ZeroBits))))
           S.reset();
       }
     if (S && K && (*K == Arith::Div || *K == Arith::Shr) &&
@@ -6920,7 +6937,7 @@ private:
                : C->ult(Ctx.getIntWidth(I.Type))
                    ? llvm::APInt(ProofBits, 1).shl(*C)
                    : ZeroBits;
-        if (RoundsDown && !le(*S, Term(I.Result.Id + 1), *X, ZeroBits)) {
+        if (RoundsDown && !AtMost(Term(I.Result.Id + 1), *X, ZeroBits)) {
           S.reset();
         } else if (const auto *W = std::get_if<unsigned>(&*Y);
                    W && RoundsDown && *K == Arith::Div) {
@@ -6944,7 +6961,7 @@ private:
         for (const Term &Mask : {*Y, *X})
           if (S && provesLE(*S, ZeroTerm, Mask, ZeroBits) &&
               (!le(*S, ZeroTerm, And, ZeroBits) ||
-               !le(*S, And, Mask, ZeroBits)))
+               !AtMost(And, Mask, ZeroBits)))
             S.reset();
       }
     if (S && K && *K == Arith::Add && std::holds_alternative<Reg>(I.LHS) &&
@@ -11453,6 +11470,96 @@ private:
   }
 };
 
+/// A mask, a shift, a division or a remainder by a variable.
+struct HardOperation {
+  Reg Result;
+  const BinaryOperator *Source;
+};
+
+static std::optional<HardOperation> hardOperation(const Function &F,
+                                                  const Op &I) {
+  const auto *K = std::get_if<Arith>(&I.Kind);
+  const auto *BO = dyn_cast_if_present<BinaryOperator>(
+      dyn_cast_if_present<const Stmt *>(F.Regs[I.Result.Id].Of));
+  if (!K || !BO || BO->isLogicalOp() || !std::holds_alternative<Reg>(I.RHS))
+    return std::nullopt;
+  const bool Hard = *K == Arith::Div || *K == Arith::Rem || *K == Arith::Shl ||
+                    *K == Arith::Shr ||
+                    (*K == Arith::And && std::holds_alternative<Reg>(I.LHS));
+  return Hard ? std::optional(HardOperation{I.Result, BO}) : std::nullopt;
+}
+
+/// The hard operations each access computes its index with, in the order of the
+/// prover's verdicts.
+using HardOperations = llvm::SmallVector<HardOperation, 1>;
+static std::vector<HardOperations> hardIndexes(const Function &F,
+                                               const Sema &S) {
+  llvm::DenseMap<unsigned, const Instruction *> Made;
+  for (const Block &B : F.Blocks)
+    for (const Instruction &I : B.Insts)
+      if (std::optional<Reg> R = result(I))
+        Made[R->Id] = &I;
+  auto VariableAt = [&](const Operand &Address) -> std::optional<unsigned> {
+    const auto *R = std::get_if<Reg>(&Address);
+    const Instruction *At = R ? Made.lookup(R->Id) : nullptr;
+    const auto *Slot = At ? std::get_if<SlotAddr>(At) : nullptr;
+    return Slot ? std::optional(Slot->Slot) : std::nullopt;
+  };
+  llvm::DenseMap<unsigned, llvm::SmallVector<Operand, 2>> SetTo;
+  for (const Block &B : F.Blocks)
+    for (const Instruction &I : B.Insts)
+      if (const auto *St = std::get_if<Store>(&I))
+        if (std::optional<unsigned> Variable = VariableAt(St->Address))
+          SetTo[*Variable].push_back(St->Value);
+
+  auto IndexOf = [&](const Check &C) {
+    HardOperations Index;
+    const auto *In = std::get_if<InBounds>(&C.Fact);
+    const auto *Room = std::get_if<HasRoom>(&C.Fact);
+    if ((!In && !Room) || isContract(C.Kind) ||
+        S.getSourceManager().isInSystemHeader(C.E->getExprLoc()))
+      return Index;
+    llvm::SmallSetVector<unsigned, 16> From;
+    llvm::SmallSetVector<unsigned, 4> Variables;
+    auto Add = [&](const Operand &O) {
+      if (const auto *R = std::get_if<Reg>(&O))
+        From.insert(R->Id);
+    };
+    unsigned Next = 0;
+    auto Follow = [&] {
+      for (; Next < From.size(); ++Next) {
+        const Instruction *At = Made.lookup(From[Next]);
+        if (!At)
+          continue;
+        if (const auto *N = std::get_if<Narrow>(At)) {
+          Add(N->Pointer);
+        } else if (const auto *L = std::get_if<Load>(At)) {
+          if (std::optional<unsigned> Variable = VariableAt(L->Address))
+            Variables.insert(*Variable);
+        } else if (const auto *X = std::get_if<Op>(At)) {
+          if (std::optional<HardOperation> Hard = hardOperation(F, *X))
+            Index.push_back(*Hard);
+          Add(X->LHS);
+          Add(X->RHS);
+        }
+      }
+    };
+    Add(In ? In->Pointer : Room->Pointer);
+    Follow();
+    for (unsigned Variable : Variables.takeVector())
+      for (const Operand &O : SetTo.lookup(Variable))
+        Add(O);
+    Follow();
+    return Index;
+  };
+  std::vector<HardOperations> Indexes;
+  for (const Block &B : F.Blocks)
+    for (const Instruction &I : B.Insts)
+      if (const auto *C = std::get_if<Check>(&I))
+        Indexes.push_back(IndexOf(*C));
+  return Indexes;
+}
+
 } // namespace
 
 bool clang::safec::core::isContract(CheckKind K) {
@@ -11524,5 +11631,42 @@ void clang::printSafeCCore(const Function &F, ASTContext &Ctx,
 }
 
 std::vector<Verdict> clang::proveSafeCCore(const Function &F, const Sema &S) {
-  return Prover(F, S).run();
+  const llvm::BitVector None(F.Regs.size());
+  std::vector<Verdict> Verdicts = Prover(F, S, None).run();
+  if (!SafeCRefuseHardIndex)
+    return Verdicts;
+  const std::vector<HardOperations> Indexes = hardIndexes(F, S);
+  auto RegistersOf = [&](const HardOperations &Index) {
+    llvm::BitVector Registers = None;
+    for (const HardOperation &Of : Index)
+      Registers.set(Of.Result.Id);
+    return Registers;
+  };
+  llvm::BitVector All = None;
+  for (const auto &[V, Index] : llvm::zip_equal(Verdicts, Indexes))
+    if (V.How == Outcome::Proven)
+      All |= RegistersOf(Index);
+  if (All.none())
+    return Verdicts;
+  llvm::DenseMap<llvm::BitVector, std::vector<Verdict>> Runs;
+  auto Without = [&](const llvm::BitVector &Registers) -> const auto & {
+    auto [It, New] = Runs.try_emplace(Registers);
+    if (New)
+      It->second = Prover(F, S, Registers).run();
+    return It->second;
+  };
+  for (unsigned I = 0; I < Verdicts.size(); ++I) {
+    Verdict &V = Verdicts[I];
+    if (V.How != Outcome::Proven || Indexes[I].empty() ||
+        Without(All)[I].How == Outcome::Proven)
+      continue;
+    const Outcome Alone = Without(RegistersOf(Indexes[I]))[I].How;
+    if (Alone == Outcome::Proven)
+      continue;
+    for (const HardOperation &Of : Indexes[I])
+      V.Hard.push_back(Of.Source);
+    if (!S.isInSafeCUnsafeRegion(V.E->getBeginLoc()))
+      V.How = Alone;
+  }
+  return Verdicts;
 }

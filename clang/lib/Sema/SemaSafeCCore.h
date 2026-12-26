@@ -32,6 +32,7 @@
 namespace clang {
 class AnalysisDeclContext;
 class ASTContext;
+class BinaryOperator;
 class Decl;
 class Expr;
 class FunctionDecl;
@@ -389,7 +390,10 @@ struct Function {
 enum class Outcome { Proven, Unproven, LowerFails, UpperFails, BothFail };
 
 /// A verdict on one obligation: its kind, the expression CodeGen keys it on,
-/// what became of it, and Check's Atom and Element.
+/// what became of it, and Check's Atom and Element. Hard has the masks, shifts,
+/// divisions and remainders by a variable that an access computes its index
+/// with and needs for its proof: Safe C refuses it, or in __unsafe code leaves
+/// it.
 struct Verdict {
   CheckKind Kind;
   const Expr *E;
@@ -397,6 +401,7 @@ struct Verdict {
   const Expr *Atom = nullptr;
   const Expr *Element = nullptr;
   const Stmt *Exit = nullptr;
+  llvm::SmallVector<const BinaryOperator *, 1> Hard = {};
 };
 
 /// K is checked at compile time only: a contract's kind (_Pre, _Post, a
