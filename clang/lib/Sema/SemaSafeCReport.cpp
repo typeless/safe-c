@@ -370,6 +370,84 @@ static const Expr *accessedThrough(const Verdict &V) {
   }
 }
 
+namespace {
+/// The operands of a suggested check: a repeatable one as written, any other
+/// computed once, in a variable the check reads and the code then uses.
+class TestedOperands {
+  struct Stored {
+    const Expr *Of;
+    std::string Value, Name;
+  };
+  const ASTContext &Ctx;
+  llvm::SmallVector<Stored, 2> Held;
+  std::string Declarations;
+  unsigned Tried = 0;
+
+  std::string unusedName() {
+    std::string Name;
+    do
+      Name = ++Tried == 1 ? "checked" : "checked" + std::to_string(Tried);
+    while (Ctx.Idents.find(Name) != Ctx.Idents.end());
+    return Name;
+  }
+
+  std::string spelledType(QualType T) const {
+    T = T.getAtomicUnqualifiedType();
+    if (const auto *ED = T->getAsEnumDecl();
+        ED && !ED->getIdentifier() && !ED->getTypedefNameForAnonDecl())
+      T = ED->getIntegerType();
+    std::string Name = T.getAsString(Ctx.getPrintingPolicy());
+    return StringRef(Name).starts_with("__")
+               ? T.getCanonicalType().getAsString(Ctx.getPrintingPolicy())
+               : Name;
+  }
+
+  bool keepsValue(QualType From, QualType To) const {
+    const bool Signed = From->isSignedIntegerOrEnumerationType();
+    const uint64_t Bits = Ctx.getIntWidth(From), ToBits = Ctx.getIntWidth(To);
+    return To->isSignedIntegerOrEnumerationType() == Signed
+               ? ToBits >= Bits
+               : !Signed && ToBits > Bits;
+  }
+
+public:
+  explicit TestedOperands(const ASTContext &Ctx) : Ctx(Ctx) {}
+
+  /// Of as the check reads it, in the type its conversions give it.
+  std::string operand(const Expr *Of) {
+    const Expr *Written = Of->IgnoreImpCasts();
+    std::string Value = spelled(Ctx, Written);
+    if (isRepeatable(Ctx, Written) &&
+        (Written->isIntegerConstantExpr(Ctx) ||
+         keepsValue(Written->getType(), Of->getType())))
+      return Value;
+    return store(Of, Of->getType(), Value);
+  }
+
+  std::string store(const Expr *Of, QualType T, const std::string &Value) {
+    for (const Stored &S : Held)
+      if (S.Of == Of)
+        return S.Name;
+    std::string Name = unusedName();
+    Declarations += spelledType(T) + " " + Name + " = " + Value + "; ";
+    Held.push_back({Of, Value, Name});
+    return Name;
+  }
+
+  std::string check(const std::string &Cond) const {
+    return Declarations + "if (" + Cond + ") return -1;";
+  }
+
+  std::string checkAndUse(const std::string &Cond) const {
+    std::string Out = check(Cond);
+    for (const Stored &S : Held)
+      Out += (&S == &Held.front() ? " and use '" : " and '") + S.Name +
+             "' in place of '" + S.Value + "'";
+    return Out;
+  }
+};
+} // namespace
+
 void Reporter::report(const Verdict &V) {
   const Expr *E = V.E;
   const Expr *Through = accessedThrough(V);
@@ -402,23 +480,26 @@ void Reporter::report(const Verdict &V) {
   switch (V.Kind) {
   case CheckKind::Subscript: {
     const auto *ASE = cast<ArraySubscriptExpr>(E);
-    std::string I = text(ASE->getIdx()->IgnoreImpCasts());
+    const Expr *Index = ASE->getIdx()->IgnoreImpCasts();
+    std::string I = spelledOperand(Ctx, Index);
     std::string Base = text(ASE->getBase()->IgnoreImpCasts());
     std::optional<HeldCount> Held =
         V.How == Outcome::Unproven ? std::nullopt : heldCount(ASE->getBase());
     if (Held && Held->ElementBytes == bytesOf(ASE->getType())) {
       const std::string &N = Held->Text;
       bool Num = llvm::all_of(N, llvm::isDigit);
+      TestedOperands Operands(Ctx);
+      const std::string T = Operands.operand(Index);
       std::string Cond, Check;
       if (LowerFails && UpperFails) {
         Cond = "0 <= " + I + " && " + I + " < " + N;
-        Check = "if (" + I + " < 0 || " + I + " >= " + N + ") return -1;";
+        Check = Operands.checkAndUse(T + " < 0 || " + T + " >= " + N);
       } else if (LowerFails) {
         Cond = I + " >= 0";
-        Check = "if (" + I + " < 0) return -1;";
+        Check = Operands.checkAndUse(T + " < 0");
       } else {
         Cond = I + " < " + N;
-        Check = "if (" + I + " >= " + N + ") return -1;";
+        Check = Operands.checkAndUse(T + " >= " + N);
       }
       S.SafeCDiag(Loc, "bounds-subscript")
           << Cond << text(ASE)
@@ -653,11 +734,16 @@ void Reporter::reportContract(const Verdict &V) {
                                       Owner->getExtraAttributeInfo().SafeCPre,
                                       Cmp->Src);
     S.SafeCDiag(PreAt, "pre-note");
+    TestedOperands Operands(Ctx);
+    auto Tested = [&](const CLeaf &L) -> std::string {
+      if (L.K != CLeaf::Param || L.Idx >= CE->getNumArgs())
+        return "?";
+      return Operands.operand(CE->getArg(L.Idx));
+    };
+    const std::string Test = checkFor(Ctx, *Cmp, failedAtom(V.How), Owner,
+                                      SafeCContractKind::Pre, Tested);
     S.SafeCDiag(CE->getExprLoc(), "contract-note-pre-check")
-        << ("if (" +
-            checkFor(Ctx, *Cmp, failedAtom(V.How), Owner,
-                     SafeCContractKind::Pre, Leaf) +
-            ") return -1;");
+        << Operands.checkAndUse(Test);
     return;
   }
   case CheckKind::Post: {
@@ -694,8 +780,8 @@ void Reporter::reportContract(const Verdict &V) {
     S.SafeCDiag(PostAt, "contract-note-post");
     S.SafeCDiag(V.Exit ? leavesAt(V) : E->getExprLoc(),
                 "contract-note-post-check")
-        << renderCond(Ctx, Cmp->Src, Owner, SafeCContractKind::Post, Leaf,
-                      true);
+        << renderCond(Ctx, Cmp->Src, Owner, SafeCContractKind::Post, Leaf, true)
+        << !isRepeatable(Ctx, E) << text(E->IgnoreImpCasts());
     return;
   }
   case CheckKind::InvWrite: {
@@ -733,7 +819,9 @@ void Reporter::reportContract(const Verdict &V) {
           << (Set.empty() ? std::string("the other fields") : "'" + Set + ";'");
       return;
     }
-    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+    const auto *Assigned = dyn_cast<BinaryOperator>(E);
+    const bool Plain = Assigned && Assigned->getOpcode() == BO_Assign;
+    if (const BinaryOperator *BO = Assigned) {
       std::string RHS = text(BO->getRHS()->IgnoreImpCasts());
       New = BO->getOpcode() == BO_Assign
                 ? RHS
@@ -762,11 +850,19 @@ void Reporter::reportContract(const Verdict &V) {
                       false)
         << Self << RT.getUnqualifiedType();
     S.SafeCDiag(Cmp->Src->getExprLoc(), "invariant-note");
+    const Expr *Target =
+        Assigned ? Assigned->getLHS() : cast<UnaryOperator>(E)->getSubExpr();
+    if (!Plain && Target->HasSideEffects(Ctx))
+      return;
+    TestedOperands Operands(Ctx);
+    New = Plain ? Operands.operand(Assigned->getRHS())
+                : Operands.store(E, Target->getType(), New);
+    const std::string Test = checkFor(Ctx, *Cmp, failedAtom(V.How), Def,
+                                      SafeCContractKind::Invariant, Leaf);
     S.SafeCDiag(E->getExprLoc(), "invariant-note-check")
-        << ("if (" +
-            checkFor(Ctx, *Cmp, failedAtom(V.How), Def,
-                     SafeCContractKind::Invariant, Leaf) +
-            ") return -1;");
+        << (Plain ? Operands.checkAndUse(Test)
+                  : Operands.check(Test) + " and write '" + Self + " = " + New +
+                        "'");
     return;
   }
   case CheckKind::InvInit: {
