@@ -38,6 +38,8 @@ configured to compile any of it.
 | The failure reason is a `_Static` pointer in a `_Thread_local` struct; the three global flags are `_Atomic` | a global may not hold a pointer except as a field; any thread may set the flags |
 | JPEG: `_Invariant`s on the context and on a component say that `img_n` is 0 to 4 and that `tq`, `hd` and `ha` are 0 to 3; `_Pre` bounds the bit counts. Each value is tested before it is stored | 99 of 460 checks at run time go away |
 | Element ranges, `field[]` in an `_Invariant`: the JPEG scan order is 0 to 3 and a Huffman table's code sizes are at most 16; zlib's code lengths, now a struct (`stbi__zlengths`), are at most 15; the GIF code table's `prefix` is at most 4096. `stbi__zbuild_huffman` takes that struct and `from`, `end`, not a pointer into it; two `memset`s of code lengths became an initializer and a loop; `stbi__zreceive`'s results are masked to their width | 17 more checks go away, among them every one on the index that walks the GIF prefix chain. A pointer into the array, or `memset`, could store any value, so the invariant allows neither. The masks change nothing |
+| Sizes: `stbi__malloc_mad*` return `__sized_by_or_null(a*b*c + add)`, with the overflow tests written in them, and `stbi__convert_format` takes `data` with its size. `_Invariant`s bound the image's width and height in the context and the GIF state; each is tested before it is stored, and a BMP's height, which may be negative, stays in `stbi__bmp_data` | 42 of the 344 accesses that `-fsafe-c-bounds=proven` refused are proven, 44 of them in `stbi__convert_format` against 2 more elsewhere. No test was added inside a loop |
+| `stbi__convert_format` rejects a channel count outside 1 to 4 ("unsupported") where the original has only an assert | without asserts, 1 to 9 channels would run the case for 2 to 1 |
 | `stbi__errpuc` is a function returning a typed null | the macro made a pointer from an integer |
 | `stbi__free_jpeg_components` frees all four components; `stbi__do_png` and it are `_Empties` | so the checker knows the struct is empty when it is freed |
 | An empty IDAT chunk before any data reads nothing (`idata` stays null) | found by the fuzz test: the first version of the port rejected it |
@@ -56,9 +58,9 @@ original, now stops the program.
 
 ## Cost
 
-`diff -u orig/stb_image.h stb_image.h`: 1,100 lines added, 1,062 removed (of 7,812).
-Annotations in the added lines: 171 `_Nullable`, 137 `__indexable`, 101 `_Owned`, 40 `__counted_by(_or_null)`, 32 `_Take`,
-17 `__unsafe_indexable`, 9 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `__unsafe` function.
+`diff -u orig/stb_image.h stb_image.h`: 1,159 lines added, 1,088 removed (of 7,812).
+Annotations in the added lines: 171 `_Nullable`, 133 `__indexable`, 101 `_Owned`, 40 `__counted_by(_or_null)`, 32 `_Take`,
+4 `__sized_by_or_null`, 17 `__unsafe_indexable`, 9 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `__unsafe` function.
 
 Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, all at -O2, on this Mac, arm64):
 

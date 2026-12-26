@@ -818,7 +818,7 @@ typedef struct _View
    const stbi_uc *__counted_by(buflen) buffer;
    int buflen;
    int pos;
-} _Invariant(0 <= img_n && img_n <= 4) stbi__context;
+} _Invariant(img_x <= STBI_MAX_DIMENSIONS && img_y <= STBI_MAX_DIMENSIONS && 0 <= img_n && img_n <= 4) stbi__context;
 
 
 // initialize a memory-decode context
@@ -1021,28 +1021,37 @@ static int stbi__mad4sizes_valid(int a, int b, int c, int d, int add)
 #if !defined(STBI_NO_JPEG) || !defined(STBI_NO_PNG) || !defined(STBI_NO_TGA) || !defined(STBI_NO_HDR) || !defined(STBI_NO_GIF)
 // mallocs with size overflow checking
 // (Safe C port: they return bytes; a void * would not say what the memory holds)
-static stbi_uc *_Owned _Nullable __indexable stbi__malloc_mad2(int a, int b, int add)
+static stbi_uc *_Owned _Nullable __sized_by_or_null(a*b + add) stbi__malloc_mad2(int a, int b, int add)
 {
    stbi_uc *_Owned _Nullable __indexable p;
-   if (!stbi__mad2sizes_valid(a, b, add)) return NULL;
+   if (a < 0 || b < 0 || add < 0) return NULL;
+   if (b != 0 && a > INT_MAX / b) return NULL;
+   if (a*b > INT_MAX - add) return NULL;
    p = stbi__malloc(a*b + add);
    return p;
 }
 #endif
 
-static stbi_uc *_Owned _Nullable __indexable stbi__malloc_mad3(int a, int b, int c, int add)
+static stbi_uc *_Owned _Nullable __sized_by_or_null(a*b*c + add) stbi__malloc_mad3(int a, int b, int c, int add)
 {
    stbi_uc *_Owned _Nullable __indexable p;
-   if (!stbi__mad3sizes_valid(a, b, c, add)) return NULL;
+   if (a < 0 || b < 0 || c < 0 || add < 0) return NULL;
+   if (b != 0 && a > INT_MAX / b) return NULL;
+   if (c != 0 && a*b > INT_MAX / c) return NULL;
+   if (a*b*c > INT_MAX - add) return NULL;
    p = stbi__malloc(a*b*c + add);
    return p;
 }
 
 #if !defined(STBI_NO_LINEAR) || !defined(STBI_NO_HDR) || !defined(STBI_NO_PNM) || !defined(STBI_NO_PNG) || !defined(STBI_NO_PSD)
-static stbi_uc *_Owned _Nullable __indexable stbi__malloc_mad4(int a, int b, int c, int d, int add)
+static stbi_uc *_Owned _Nullable __sized_by_or_null(a*b*c*d + add) stbi__malloc_mad4(int a, int b, int c, int d, int add)
 {
    stbi_uc *_Owned _Nullable __indexable p;
-   if (!stbi__mad4sizes_valid(a, b, c, d, add)) return NULL;
+   if (a < 0 || b < 0 || c < 0 || d < 0 || add < 0) return NULL;
+   if (b != 0 && a > INT_MAX / b) return NULL;
+   if (c != 0 && a*b > INT_MAX / c) return NULL;
+   if (d != 0 && a*b*c > INT_MAX / d) return NULL;
+   if (a*b*c*d > INT_MAX - add) return NULL;
    p = stbi__malloc(a*b*c*d + add);
    return p;
 }
@@ -1713,18 +1722,27 @@ static stbi_uc stbi__compute_y(int r, int g, int b)
 #if defined(STBI_NO_PNG) && defined(STBI_NO_BMP) && defined(STBI_NO_PSD) && defined(STBI_NO_TGA) && defined(STBI_NO_GIF) && defined(STBI_NO_PNM)
 // nothing
 #else
-static stbi_uc *_Owned _Nullable __indexable stbi__convert_format(stbi_uc *_Owned _Nullable __indexable data, int img_n, int req_comp, unsigned int x, unsigned int y)
+static stbi_uc *_Owned _Nullable __indexable stbi__convert_format(stbi_uc *_Owned _Nullable __sized_by_or_null((int)x * (int)y * img_n) data, int img_n, int req_comp, unsigned int x, unsigned int y)
 {
    int i,j;
    stbi_uc *_Owned _Nullable __indexable good;
 
    if (req_comp == img_n || !data) return data;
    STBI_ASSERT(req_comp >= 1 && req_comp <= 4);
+   // Safe C port: the switch below tells the counts apart only in this range
+   if (img_n < 1 || img_n > 4 || req_comp < 1 || req_comp > 4 || x > INT_MAX || y > INT_MAX) {
+      STBI_FREE(data);
+      return stbi__errpuc("unsupported", "Unsupported format conversion");
+   }
 
    good = stbi__malloc_mad3(req_comp, x, y, 0);
    if (good == NULL) {
       STBI_FREE(data);
       return stbi__errpuc("outofmem", "Out of memory");
+   }
+   if (x == 0 || y == 0) {
+      STBI_FREE(data);
+      return good;
    }
 
    for (j=0; j < (int) y; ++j) {
@@ -3278,12 +3296,15 @@ static int stbi__free_jpeg_components(stbi__jpeg *_Empties z, int why)
 static int stbi__process_frame_header(stbi__context *s, stbi__jpeg *z, int scan)
 {
    int Lf,p,i,q, h_max=1,v_max=1,c;
+   stbi__uint32 x,y; // (Safe C port: tested before the context holds them)
    Lf = stbi__get16be(s);         if (Lf < 11) return stbi__err("bad SOF len","Corrupt JPEG"); // JPEG
    p  = stbi__get8(s);            if (p != 8) return stbi__err("only 8-bit","JPEG format not supported: 8-bit only"); // JPEG baseline
-   s->img_y = stbi__get16be(s);   if (s->img_y == 0) return stbi__err("no header height", "JPEG format not supported: delayed height"); // Legal, but we don't handle it--but neither does IJG
-   s->img_x = stbi__get16be(s);   if (s->img_x == 0) return stbi__err("0 width","Corrupt JPEG"); // JPEG requires
-   if (s->img_y > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
-   if (s->img_x > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
+   y = stbi__get16be(s);   if (y == 0) return stbi__err("no header height", "JPEG format not supported: delayed height"); // Legal, but we don't handle it--but neither does IJG
+   x = stbi__get16be(s);   if (x == 0) return stbi__err("0 width","Corrupt JPEG"); // JPEG requires
+   if (y > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
+   if (x > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
+   s->img_x = x;
+   s->img_y = y;
    c = stbi__get8(s);
    if (c != 3 && c != 1 && c != 4) return stbi__err("bad component count","Corrupt JPEG");
    s->img_n = c;
@@ -3923,6 +3944,7 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
    {
       int k;
       unsigned int i,j;
+      const unsigned int w = s->img_x, h = s->img_y;
       stbi_uc *_Owned _Nullable __indexable output;
       int row_off[4] = { 0, 0, 0, 0 }; // (Safe C port: where each unresampled row is in its plane)
 
@@ -3954,12 +3976,12 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
       }
 
       // can't error after this so, this is safe
-      output = stbi__malloc_mad3(n, s->img_x, s->img_y, 1);
+      output = stbi__malloc_mad3(n, w, h, 1);
       if (!output) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
 
       // now go ahead and resample
-      for (j=0; j < s->img_y; ++j) {
-         stbi_uc *__indexable out = output + n * s->img_x * j;
+      for (j=0; j < h; ++j) {
+         stbi_uc *__indexable out = output + n * w * j;
          const stbi_uc *__indexable co0, *__indexable co1, *__indexable co2, *__indexable co3;
          for (k=0; k < decode_n; ++k) {
             stbi__resample *r = &res_comp[k];
@@ -3990,7 +4012,7 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
             const stbi_uc *__indexable y = co0;
             if (s->img_n == 3) {
                if (is_rgb) {
-                  for (i=0; i < s->img_x; ++i) {
+                  for (i=0; i < w; ++i) {
                      out[0] = y[i];
                      out[1] = co1[i];
                      out[2] = co2[i];
@@ -3998,11 +4020,11 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
                      out += n;
                   }
                } else {
-                  z->YCbCr_to_RGB_kernel(out, y, co1, co2, s->img_x, n);
+                  z->YCbCr_to_RGB_kernel(out, y, co1, co2, w, n);
                }
             } else if (s->img_n == 4) {
                if (z->app14_color_transform == 0) { // CMYK
-                  for (i=0; i < s->img_x; ++i) {
+                  for (i=0; i < w; ++i) {
                      stbi_uc m = co3[i];
                      out[0] = stbi__blinn_8x8(co0[i], m);
                      out[1] = stbi__blinn_8x8(co1[i], m);
@@ -4011,8 +4033,8 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
                      out += n;
                   }
                } else if (z->app14_color_transform == 2) { // YCCK
-                  z->YCbCr_to_RGB_kernel(out, y, co1, co2, s->img_x, n);
-                  for (i=0; i < s->img_x; ++i) {
+                  z->YCbCr_to_RGB_kernel(out, y, co1, co2, w, n);
+                  for (i=0; i < w; ++i) {
                      stbi_uc m = co3[i];
                      out[0] = stbi__blinn_8x8(255 - out[0], m);
                      out[1] = stbi__blinn_8x8(255 - out[1], m);
@@ -4020,10 +4042,10 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
                      out += n;
                   }
                } else { // YCbCr + alpha?  Ignore the fourth channel for now
-                  z->YCbCr_to_RGB_kernel(out, y, co1, co2, s->img_x, n);
+                  z->YCbCr_to_RGB_kernel(out, y, co1, co2, w, n);
                }
             } else
-               for (i=0; i < s->img_x; ++i) {
+               for (i=0; i < w; ++i) {
                   out[0] = out[1] = out[2] = y[i];
                   out[3] = 255; // not used if n==3
                   out += n;
@@ -4031,16 +4053,16 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
          } else {
             if (is_rgb) {
                if (n == 1)
-                  for (i=0; i < s->img_x; ++i)
+                  for (i=0; i < w; ++i)
                      *out++ = stbi__compute_y(co0[i], co1[i], co2[i]);
                else {
-                  for (i=0; i < s->img_x; ++i, out += 2) {
+                  for (i=0; i < w; ++i, out += 2) {
                      out[0] = stbi__compute_y(co0[i], co1[i], co2[i]);
                      out[1] = 255;
                   }
                }
             } else if (s->img_n == 4 && z->app14_color_transform == 0) {
-               for (i=0; i < s->img_x; ++i) {
+               for (i=0; i < w; ++i) {
                   stbi_uc m = co3[i];
                   stbi_uc r = stbi__blinn_8x8(co0[i], m);
                   stbi_uc g = stbi__blinn_8x8(co1[i], m);
@@ -4050,7 +4072,7 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
                   out += n;
                }
             } else if (s->img_n == 4 && z->app14_color_transform == 2) {
-               for (i=0; i < s->img_x; ++i) {
+               for (i=0; i < w; ++i) {
                   out[0] = stbi__blinn_8x8(255 - co0[i], co3[i]);
                   out[1] = 255;
                   out += n;
@@ -4058,9 +4080,9 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
             } else {
                const stbi_uc *__indexable y = co0;
                if (n == 1)
-                  for (i=0; i < s->img_x; ++i) out[i] = y[i];
+                  for (i=0; i < w; ++i) out[i] = y[i];
                else
-                  for (i=0; i < s->img_x; ++i) { *out++ = y[i]; *out++ = 255; }
+                  for (i=0; i < w; ++i) { *out++ = y[i]; *out++ = 255; }
             }
          }
       }
@@ -5180,13 +5202,16 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
             break;
          case STBI__PNG_TYPE('I','H','D','R'): {
             int comp,filter;
+            stbi__uint32 x,y;
             if (!first) return stbi__err("multiple IHDR","Corrupt PNG");
             first = 0;
             if (c.length != 13) return stbi__err("bad IHDR len","Corrupt PNG");
-            s->img_x = stbi__get32be(s);
-            s->img_y = stbi__get32be(s);
-            if (s->img_y > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
-            if (s->img_x > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
+            x = stbi__get32be(s);
+            y = stbi__get32be(s);
+            if (y > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
+            if (x > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
+            s->img_x = x;
+            s->img_y = y;
             z->depth = stbi__get8(s);  if (z->depth != 1 && z->depth != 2 && z->depth != 4 && z->depth != 8 && z->depth != 16)  return stbi__err("1/2/4/8/16-bit only","PNG not supported: 1/2/4/8/16-bit only");
             color = stbi__get8(s);  if (color > 6)         return stbi__err("bad ctype","Corrupt PNG");
             if (color == 3 && z->depth == 16)                  return stbi__err("bad ctype","Corrupt PNG");
@@ -5506,6 +5531,7 @@ typedef struct
    int bpp, offset, hsz;
    unsigned int mr,mg,mb,ma, all_a;
    int extra_read;
+   stbi__uint32 x,y; // (Safe C port: as in the file, y negative if top-down)
 } stbi__bmp_data;
 
 static int stbi__bmp_set_mask_defaults(stbi__bmp_data *info, int compress)
@@ -5552,11 +5578,11 @@ static int stbi__bmp_parse_header(stbi__context *s, stbi__bmp_data *info)
 
    if (hsz != 12 && hsz != 40 && hsz != 56 && hsz != 108 && hsz != 124) return stbi__err("unknown BMP", "BMP type not supported: unknown");
    if (hsz == 12) {
-      s->img_x = stbi__get16le(s);
-      s->img_y = stbi__get16le(s);
+      info->x = stbi__get16le(s);
+      info->y = stbi__get16le(s);
    } else {
-      s->img_x = stbi__get32le(s);
-      s->img_y = stbi__get32le(s);
+      info->x = stbi__get32le(s);
+      info->y = stbi__get32le(s);
    }
    if (stbi__get16le(s) != 1) return stbi__err("bad BMP", "bad BMP");
    info->bpp = stbi__get16le(s);
@@ -5624,19 +5650,23 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
    int flip_vertically, pad, target;
    int bytes_read_so_far;
    stbi__bmp_data info;
+   int height;
    STBI_NOTUSED(ri);
 
    info.all_a = 255;
    if (stbi__bmp_parse_header(s, &info) == 0)
       return NULL; // error code already set
 
-   if (s->img_y > STBI_MAX_DIMENSIONS || (int)s->img_y < -STBI_MAX_DIMENSIONS || !s->img_y ||
-       s->img_x > STBI_MAX_DIMENSIONS || s->img_x <= 0) {
+   if (info.y > STBI_MAX_DIMENSIONS || (int)info.y < -STBI_MAX_DIMENSIONS || !info.y ||
+       info.x > STBI_MAX_DIMENSIONS || info.x <= 0) {
       return stbi__errpuc("bad size","Invalid image dimensions (corrupt?)");
    }
 
-   flip_vertically = ((int) s->img_y) > 0;
-   s->img_y = abs((int) s->img_y);
+   height = (int) info.y;
+   flip_vertically = height > 0;
+   if (height < 0) height = -height;
+   s->img_x = info.x;
+   s->img_y = height;
 
    mr = info.mr;
    mg = info.mg;
@@ -6396,7 +6426,7 @@ typedef struct
    stbi__uint16 prefix[4096 + 1]; // one extra slot as sentinel
    stbi_uc  pal[256][3];
    stbi_uc lpal[256][3];
-} _Invariant(bgindex < 256 && prefix[] <= 4096) stbi__gif;
+} _Invariant(0 <= w && w <= STBI_MAX_DIMENSIONS && 0 <= h && h <= STBI_MAX_DIMENSIONS && bgindex < 256 && prefix[] <= 4096) stbi__gif;
 
 static int stbi__gif_test_raw(stbi__context *s)
 {
@@ -6428,6 +6458,7 @@ static void stbi__gif_parse_colortable(stbi__context *s, stbi_uc pal[256][3], in
 static int stbi__gif_header(stbi__context *s, stbi__gif *g, int *_Nullable comp, int is_info)
 {
    stbi_uc version;
+   int w,h; // (Safe C port: tested before g holds them)
    if (stbi__get8(s) != 'G' || stbi__get8(s) != 'I' || stbi__get8(s) != 'F' || stbi__get8(s) != '8')
       return stbi__err("not GIF", "Corrupt GIF");
 
@@ -6436,15 +6467,17 @@ static int stbi__gif_header(stbi__context *s, stbi__gif *g, int *_Nullable comp,
    if (stbi__get8(s) != 'a')                return stbi__err("not GIF", "Corrupt GIF");
 
    stbi__g_failure.reason = "";
-   g->w = stbi__get16le(s);
-   g->h = stbi__get16le(s);
+   w = stbi__get16le(s);
+   h = stbi__get16le(s);
+   if (w < 0 || w > STBI_MAX_DIMENSIONS || h < 0 || h > STBI_MAX_DIMENSIONS)
+      return stbi__err("too large","Very large image (corrupt?)");
+   g->w = w;
+   g->h = h;
    g->flags = stbi__get8(s);
    g->bgindex = stbi__get8(s);
    g->ratio = stbi__get8(s);
    g->transparent = -1;
 
-   if (g->w > STBI_MAX_DIMENSIONS || g->h > STBI_MAX_DIMENSIONS)
-      return stbi__err("too large","Very large image (corrupt?)");
    if (!g->w || !g->h)
       return stbi__err("zero pixels","Zero-pixel image");
 
@@ -7215,8 +7248,8 @@ static int stbi__bmp_info(stbi__context *s, stbi_info_res *res)
       return 0;
    }
    res->type = STBI_type_bmp;
-   res->x = s->img_x;
-   res->y = s->img_y;
+   res->x = info.x;
+   res->y = info.y;
    if (info.bpp == 24 && info.ma == 0xff000000)
       res->comp = 3;
    else
