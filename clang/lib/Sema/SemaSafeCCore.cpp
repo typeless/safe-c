@@ -4797,11 +4797,20 @@ struct State {
   std::set<std::pair<unsigned, unsigned>> GuardedFits;
   std::map<unsigned, Term> Bytes;
   WhereSets Where;
+  /// The registers computed on each way here.
+  llvm::BitVector Computed;
+  /// The facts alone, at the same place.
+  State facts() const {
+    State Of;
+    Of.Bounds = Bounds;
+    Of.Computed = Computed;
+    return Of;
+  }
   bool operator==(const State &O) const {
     return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
            Fits == O.Fits && CallZeros == O.CallZeros && SizedBy == O.SizedBy &&
            Guarded == O.Guarded && GuardedFits == O.GuardedFits &&
-           Bytes == O.Bytes && Where == O.Where;
+           Bytes == O.Bytes && Where == O.Where && Computed == O.Computed;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -5068,6 +5077,8 @@ public:
   /// offset is how far its address is from there, and its size is theirs.
   State entry() {
     State St;
+    St.Computed.resize(NumRegs + 1);
+    St.Computed.set(1, F.NumParams + 1);
     ReadsBounds = llvm::any_of(F.Blocks, [](const Block &B) {
       return llvm::any_of(B.Insts, [](const Instruction &I) {
         const auto *C = std::get_if<Check>(&I);
@@ -5365,6 +5376,12 @@ private:
         }
   }
 
+  /// Whether the instruction that defines V has run on each way to St since
+  /// what it reads was last given a value: only then is V what that says.
+  bool current(const State &St, unsigned V) const {
+    return V == Zero || isName(V) ||
+           (V < St.Computed.size() && St.Computed.test(V));
+  }
   /// Each register's definition dominates its uses in every reachable block.
   bool dominanceHolds(const std::vector<unsigned> &Order,
                       const std::vector<unsigned> &Rank) const {
@@ -6184,7 +6201,8 @@ private:
   /// in St; false if St becomes contradictory.
   bool divides(State &St, const Term &D) {
     const auto *V = std::get_if<unsigned>(&D);
-    if (!V || *V == Zero || isName(*V) || !Quotients[*V - 1])
+    if (!V || *V == Zero || isName(*V) || !Quotients[*V - 1] ||
+        !current(St, *V))
       return true;
     const Quotient &Of = *Quotients[*V - 1];
     const Term Whole(numbered(Arith::Mul, Of.Type, Of.By, *V));
@@ -6202,7 +6220,7 @@ private:
     const auto *Of = std::get_if<unsigned>(&X);
     const llvm::APInt None(ProofBits, 0);
     if (!V || !Of || *Of == Zero || *V == Zero || isName(*V) ||
-        !Shares[*V - 1] || !provesLE(St, X, Q, None) ||
+        !Shares[*V - 1] || !current(St, *V) || !provesLE(St, X, Q, None) ||
         !provesLE(St, Term(None), X, None))
       return true;
     const Share &By = *Shares[*V - 1];
@@ -6547,7 +6565,11 @@ private:
     Quotients[R.Id].reset();
     Shares[R.Id].reset();
     NumberedOf[R.Id].reset();
+    Shifted[R.Id].reset();
+    OneAddress[R.Id].reset();
     Address[R.Id] = std::monostate();
+    if (S)
+      S->Computed.set(R.Id + 1);
   }
   Value object(uint64_t Bytes, unsigned Origin) const {
     if (Bytes == 0)
@@ -7179,8 +7201,6 @@ private:
         }
       }
     }
-    Shifted[I.Result.Id].reset();
-    OneAddress[I.Result.Id].reset();
     if (S && K && *K == Arith::Sub && P && !B && !I.Type->isPointerType())
       if (std::optional<Term> X = term(I.LHS), Y = term(I.RHS); X && Y)
         OneAddress[I.Result.Id] = fromOneAddress(*S, *X, *Y);
@@ -7972,8 +7992,7 @@ private:
           Var && ComparedBy.count(*Var)) {
         addThresholds(ComparedBy.find(*Var)->second);
         for (Cmp K : {Cmp::Ne, Cmp::Eq}) {
-          State E;
-          E.Bounds = S->Bounds;
+          State E = S->facts();
           std::optional<Facts> Set =
               assume(E, S->Where, K, *V, Term(llvm::APInt(ProofBits, 0)),
                      BlockComparisons::Followed)
@@ -8445,6 +8464,7 @@ private:
       for (const Instruction &I : F.Blocks[B].Insts)
         if (std::optional<Reg> R = result(I)) {
           Defined.push_back(R->Id + 1);
+          S->Computed.reset(R->Id + 1);
           if (auto Of = CarriedBounds.find(R->Id); Of != CarriedBounds.end())
             Defined.append(Of->second.begin(), Of->second.end());
           if (auto Of = RaisedLower.find(R->Id); Of != RaisedLower.end())
@@ -9021,6 +9041,9 @@ private:
     llvm::DenseSet<unsigned> Read = readable(B, Arms);
     auto IsRead = [&](unsigned V) { return V == Zero || Read.count(V); };
     State J;
+    J.Computed = Arms[0]->Computed;
+    for (const State *A : Arms)
+      J.Computed &= A->Computed;
     llvm::SmallVector<Phi, 8> Phis, Measures;
     const llvm::APInt NoShift(ProofBits, 0);
     llvm::SmallDenseSet<unsigned, 8> IntegerNames, UnusedNames;
@@ -9852,7 +9875,11 @@ private:
       Every.push_back({I, Arms[I]});
     J.Bounds = std::move(*HullOf(Every));
     if (!Entry)
-      keepConditions(J.Bounds, Arms, Phis, Stays);
+      keepConditions(J.Bounds, Arms, Phis, [&](unsigned V) {
+        return Stays(V) && llvm::all_of(reached(V), [&](unsigned U) {
+                 return U > NumRegs || current(J, U);
+               });
+      });
     if (!closeFacts(J.Bounds))
       return std::nullopt;
     auto Keep = [&](const WhereSets::key_type &Key,
@@ -9880,8 +9907,7 @@ private:
         continue;
       llvm::SmallVector<std::pair<unsigned, const State *>, 4> Which;
       for (unsigned I = 0; I < Arms.size(); ++I) {
-        State &E = Assumed.emplace_back();
-        E.Bounds = Arms[I]->Bounds;
+        State &E = Assumed.emplace_back(Arms[I]->facts());
         const Term Zero(llvm::APInt(ProofBits, 0));
         if (compare(E, Key.second, Term(Key.first), Zero) &&
             assume(E, Arms[I]->Where, Key.second, Term(Key.first), Zero,
@@ -9908,8 +9934,7 @@ private:
             continue;
           }
           Tells = true;
-          State &E = Assumed.emplace_back();
-          E.Bounds = Arms[I]->Bounds;
+          State &E = Assumed.emplace_back(Arms[I]->facts());
           const Term Zero(llvm::APInt(ProofBits, 0));
           if (compare(E, Kind, Term(V), Zero) &&
               assume(E, Arms[I]->Where, Kind, Term(V), Zero,
@@ -11189,7 +11214,7 @@ private:
           if (Whole && searchLinear(St, R, Left - 1, Search))
             return true;
         }
-        if (M.degree() > 1 && !isName(V) && Shifted[V - 1] &&
+        if (M.degree() > 1 && !isName(V) && Shifted[V - 1] && current(St, V) &&
             meetsSource(L, V) && keepsRange(St, *Shifted[V - 1])) {
           const Shift &Sh = *Shifted[V - 1];
           const Numbered Sum{Arith::Add, Ctx.getPointerDiffType(), Term(Sh.K),
@@ -11209,7 +11234,7 @@ private:
       }
       if (M.degree() == 1) {
         const unsigned V = M.Of[0];
-        if (!isName(V) && Shifted[V - 1] &&
+        if (!isName(V) && Shifted[V - 1] && current(St, V) &&
             (exactProduct(St, Term(Shifted[V - 1]->Source)) ||
              !provesLE(St, Term(V), Term(Shifted[V - 1]->Source),
                        Shifted[V - 1]->K)) &&
@@ -11433,7 +11458,7 @@ private:
   /// let it wrap in its type.
   const Product *exactProduct(const State &St, const Term &T) const {
     const auto *V = std::get_if<unsigned>(&T);
-    if (!V || *V == Zero || isName(*V))
+    if (!V || *V == Zero || isName(*V) || !current(St, *V))
       return nullptr;
     if (const std::optional<Term> &From = Converted[*V - 1];
         From && !Products[*V - 1]) {
@@ -12025,7 +12050,8 @@ private:
                  !changes(Term(Entry.first)) && !changes(Entry.second);
         });
       };
-      return llvm::all_of(To->Cells,
+      return !To->Computed.test(From.Computed) &&
+             llvm::all_of(To->Cells,
                           [&](const auto &C) {
                             return impliesCell(C.first, C.second);
                           }) &&

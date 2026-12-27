@@ -169,3 +169,51 @@ int loop_of_three_past(const char *__counted_by(n) s, unsigned n) {
   }
   return odd != 0;
 }
+
+// The value stored in a branch is not one the other path has computed, so
+// nothing about it is kept where they meet, and the rest is still proven.
+struct queue {
+  int at, left, size;
+} _Invariant(0 <= left && at + left <= size); // expected-note 0+{{the invariant is written here}}
+int after_branch(struct queue *q) {
+  if (q->left > 0)
+    q->left--;
+  return 0;
+}
+int after_branch_past(struct queue *q) {
+  if (q->left > 0)
+    q->left -= 2; // expected-error {{cannot prove}} expected-note {{check the new value first}}
+  return 0;
+}
+
+// A register keeps the value of its last computation, or has none yet, where
+// the variable it was computed from has another value: after a loop that may
+// not run and after a branch that may not be taken.
+struct part {
+  int at, left;
+} _Invariant(0 <= at && 0 <= left && at + left <= 8);
+int after_loop_past(const char *__counted_by(8) p, struct part o) {
+  while (o.left > 0)
+    o.left--;
+  return p[o.at + o.left]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
+}
+int after_loop(const char *__counted_by(9) p, struct part o) {
+  while (o.left > 0)
+    o.left--;
+  return p[o.at + o.left];
+}
+int after_test_past(const char *__counted_by(8) p, struct part o) {
+  if (o.left > 0) {
+    o.left--;
+  }
+  return p[o.at + o.left]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
+}
+int other_branch_past(const char *__counted_by(9) p, struct part o) {
+  int sum = 0;
+  if (o.at < 1) {
+    sum += p[o.at + o.left - 1]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
+  } else {
+    o.at--;
+  }
+  return sum;
+}
