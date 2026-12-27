@@ -25,6 +25,7 @@
 #undef deflate
 #undef deflateEnd
 #undef deflateReset
+#undef deflateResetKeep
 #undef deflateParams
 #undef deflateTune
 #undef deflateBound
@@ -38,6 +39,7 @@ int deflateInit2_(z_streamp, int, int, int, int, int, const char *, int);
 int deflate(z_streamp, int);
 int deflateEnd(z_streamp);
 int deflateReset(z_streamp);
+int deflateResetKeep(z_streamp);
 int deflateParams(z_streamp, int, int);
 int deflateTune(z_streamp, int, int, int, int);
 uLong deflateBound(z_streamp, uLong);
@@ -53,6 +55,7 @@ typedef struct {
   int (*def)(z_streamp, int);
   int (*end)(z_streamp);
   int (*reset)(z_streamp);
+  int (*keep)(z_streamp);
   int (*params)(z_streamp, int, int);
   int (*tune)(z_streamp, int, int, int, int);
   uLong (*bound)(z_streamp, uLong);
@@ -63,10 +66,10 @@ typedef struct {
   int (*sethdr)(z_streamp, gz_headerp);
   int (*copy)(z_streamp, z_streamp);
 } api;
-static const api safe = {deflateInit2_, deflate, deflateEnd, deflateReset, deflateParams,
+static const api safe = {deflateInit2_, deflate, deflateEnd, deflateReset, deflateResetKeep, deflateParams,
                          deflateTune, deflateBound, deflatePending, deflatePrime,
                          deflateSetDictionary, deflateGetDictionary, deflateSetHeader, deflateCopy};
-static const api stock = {z_deflateInit2_, z_deflate, z_deflateEnd, z_deflateReset, z_deflateParams,
+static const api stock = {z_deflateInit2_, z_deflate, z_deflateEnd, z_deflateReset, z_deflateResetKeep, z_deflateParams,
                           z_deflateTune, z_deflateBound, z_deflatePending, z_deflatePrime,
                           z_deflateSetDictionary, z_deflateGetDictionary, z_deflateSetHeader,
                           z_deflateCopy};
@@ -278,6 +281,61 @@ static void t_copy(const api *a) {
   }
 }
 
+/* deflateResetKeep with input still in the window, then level 0: the new stream
+   holds only what is given after the reset. */
+static void t_keep(const api *a) {
+  for (int level = 1; level <= 9; level++)
+    for (unsigned n = 1; n < 70000; n = n * 3 + 1) {
+      z_stream z; memset(&z, 0, sizeof z);
+      z.zalloc = dirty_alloc; z.zfree = plain_free;
+      mixi(a->init2(&z, level, Z_DEFLATED, -15, 8, 0, ZLIB_VERSION, (int)sizeof z));
+      z.next_in = data; z.avail_in = 200; z.next_out = comp; z.avail_out = 300000;
+      mixi(a->def(&z, Z_NO_FLUSH));
+      unsigned char *start = z.next_out;
+      mixi(a->keep(&z)); mixi(a->params(&z, 0, 0));
+      z.next_in = data + 200; z.avail_in = n;
+      mixi(a->def(&z, Z_FINISH));
+      mix(start, (size_t)(z.next_out - start)); mixi(a->end(&z));
+    }
+}
+
+/* Random calls on one stream: input and output in small chunks with flushes,
+   deflateParams to any level and strategy, dictionaries, and deflateCopy at any
+   point, after which the copy goes on and the original is dropped. */
+static void t_random(const api *a) {
+  rs = 77;
+  for (int t = 0; t < 1500; t++) {
+    z_stream both[2], *z = both; memset(both, 0, sizeof both);
+    z->zalloc = dirty_alloc; z->zfree = plain_free;
+    int wbits = 9 + (int)(rnd() % 7), raw = rnd() % 3 == 0;
+    size_t at = rnd() % (BIG - 200000), left = rnd() % (t % 8 ? 30000 : 200000), cap = 600000;
+    mixi(a->init2(z, (int)(rnd() % 10), Z_DEFLATED, raw ? -wbits : wbits, 1 + (int)(rnd() % 9),
+                  (int)(rnd() % 5), ZLIB_VERSION, (int)sizeof *z));
+    unsigned step = 1 + rnd() % (rnd() % 2 ? 300 : 40000);
+    if (rnd() % 4 == 0) mixi(a->setdict(z, data + rnd() % 1000, rnd() % 70000));
+    z->next_in = data + at; z->next_out = comp; z->avail_out = 0;
+    int r = Z_OK;
+    for (int calls = 0; calls < 100000 && r != Z_STREAM_END; calls++) {
+      if (z->avail_in == 0) { unsigned n = 1 + rnd() % step; if (n > left) n = (unsigned)left; z->avail_in = n; left -= n; }
+      if (z->avail_out == 0) { unsigned n = 1 + rnd() % step; if (n > cap) n = (unsigned)cap; z->avail_out = n; cap -= n; }
+      unsigned what = rnd() % 40;
+      if (what == 0) {
+        mixi(a->params(z, (int)(rnd() % 10), (int)(rnd() % 5)));
+      } else if (what == 1) {
+        z_stream *c = z == both ? both + 1 : both;
+        mixi(a->copy(c, z)); mixi(a->end(z)); z = c;
+      } else if (what == 2 && raw) {
+        mixi(a->setdict(z, data + rnd() % 1000, rnd() % 40000));
+      }
+      r = a->def(z, left == 0 ? Z_FINISH : rnd() % 6 ? Z_NO_FLUSH : (int)(rnd() % 4));
+      mixi(r); mixi((long)z->avail_in); mixi((long)z->avail_out);
+      if (r == Z_STREAM_ERROR || cap == 0) break;
+    }
+    mixi((long)z->total_out); mix(comp, z->total_out);
+    mixi(a->end(z));
+  }
+}
+
 /* gzip headers: fields with and without the *_max sizes, an extra field and
    name longer than pending_buf (512 bytes at memLevel 1), header CRC, output
    1 to 7 bytes per call. Stock inflate reads the header back. */
@@ -388,17 +446,18 @@ int main(int argc, char **argv) {
   if (argc > 2 && !strcmp(argv[1], "trap")) return trap(argv[2]);
   if (argc > 2 && !strcmp(argv[1], "bench")) return bench(argv[2]);
   if (t_roundtrip()) return 1;
-  static void (*const tests[])(const api *) = {t_api, t_dict, t_copy, t_header};
-  static const char *const names[] = {"deflateParams and the rest", "dictionary", "deflateCopy", "gzip header"};
+  static const struct { void (*run)(const api *); const char *name; } tests[] = {
+      {t_api, "deflateParams and the rest"}, {t_dict, "dictionary"}, {t_copy, "deflateCopy"},
+      {t_keep, "deflateResetKeep"}, {t_random, "random calls"}, {t_header, "gzip header"}};
   int bad = 0;
-  for (int t = 0; t < 4; t++) {
+  for (size_t t = 0; t < sizeof tests / sizeof *tests; t++) {
     unsigned long long hs, hp;
-    h = 14695981039346656037ULL; tests[t](&stock); hs = h;
-    h = 14695981039346656037ULL; tests[t](&safe); hp = h;
-    if (hs != hp) { printf("deflate: %s differs from stock zlib\n", names[t]); bad = 1; }
+    h = 14695981039346656037ULL; tests[t].run(&stock); hs = h;
+    h = 14695981039346656037ULL; tests[t].run(&safe); hp = h;
+    if (hs != hp) { printf("deflate: %s differs from stock zlib\n", tests[t].name); bad = 1; }
   }
   if (!bad)
-    printf("deflate: %ld round trips, deflateParams, dictionary, deflateCopy, gzip header the same as stock zlib\n", trips);
+    printf("deflate: %ld round trips, deflateParams, dictionary, deflateCopy, deflateResetKeep, random calls, gzip header the same as stock zlib\n", trips);
   free(data); free(comp); free(back);
   return bad;
 }

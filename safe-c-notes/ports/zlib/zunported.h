@@ -13,12 +13,12 @@
 #pragma clang safe_c legacy
 
 ZEXTERN uLong ZEXPORT adler32(uLong adler, const Bytef *_Nullable __counted_by(len) buf,
-                                uInt len);
+                                uInt len) _Writes();
 ZEXTERN uLong ZEXPORT crc32(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
-                                uInt len);
+                                uInt len) _Writes();
 /* (deflate's gzip header CRC) */
 ZEXTERN uLong ZEXPORT crc32_z(uLong crc, const Bytef *_Nullable __counted_by(len) buf,
-                              z_size_t len);
+                              z_size_t len) _Writes();
 
 /* zutil.h's default allocator, for when the application gives none */
 #if defined(ZLIB_INTERNAL) && !defined(Z_SOLO)
