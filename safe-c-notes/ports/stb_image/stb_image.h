@@ -900,7 +900,8 @@ static int      stbi__png_info(stbi__context *s, stbi_info_res *res);
 
 #ifndef STBI_NO_BMP
 static int      stbi__bmp_test(stbi__context *s);
-static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, int *x, int *y, int *_Nullable comp, int req_comp, stbi__result_info *ri);
+static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, int *x, int *y, int *_Nullable comp, int req_comp, stbi__result_info *ri)
+   _Pre(0 <= req_comp && req_comp <= 4);
 static int      stbi__bmp_info(stbi__context *s, stbi_info_res *res);
 #endif
 
@@ -5685,7 +5686,7 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
    int flip_vertically, pad, target;
    int bytes_read_so_far;
    stbi__bmp_data info;
-   int height;
+   int height, w;
    STBI_NOTUSED(ri);
 
    info.all_a = 255;
@@ -5698,6 +5699,7 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
    }
 
    height = (int) info.y;
+   w = (int) info.x;
    flip_vertically = height > 0;
    if (height < 0) height = -height;
    s->img_x = info.x;
@@ -5749,13 +5751,14 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
       target = s->img_n; // if they want monochrome, we'll post-convert
 
    // sanity-check size
-   if (!stbi__mad3sizes_valid(target, s->img_x, s->img_y, 0))
+   if (!stbi__mad3sizes_valid(target, w, height, 0))
       return stbi__errpuc("too large", "Corrupt BMP");
 
-   out = stbi__malloc_mad3(target, s->img_x, s->img_y, 0);
+   out = stbi__malloc_mad3(target, w, height, 0);
    if (!out) return stbi__errpuc("outofmem", "Out of memory");
+   // (Safe C port: below, where a pixel goes is computed from its row and
+   // column, not counted up byte by byte)
    if (info.bpp < 16) {
-      int z=0;
       if (psize == 0 || psize > 256) { STBI_FREE(out); return stbi__errpuc("invalid", "Corrupt BMP"); }
       memset(pal, 0, sizeof(pal));
       for (i=0; i < psize; ++i) {
@@ -5772,15 +5775,17 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
       else { STBI_FREE(out); return stbi__errpuc("bad bpp", "Corrupt BMP"); }
       pad = (-width)&3;
       if (info.bpp == 1) {
-         for (j=0; j < (int) s->img_y; ++j) {
+         for (j=0; j < height; ++j) {
+            const unsigned row = (unsigned) target * w * j;
             int bit_offset = 7, v = stbi__get8(s);
-            for (i=0; i < (int) s->img_x; ++i) {
+            for (i=0; i < w; ++i) {
                int color = (v>>bit_offset)&0x1;
-               out[z++] = pal[color][0];
-               out[z++] = pal[color][1];
-               out[z++] = pal[color][2];
-               if (target == 4) out[z++] = 255;
-               if (i+1 == (int) s->img_x) break;
+               const unsigned z = row + (unsigned) i * target;
+               out[z+0] = pal[color][0];
+               out[z+1] = pal[color][1];
+               out[z+2] = pal[color][2];
+               if (target == 4) out[z+3] = 255;
+               if (i+1 == w) break;
                if((--bit_offset) < 0) {
                   bit_offset = 7;
                   v = stbi__get8(s);
@@ -5789,30 +5794,32 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
             stbi__skip(s, pad);
          }
       } else {
-         for (j=0; j < (int) s->img_y; ++j) {
-            for (i=0; i < (int) s->img_x; i += 2) {
+         for (j=0; j < height; ++j) {
+            const unsigned row = (unsigned) target * w * j;
+            for (i=0; i < w; ++i) {
+               unsigned z = row + (unsigned) i * target;
                int v=stbi__get8(s),v2=0;
                if (info.bpp == 4) {
                   v2 = v & 15;
                   v >>= 4;
                }
-               out[z++] = pal[v][0];
-               out[z++] = pal[v][1];
-               out[z++] = pal[v][2];
-               if (target == 4) out[z++] = 255;
-               if (i+1 == (int) s->img_x) break;
+               out[z+0] = pal[v][0];
+               out[z+1] = pal[v][1];
+               out[z+2] = pal[v][2];
+               if (target == 4) out[z+3] = 255;
+               if (++i == w) break;
+               z += target;
                v = (info.bpp == 8) ? stbi__get8(s) : v2;
-               out[z++] = pal[v][0];
-               out[z++] = pal[v][1];
-               out[z++] = pal[v][2];
-               if (target == 4) out[z++] = 255;
+               out[z+0] = pal[v][0];
+               out[z+1] = pal[v][1];
+               out[z+2] = pal[v][2];
+               if (target == 4) out[z+3] = 255;
             }
             stbi__skip(s, pad);
          }
       }
    } else {
       int rshift=0,gshift=0,bshift=0,ashift=0,rcount=0,gcount=0,bcount=0,acount=0;
-      int z = 0;
       int easy=0;
       stbi_uc alpha_override=0;
       // psize is 0, already skipped to line data above
@@ -5839,29 +5846,31 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
          ashift = stbi__high_bit(ma)-7; acount = stbi__bitcount(ma);
          if (rcount > 8 || gcount > 8 || bcount > 8 || acount > 8) { STBI_FREE(out); return stbi__errpuc("bad masks", "Corrupt BMP"); }
       }
-      for (j=0; j < (int) s->img_y; ++j) {
+      for (j=0; j < height; ++j) {
+         const unsigned row = (unsigned) target * w * j;
          if (easy) {
-            for (i=0; i < (int) s->img_x; ++i) {
+            for (i=0; i < w; ++i) {
+               const unsigned z = row + (unsigned) i * target;
                unsigned char a;
                out[z+2] = stbi__get8(s);
                out[z+1] = stbi__get8(s);
                out[z+0] = stbi__get8(s);
-               z += 3;
                a = (easy == 2 ? (stbi__get8(s) | alpha_override) : 255);
                all_a |= a;
-               if (target == 4) out[z++] = a;
+               if (target == 4) out[z+3] = a;
             }
          } else {
             int bpp = info.bpp;
-            for (i=0; i < (int) s->img_x; ++i) {
+            for (i=0; i < w; ++i) {
+               const unsigned z = row + (unsigned) i * target;
                stbi__uint32 v = (bpp == 16 ? (stbi__uint32) stbi__get16le(s) : stbi__get32le(s));
                unsigned int a;
-               out[z++] = STBI__BYTECAST(stbi__shiftsigned(v & mr, rshift, rcount));
-               out[z++] = STBI__BYTECAST(stbi__shiftsigned(v & mg, gshift, gcount));
-               out[z++] = STBI__BYTECAST(stbi__shiftsigned(v & mb, bshift, bcount));
+               out[z+0] = STBI__BYTECAST(stbi__shiftsigned(v & mr, rshift, rcount));
+               out[z+1] = STBI__BYTECAST(stbi__shiftsigned(v & mg, gshift, gcount));
+               out[z+2] = STBI__BYTECAST(stbi__shiftsigned(v & mb, bshift, bcount));
                a = (ma ? stbi__shiftsigned(v & ma, ashift, acount) : 255);
                all_a |= a;
-               if (target == 4) out[z++] = STBI__BYTECAST(a);
+               if (target == 4) out[z+3] = STBI__BYTECAST(a);
             }
          }
          stbi__skip(s, pad);
@@ -5870,14 +5879,14 @@ static stbi_uc *_Owned _Nullable __indexable stbi__bmp_load(stbi__context *s, in
 
    // if alpha channel is all 0s, replace with all 255s
    if (target == 4 && all_a == 0)
-      for (i=4*s->img_x*s->img_y-1; i >= 0; i -= 4)
+      for (i=4*w*height-1; i >= 0; i -= 4)
          out[i] = 255;
 
    if (flip_vertically)
-      stbi__vertical_flip(out, s->img_x, s->img_y, target);
+      stbi__vertical_flip(out, w, height, target);
 
    if (req_comp && req_comp != target) {
-      out = stbi__convert_format(out, target, req_comp, s->img_x, s->img_y);
+      out = stbi__convert_format(out, target, req_comp, w, height);
       if (out == NULL) return out; // stbi__convert_format frees input on failure
    }
 
