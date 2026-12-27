@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (190; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (189; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -182,9 +182,9 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `const-end` | %0 would set a pointer that can write to text that must not change; pass NULL for the end, and use 'str_int' (text.h) to know where a number ends |
 | `constructor-needs-unsafe` | a '%0' function runs before or after 'main', in an order the linker picks, so it can run before the program's startup checks (that every struct the files pass between them has one definition); mark it '__unsafe', or call it from 'main' |
 | `contract-big` | '%0' is too large for a contract |
-| `contract-cond` | '%0' cannot be in %select{a '_Pre'\|a '_Post'\|an '_Invariant'\|a loop's '_Invariant'}1: it compares integer %select{parameters and\|parameters, 'return' and\|fields of the struct and\|locals, parameters and fields reached from them, and}1 constants, added or subtracted, joined by '&&' |
+| `contract-cond` | '%0' cannot be in %select{a '_Pre'\|a '_Post'\|an '_Invariant'\|a loop's '_Invariant'}1: it compares integer %select{parameters, '*p' or 'p->f' of a parameter 'p', and\|parameters, '*p' or 'p->f' of a parameter 'p', 'return' and\|fields of the struct and\|locals, parameters and fields reached from them, and}1 constants, added, subtracted or times a constant, joined by '&&' |
 | `contract-each` | '%0' bounds every element of '%1', so it may be compared only with integer constants |
-| `contract-field` | '%0' cannot be in an '_Invariant': %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads\|it is a flexible array member, whose length the struct does not fix}1 |
+| `contract-field` | '%0' cannot be in %select{a '_Pre'\|a '_Post'\|an '_Invariant'\|an '_Invariant'}1: %select{it is a bit-field, which wraps when written\|it is volatile or atomic, so it can change between reads\|it is a flexible array member, whose length the struct does not fix\|it is held under a lock, so another thread can change it once the lock is released\|its pointer may be null}2 |
 | `contract-late` | %0 gets a contract after it is used or defined; what was checked before here did not use it; put it on a declaration before the first use |
 | `contract-loop` | Safe C cannot prove '%0' on each arrival at this _Invariant: the first from the code before the loop, each other from the invariant and the pass before it |
 | `contract-loop-pass` | every pass of a loop goes through its _Invariant: %select{this 'continue' skips it\|a 'goto' to this label could skip it}0 |
@@ -196,7 +196,6 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `contract-pre-convert` | this function has a _Pre, which a call through the converted pointer would not prove; call it directly, or declare the pointer with the same _Pre and _Post |
 | `contract-pre-unnamed` | Safe C cannot prove '%0', which the type of the called pointer requires of every caller |
 | `contract-return-type` | 'return' in a _Post names the result of %0, which is not an integer |
-| `contract-shape` | each comparison in a '%select{_Pre\|_Post\|_Invariant\|_Invariant}0' may relate at most two %select{parameters\|values\|fields\|values}0, each used once, and constants (as in 'off + 4 <= n') |
 | `contract-target` | _Pre and _Post apply to a function or a pointer to a function |
 | `contract-terminated` | _Terminated takes a parameter or 'return' that points to bytes |
 | `contract-type` | '%0' is not an integer: contracts compare integers |

@@ -6,7 +6,9 @@ checks, and each of its functions runs with many inputs. A bounds check that
 stops a run on a line where the prover accepted every check is a finding: a
 wrong proof. A crash of the compiler is a finding too. The refused accesses are
 then taken out, and the rest is tested once more: a run stops at its first bad
-access, so the first test seldom reaches the end of a function.
+access, so the first test seldom reaches the end of a function. A call or a
+write that breaks a condition is an error in both builds, so it is taken out
+first.
 
 Usage: bounds-fuzz.py [first seed] [last seed] [shape ...]
 CLANG names the compiler, JOBS the programs run at once, KEEP a directory that
@@ -26,9 +28,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 CLANG = os.environ.get("CLANG", str(HERE / "../../build.noindex/bin/clang"))
 FUNCTIONS = 40
 INPUTS = 40
-ACCESS = re.compile(r"^(if|for|\{|\*|x \+=|s =|set|[pqtbeahzuv]\[|[pqt]->).*;$")
+CONTRACTS = 8
+ACCESS = re.compile(r"^(if|_Invariant|for|\{|\*|x \+=|s =|set|[pqtbeahzuv]\[|[epqt]->).*;$")
 
-Shape = collections.namedtuple("Shape", "declarations setup rules")
+Shape = collections.namedtuple(
+    "Shape", "declarations setup rules parameters arguments",
+    defaults=("void", ""))
 Result = collections.namedtuple("Result", "findings accepted stops timeouts")
 
 FLOW = {
@@ -848,6 +853,176 @@ int *s = b;""", {
                "if ({held#1} >= 0 && {held#1} < 4) { {assign} b[{held#1}] = 1; }"],
 })
 
+SHAPES["conditions"] = Shape("""typedef __SIZE_TYPE__ size;
+struct V { unsigned a, k; };
+struct W { unsigned at, left, end; } _Invariant(at + left <= end && end <= 8);
+struct X { int lo, by; size top; } _Invariant(2 * lo + by < top && top <= 8 && lo >= 0);
+static void set_sum(short *__counted_by(n) p, unsigned n, unsigned i, unsigned k) _Pre(i + k < n) {
+  p[i + k] = 1;
+  p[i] = 1;
+}
+static void set_int(short *__counted_by(n) p, int n, int i, int k) _Pre(i + 2 * k < n) _Pre(i >= 0 && k >= -1) {
+  p[i] = 1;
+  if (k >= 0) p[i + 2 * k] = 1;
+}
+static void set_less(short *__counted_by(n) p, size n, size i, unsigned k) _Pre(i - k < n) {
+  if (i >= k) p[i - k] = 1;
+}
+static void set_at(short *__counted_by(n) p, unsigned n, const unsigned *i) _Pre(*i < n) {
+  p[*i] = 1;
+}
+static void set_field(short *__counted_by(n) p, unsigned n, struct V *v, unsigned k) _Pre(v->a + k <= n) _Pre(k >= 1)
+    _Post(v->a <= n) {
+  short x = p[v->a];
+  x = p[v->a + k - 1];
+  (void)x;
+  v->a += k;
+}
+static void set_zero(struct V *v, unsigned *i) _Post(v->a == 0) { *i = 3; v->a = 0; }
+static unsigned get(struct V *v, unsigned n) _Post(return == 0 || v->a + return <= n) {
+  if (v->a >= n) return 0;
+  v->k = 1;
+  return n - v->a;
+}
+static int fits(const unsigned *i, unsigned k, unsigned n) _Post(return == 0 || *i + k < n) {
+  if (k >= n || *i >= n - k) return 0;
+  return 1;
+}
+static void change(unsigned *i) { *i += 1; }""", """short p[8] = {0};
+unsigned n = 8, i = {far}, j = {far};
+size k = {far};
+int c = {far}, d = {far};
+struct V v = {0, 1}, o = {1, 2}, *q = {pick};
+struct W w = {0, 0, 8}, *t = &w;
+struct X x = {0, 0, 8}, *e = &x;
+unsigned *r = {place};""", {
+    "far": ["input()", "input()", "{small}", "0xffffffffu", "0x80000000u", "0x7fffffff"],
+    "small": ["0", "1", "2", "3", "7"],
+    "pick": ["&v", "&v", "(go(0) ? &v : &o)", "&o"],
+    "place": ["&i", "&i", "&j", "&v.a", "&o.k", "(go(0) ? &i : &j)", "&q->a"],
+    "u": ["i", "j", "k", "v.a", "q->a", "q->k", "*r", "t->at", "t->left"],
+    "s": ["c", "d", "e->lo", "e->by"],
+    "body": ["{stmt}\n" * m for m in (4, 5, 6, 7)],
+    "assign": ["{put}", "{put}", "{put}", "{ {guard} }", "change({place});", "touch(&c);", "r = {place};",
+               "q = {pick};"],
+    "put": ["i = {small};", "j = {u};", "i = {u} + {u};", "i = {u} - {u};", "k = {u};", "v.a = {u};", "q->k = {u};",
+            "*r = {small};", "c = {small};", "d = c - 1;", "c += d;", "i++;", "j--;", "*r += {u};", "i = 8 - j;"],
+    "cond": ["{u#1} + {u#2} < n", "{u#1} < n && {u#2} < n - {u#1}", "{u#1} <= t->left", "{u} < 8", "{u} == {small}",
+             "{s} >= 0 && {s} < 4", "{u} > {u}", "fits({place}, {u}, n)", "c + 2 * d < 8", "c >= 0 && d >= 0",
+             "{u#1} >= 1 && {u#1} <= n - q->a && q->a <= n"],
+    "guard": ["if ({cond}) { {put} } else { {put} }", "if (!({cond})) goto out;", "if (!({cond})) goto out;",
+              "if (!({cond})) goto out;"],
+    "access": ["set_sum(p, n, {u}, {u});", "set_sum(p, 8, {u}, {small});", "set_int(p, 8, {s}, {s});",
+               "set_less(p, 8, {u}, i);", "set_at(p, 8, {place});", "set_field(p, 8, {pick}, {u});",
+               "set_zero({pick}, {place}); p[{u}] = 1;", "set_zero(q, {place});",
+               "if (get(q, 8)) p[q->a] = 1;", "{ unsigned m = get(q, 8); {put} if (m) p[q->a + m - 1] = 1; }",
+               "if (fits({place}, {u#1}, 8)) p[{u} + {u#1}] = 1;", "p[{u}] = 1;", "p[{u} + {u}] = 1;",
+               "p[t->at + t->left - 1] = 1;", "if (t->left) p[t->at] = 1;", "p[2 * e->lo + {small}] = 1;",
+               "if (e->by >= 0) p[2 * e->lo + e->by] = 1;", "p[e->lo] = 1;",
+               "t->left -= {u};", "t->at += {u};", "{ {guard} t->left = t->left - {u#1}; t->at = t->at + {u#1}; }",
+               "if ({u#1} <= t->left) { t->left -= {u#1}; {put} t->at += {u#1}; }", "t->left = t->end - t->at;",
+               "t->at = {small};", "e->by = {s};", "e->lo = {s};", "if (e->by >= 2) { e->by -= 2; e->lo++; }",
+               "e->by = -3; e->lo = {small};", "e->lo += {small};"],
+    "compound": ["{ unsigned a = 0, l = n; while (l && ++fuel < 40) {\n_Invariant(a + l <= n);\n{stmt}\n"
+                 "p[a] = 1;\na += {step#1}; l -= {step#1};\n} }",
+                 "{ {guard} {access} }", "while ({cond} && ++fuel < 40) {\n{stmt}\n{stmt}\n}",
+                 "if ({cond}) {\n{access}\n{stmt}\n}"],
+    "step": ["1", "1", "2", "i"],
+})
+
+SHAPES["room"] = Shape("""struct G { int used, cap; } _Invariant(0 <= used && 0 <= cap && cap <= 8);
+struct H { unsigned used, cap; };
+static int more(struct G *g, int n) _Post(return == 0 || g->used + n <= g->cap) {
+  if (n < 0 || n > 8 || go(0)) return 0;
+  if (g->used > 8 - n) g->used = 8 - n;
+  g->cap = 8;
+  return 1;
+}
+static int has(struct G *g, int n) _Post(return == 0 || g->used + n <= g->cap) {
+  return n <= g->cap - g->used;
+}
+static int nearly(struct G *g, int n) _Post(return == 0 || g->used + n <= g->cap + 1) {
+  return n <= g->cap - g->used + 1;
+}
+static int more_of(struct H *h, unsigned n) _Post(return == 0 || h->used + n <= h->cap && h->cap <= 8) {
+  if (n > 8 || go(0)) return 0;
+  h->used = 0;
+  h->cap = n;
+  return 1;
+}""", """short p[8] = {0};
+struct G g = {0, 8}, f = {3, 4}, *q = {pick};
+struct H h = {0, 8}, *t = &h;
+int at = {far}, n = {far}, m = {far};
+unsigned a = {far}, k = {far}, l = {far};
+if (n < 1 || at < 0) goto out;""", {
+    "far": ["input()", "{small}", "{small}", "0x7fffffff"],
+    "small": ["0", "1", "2", "3", "7", "8"],
+    "pick": ["&g", "&g", "(go(0) ? &g : &f)"],
+    "s": ["at", "at", "n", "m", "q->used", "g.used"],
+    "u": ["a", "a", "k", "l", "t->used"],
+    "body": ["{stmt}\n" * m for m in (3, 4, 5)],
+    "assign": ["{put}", "{put}", "{grow}", "{growu}", "q = {pick};"],
+    "put": ["at = q->used;", "n = m;", "m = n;", "m = at;", "at += n;", "if ({s#1} >= 0) q->used = {s#1};", "a = t->used;",
+            "t->used = {u};", "l = k;", "k = {small};", "n = {small};", "at--;", "a++;",
+            "if ({s#1} >= 0 && {s#1} <= 8) q->cap = {s#1};"],
+    "cond": ["go(0)", "go(0)", "{s} < {s}", "{u} < {u}", "at >= 0 && n >= 1", "{s} == {small}", "a <= t->cap && t->cap <= 8"],
+    "count": ["n", "n", "n", "m", "{small}"],
+    "less": ["{count#1} > q->cap - at", "{count#1} > q->cap - at", "at > q->cap - {count#1}", "{count#1} > q->cap - at + 1",
+             "go(0)", "at + 1 > q->cap", "{count#1} > g.cap - at"],
+    "sync": ["at = q->used;", "at = q->used;", "at = q->used;", "at = g.used;", ""],
+    "fail": ["goto out;", "goto out;", "goto out;", "n = 1;", "{ at = 0; n = 1; }"],
+    "grow": ["{ int c = {count#1}; if (c > q->cap - at) { q->used = at; if (!more(q, c)) {fail} {sync} } {put} "
+             "if (c >= 1) { {access} p[at + c - 1] = 1; } }",
+             "if ({less}) { q->used = at; if (!more(q, {count#1})) {fail} {sync} }",
+             "if ({less}) { {put} if (!more({pick}, {count#1})) {fail} {sync} } else { {put} }",
+             "if (go(0)) { if (!more(q, n)) goto out; at = q->used; } else if (n > q->cap - at) goto out;",
+             "if (go(0)) { if (!more(q, n)) goto out; at = q->used; } else { if (!more(&f, n)) goto out; at = f.used; {put} }"],
+    "tell": ["has", "has", "nearly"],
+    "ask": ["if (!{tell}(q, {count#1})) if (!more(q, {count#1})) goto out;",
+            "if (!{tell}(q, {count#1})) { {put} if (!more(q, {count#1})) goto out; }",
+            "if (!{tell}(q, {count#1})) { if (!more(q, {count#1})) goto out; } else { {put} }"],
+    "growu": ["if (t->cap > 8 || a > t->cap || k > t->cap - a) { if (!more_of(t, k)) {fail} a = t->used; }",
+              "if (t->cap > 8 || k > t->cap - a) { if (!more_of(t, k)) {fail} a = t->used; {put} }",
+              "if (a >= t->cap || k > t->cap - a) { if (!more_of(t, k)) {fail} a = t->used; } else if (t->cap > 8) goto out;"],
+    "access": ["if (n >= 1) { {ask} p[q->used + n - 1] = 1; }", "if (m >= 1) { {ask} p[q->used + m - 1] = 1; }",
+               "{grow} p[at + n - 1] = 1;", "{grow} p[at] = 1;", "{grow} p[at + n] = 1;", "{grow} p[q->used] = 1;",
+               "{growu} if (k) p[a + k - 1] = 1;", "{growu} p[a + k] = 1;", "{growu} if (k > 1) p[a + 1] = 1;",
+               "p[at + n - 1] = 1;", "if (k) p[a + k - 1] = 1;", "if (m >= 1) p[at + m - 1] = 1;"],
+})
+
+
+
+SHAPES["callers"] = Shape("""struct V { int a, k; };
+static int cells[2];
+static struct V pair;
+static void put(int *p, int v) _Writes(p) { *p = v; }
+static int *same(int *p) _Writes() { return p; }""", """short p[8] = {0};
+int x = {small}, y = {small}, n = {small};
+struct V o = {0, 1};
+struct V *w = {pair};
+int *r = {local}, *q = {any};
+if (go(0)) *at = {small};
+if (go(0)) *to = {small};""", {
+    "small": ["0", "1", "3", "7", "8", "input()"],
+    "local": ["&x", "&x", "&y", "&o.a", "&o.k"],
+    "any": ["at", "to", "{local}", "(go(0) ? at : {local})", "(go(0) ? to : {local})", "&v->a", "&w->a",
+            "same({local})", "same({local})"],
+    "pair": ["v", "&o", "(go(0) ? v : &o)"],
+    "outer": ["*at", "*at", "*to", "v->a", "v->k"],
+    "read": ["{outer}", "{outer}", "{outer}", "*q", "w->a", "x", "n"],
+    "body": ["{stmt}\n" * m for m in (5, 6, 7, 8)],
+    "assign": ["{put}", "{put}", "{put}", "{put}", "if (!({cond})) goto out;", "if (!({cond})) goto out;",
+               "q = {any};", "r = {local};", "w = {pair};"],
+    "put": ["x = {small};", "y = {read};", "*r = {small};", "*r = {read};", "o.a = {small};", "touch(r);", "put(r, {small});",
+            "put(&x, {read});", "*q = {small};", "put({any}, {small});", "*at = {small};", "v->a = {small};", "w->k = {small};",
+            "n = {read};", "touch({any});", "o = (struct V){{small}, {small}};", "*w = (struct V){{small}, 1};"],
+    "cond": ["{read#1} >= 0 && {read#1} < 8", "{outer#1} >= 0 && {outer#1} < 8", "{read} < {read}", "{read} == {small}"],
+    "access": ["p[{outer}] = 1;", "p[{outer}] = 1;", "p[{read}] = 1;", "p[n] = 1;",
+               "if ({outer#1} >= 0 && {outer#1} < 8) { {put} p[{outer#1}] = 1; }",
+               "if ({read#1} >= 0 && {read#1} < 8) { {put} {put} p[{read#1}] = 1; }"],
+}, "int *at, int *to, struct V *v",
+    "&cells[0], go(0) ? &cells[0] : go(0) ? &pair.a : &cells[1], &pair")
+
 
 def expand(text, rules, rng, depth=0):
     chosen = {}
@@ -870,10 +1045,10 @@ def expand(text, rules, rng, depth=0):
 
 def program(shape, seed):
     rng = random.Random(f"{shape} {seed}")
-    declarations, setup, rules = SHAPES[shape]
+    declarations, setup, rules, parameters, arguments = SHAPES[shape]
     rules = {**FLOW, **rules}
     functions = [
-        f"static void f{i}(void) {{\n{expand(setup, rules, rng)}\nint fuel = 0;\n"
+        f"static void f{i}({parameters}) {{\n{expand(setup, rules, rng)}\nint fuel = 0;\n"
         f"{expand('{body}', rules, rng)}goto out;\nout:;\n}}"
         for i in range(FUNCTIONS)
     ]
@@ -883,7 +1058,7 @@ def program(shape, seed):
         declarations, *functions,
         "void run(int function);", "void run(int function) {",
         "switch (function) {",
-        *[f"case {i}: f{i}(); break;" for i in range(FUNCTIONS)], "}", "}", ""])
+        *[f"case {i}: f{i}({arguments}); break;" for i in range(FUNCTIONS)], "}", "}", ""])
 
 
 def run(command, seconds):
@@ -897,7 +1072,13 @@ def rejected_lines(output, source):
             re.findall(re.escape(source) + r":(\d+):\d+: error: ", output)}
 
 
-def test(name, text, work, sdk):
+def without(text, lines):
+    return "\n".join(";" if n in lines and ACCESS.search(line + ";")
+                     and line.count("{") == line.count("}") else line
+                     for n, line in enumerate(text.split("\n"), 1))
+
+
+def test(name, text, work, sdk, contracts=CONTRACTS):
     source = str(work / f"{name}.c")
     pathlib.Path(source).write_text(text)
     common = [CLANG, "-isysroot", sdk, "-w", "-fsafe-c",
@@ -907,11 +1088,14 @@ def test(name, text, work, sdk):
         return Result([f"{name}: the compiler crashed"], 0, 0, 0), text
     rejected = rejected_lines(checked.stderr, source)
     binary = str(work / name)
-    built = run(common + ["-g", source,
+    built = run(common + ["-ferror-limit=0", "-g", source,
                           str(work / "runtime.o"), "-o", binary], 300)
     errors = [e for e in built.stderr.split("\n") if " error: " in e]
-    if errors and all(e.endswith("[SC0053]") for e in errors):
-        return Result([], 0, 0, 0), text
+    if errors and all(e.endswith("[SC0053]") or "'set" in e for e in errors):
+        less = without(text, rejected_lines(built.stderr, source))
+        if contracts == 0 or less == text:
+            return Result([], 0, 0, 0), text
+        return test(name, less, work, sdk, contracts - 1)
     if built.returncode:
         raise RuntimeError(f"{name} does not build:\n{built.stderr[:2000]}")
     ran = run([binary, str(FUNCTIONS), str(INPUTS)], 600)
@@ -939,10 +1123,8 @@ def test(name, text, work, sdk):
         if n not in rejected]
     accepted = sum(bool(ACCESS.search(line)) and n not in rejected
                    for n, line in enumerate(lines, 1))
-    kept = "\n".join(";" if n in rejected and ACCESS.search(line) else line
-                     for n, line in enumerate(lines, 1))
     return Result(findings, accepted, len(stops),
-                  ran.stdout.count("timeout f")), kept
+                  ran.stdout.count("timeout f")), without(text, rejected)
 
 
 def test_twice(shape, seed, work, sdk):

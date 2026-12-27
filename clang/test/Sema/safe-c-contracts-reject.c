@@ -150,7 +150,7 @@ int main(int argc, char **argv) _Pre(argc > 0); // expected-error {{'main' canno
 int g;
 int bad1(int a, int b) _Pre(a * b < 10);       // expected-error {{'a * b' cannot be in a '_Pre'}}
 int bad2(int a) _Pre(a < g);                   // expected-error {{'g' cannot be in a '_Pre'}}
-int bad3(int a, int b, int c) _Pre(a + b < c); // expected-error {{each comparison in a '_Pre' may relate at most two parameters}}
+int bad3(int a, int b, int c) _Pre(a + b / c < 4); // expected-error {{'b / c' cannot be in a '_Pre'}}
 int bad4(int a) _Pre(a < 1 || a > 5);          // expected-error {{cannot be in a '_Pre'}}
 int bad5(int *p) _Pre(p != 0);                 // expected-error {{'p' is not an integer}}
 int bad6(int a) _Pre(1 < 2);                   // expected-error {{this comparison names no parameter}}
@@ -163,7 +163,7 @@ struct bf {
 
 // A constant product, quotient, shift or bit operation counts as its value.
 struct sized { int n; } _Invariant(0 <= n && n < 2 * 4 + (16 >> 2) - 8 / 2); // expected-note {{the invariant is written here}}
-struct scaled { int n, m; } _Invariant(0 <= n && n < 2 * m); // expected-error {{'2 * m' cannot be in an '_Invariant'}}
+struct scaled { int n, m; } _Invariant(0 <= n && n < n * m); // expected-error {{'n * m' cannot be in an '_Invariant'}}
 struct divided { int n; } _Invariant(0 <= n && n < 8 / 0); // expected-error {{'8 / 0' cannot be in an '_Invariant'}} expected-warning 0+ {{division by zero}}
 int sized_make(void) {
   struct sized s = {7}, t = {8}; // expected-error {{Safe C cannot prove '8 < 2 * 4 + (16 >> 2) - 8 / 2' for this initializer}}
@@ -204,7 +204,7 @@ union holds {
 
 // _Terminated names a pointer to bytes.
 int wide_terminated(int *__counted_by(n) b, size_t n) _Pre(_Terminated(b)); // expected-error {{_Terminated takes a parameter or 'return' that points to bytes}} \
-    // expected-error {{'_Terminated(b)' cannot be in a '_Pre': it compares integer parameters and constants, added or subtracted, joined by '&&'}}
+    // expected-error {{'_Terminated(b)' cannot be in a '_Pre': it compares integer parameters, '*p' or 'p->f' of a parameter 'p', and constants, added, subtracted or times a constant, joined by '&&'}}
 static _Thread_local char shared_text[16];
 int global_terminated(void) _Post(_Terminated(shared_text)) { // expected-error {{'shared_text' cannot be in a '_Post'}}
   shared_text[15] = 0;

@@ -114,7 +114,7 @@ int (*fp)(const int *__counted_by(n), int n, int) = get; // expected-error {{thi
 int g;
 void c1(int a, int b) _Pre(a * b < 4);         // expected-error {{'a * b' cannot be in a '_Pre'}}
 void c2(int a) _Pre(a < g);                    // expected-error {{'g' cannot be in a '_Pre'}}
-void c3(int a, int b, int c) _Pre(a + b < c);  // expected-error {{may relate at most two parameters}}
+void c3(int a, int b, int c) _Pre(a + b * c < 4); // expected-error {{'b * c' cannot be in a '_Pre'}}
 void c4(int a, int b) _Pre(a < 1 || b < 1);    // expected-error {{cannot be in a '_Pre'}}
 void c5(int *_Nullable p) _Pre(p != 0);        // expected-error {{'p' is not an integer}}
 void c6(int a) _Pre(1 < 2);                    // expected-error {{this comparison names no parameter}}
