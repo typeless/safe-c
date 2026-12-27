@@ -1842,7 +1842,7 @@ ZEXTERN uLong ZEXPORT adler32(uLong adler, const Bytef *_Nullable __counted_by(l
 
 ZEXTERN uLong ZEXPORT adler32_z(uLong adler,
                                 const Bytef *_Nullable __counted_by(len) buf,
-                                z_size_t len);
+                                z_size_t len) _Writes();
 /*
      Same as adler32(), but with a size_t length.  Note that a long is 32 bits
    on Windows.
