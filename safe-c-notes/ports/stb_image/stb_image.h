@@ -1955,8 +1955,12 @@ typedef struct
 } stbi__jpeg_scan;
 
 typedef void stbi__idct_kernel(stbi_uc *__indexable out, int out_stride, short data[64]);
-typedef void stbi__ycbcr_kernel(stbi_uc *__indexable out, const stbi_uc *__indexable y, const stbi_uc *__indexable pcb, const stbi_uc *__indexable pcr, int count, int step);
-typedef void stbi__resample_kernel(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs);
+// (Safe C port: the rows have their sizes; a pixel is written as 4 bytes, so
+// with step 3 the last one takes a byte more)
+typedef void (*stbi__ycbcr_kernel)(stbi_uc *__counted_by(count*step + 1) out, const stbi_uc *__counted_by(count) y, const stbi_uc *__counted_by(count) pcb, const stbi_uc *__counted_by(count) pcr, int count, int step)
+   _Pre(0 <= count && count <= STBI_MAX_DIMENSIONS && 3 <= step && step <= 4);
+typedef void (*stbi__resample_kernel)(stbi_uc *__counted_by(w*hs) out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
+   _Pre(1 <= w && w <= STBI_MAX_DIMENSIONS && 1 <= hs && hs <= 4);
 
 typedef struct
 {
@@ -1981,8 +1985,10 @@ typedef struct
       int x,y,w2,h2;
       // Safe C port: the planes own their memory, and each pointer carries its
       // bounds (no 16-byte alignment: that was for the SIMD kernels)
-      stbi_uc *_Owned _Nullable __indexable data;
-      stbi_uc *_Owned _Nullable __indexable linebuf;
+      stbi_uc *_Owned _Nullable __counted_by_or_null(size) data;
+      int size; // (Safe C port: w2*h2)
+      stbi_uc *_Owned _Nullable __counted_by_or_null(line_n) linebuf;
+      int line_n;
       short   *_Owned _Nullable __indexable coeff;   // progressive only
       int      coeff_w, coeff_h; // number of 8x8 coefficient blocks
    } _Invariant(0 <= tq && tq <= 3 && 0 <= hd && hd <= 3 && 0 <= ha && ha <= 3) img_comp[4];
@@ -2000,8 +2006,8 @@ typedef struct
 
 // kernels
    stbi__idct_kernel *idct_block_kernel;
-   stbi__ycbcr_kernel *YCbCr_to_RGB_kernel;
-   stbi__resample_kernel *resample_row_hv_2_kernel;
+   stbi__ycbcr_kernel YCbCr_to_RGB_kernel;
+   stbi__resample_kernel resample_row_hv_2_kernel;
 } _Invariant(scan_n <= 4 && 0 <= order[] && order[] <= 3) stbi__jpeg;
 
 static int stbi__build_huffman(stbi__huffman *h, const int *__counted_by(16) count)
@@ -3373,6 +3379,7 @@ static int stbi__process_frame_header(stbi__context *s, stbi__jpeg *z, int scan)
       if (plane == NULL)
          return stbi__free_jpeg_components(z, stbi__err("outofmem", "Out of memory"));
       c->data = plane;
+      c->size = c->w2 * c->h2;
       if (z->progressive) {
          short *_Owned _Nullable __indexable coeff = NULL;
          // w2, h2 are multiples of 8 (see above)
@@ -3488,11 +3495,12 @@ static int stbi__decode_jpeg_image(stbi__context *s, stbi__jpeg *j)
 // Safe C port: a resampler writes its row into out and returns nothing
 // (returning in_near or out was a pointer that could be either); a component
 // that needs no resampling has none, and its row is read from its plane
-typedef stbi__resample_kernel *resample_row_func;
+typedef stbi__resample_kernel resample_row_func;
 
 #define stbi__div4(x) ((stbi_uc) ((x) >> 2))
 
-static void stbi__resample_row_v_2(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_v_2(stbi_uc *__counted_by(w*hs) out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
+   _Pre(1 <= w && w <= STBI_MAX_DIMENSIONS && 1 <= hs && hs <= 4)
 {
    // need to generate two samples vertically for every one in input
    int i;
@@ -3502,44 +3510,44 @@ static void stbi__resample_row_v_2(stbi_uc *__indexable out, const stbi_uc *__in
    return;
 }
 
-static void stbi__resample_row_h_2(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_h_2(stbi_uc *__counted_by(w*hs) out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
+   _Pre(1 <= w && w <= STBI_MAX_DIMENSIONS && 1 <= hs && hs <= 4)
 {
    // need to generate two samples horizontally for every one in input
    int i;
-   const stbi_uc *__indexable input = in_near;
 
+   if (hs < 2) return; // (Safe C port: never; it is 2)
    if (w == 1) {
       // if only one sample, can't do any interpolation
-      out[0] = out[1] = input[0];
+      out[0] = out[1] = in_near[0];
       return;
    }
 
-   out[0] = input[0];
-   out[1] = stbi__div4(input[0]*3 + input[1] + 2);
+   out[0] = in_near[0];
+   out[1] = stbi__div4(in_near[0]*3 + in_near[1] + 2);
    for (i=1; i < w-1; ++i) {
-      int n = 3*input[i]+2;
-      out[i*2+0] = stbi__div4(n+input[i-1]);
-      out[i*2+1] = stbi__div4(n+input[i+1]);
+      int n = 3*in_near[i]+2;
+      out[i*2+0] = stbi__div4(n+in_near[i-1]);
+      out[i*2+1] = stbi__div4(n+in_near[i+1]);
    }
-   out[i*2+0] = stbi__div4(input[w-2]*3 + input[w-1] + 2);
-   out[i*2+1] = input[w-1];
+   out[i*2+0] = stbi__div4(in_near[w-2]*3 + in_near[w-1] + 2);
+   out[i*2+1] = in_near[w-1];
 
    STBI_NOTUSED(in_far);
-   STBI_NOTUSED(hs);
 
    return;
 }
 
 #define stbi__div16(x) ((stbi_uc) ((x) >> 4))
 
-static void stbi__resample_row_hv_2(stbi_uc *__indexable out_row, const stbi_uc *__indexable near_row, const stbi_uc *__indexable far_row, int w, int hs)
+static void stbi__resample_row_hv_2(stbi_uc *__counted_by(w*hs) out_row, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
+   _Pre(1 <= w && w <= STBI_MAX_DIMENSIONS && 1 <= hs && hs <= 4)
 {
    // need to generate 2x2 samples for every one in input
    int i,t0,t1;
-   // (Safe C port: the rows, checked once, so the loop needs no checks)
+   if (hs < 2) return; // (Safe C port: never; it is 2)
+   // (Safe C port: the output row, checked once, so the loop needs no checks)
    _Slice(stbi_uc, out, out_row, 0, 2*w);
-   _Slice(const stbi_uc, in_near, near_row, 0, w);
-   _Slice(const stbi_uc, in_far, far_row, 0, w);
    if (w == 1) {
       out[0] = out[1] = stbi__div4(3*in_near[0] + in_far[0] + 2);
       return;
@@ -3554,8 +3562,6 @@ static void stbi__resample_row_hv_2(stbi_uc *__indexable out_row, const stbi_uc 
       out[i*2  ] = stbi__div16(3*t1 + t0 + 8);
    }
    out[w*2-1] = stbi__div4(t1+2);
-
-   STBI_NOTUSED(hs);
 
    return;
 }
@@ -3677,7 +3683,8 @@ static stbi_uc *stbi__resample_row_hv_2_simd(stbi_uc *out, stbi_uc *in_near, stb
 }
 #endif
 
-static void stbi__resample_row_generic(stbi_uc *__indexable out, const stbi_uc *__indexable in_near, const stbi_uc *__indexable in_far, int w, int hs)
+static void stbi__resample_row_generic(stbi_uc *__counted_by(w*hs) out, const stbi_uc *__counted_by(w) in_near, const stbi_uc *__counted_by(w) in_far, int w, int hs)
+   _Pre(1 <= w && w <= STBI_MAX_DIMENSIONS && 1 <= hs && hs <= 4)
 {
    // resample with nearest-neighbor
    int i,j;
@@ -3691,13 +3698,11 @@ static void stbi__resample_row_generic(stbi_uc *__indexable out, const stbi_uc *
 // this is a reduced-precision calculation of YCbCr-to-RGB introduced
 // to make sure the code produces the same results in both SIMD and scalar
 #define stbi__float2fixed(x)  (((int) ((x) * 4096.0f + 0.5f)) << 8)
-static void stbi__YCbCr_to_RGB_row(stbi_uc *__indexable out_row, const stbi_uc *__indexable y_row, const stbi_uc *__indexable pcb_row, const stbi_uc *__indexable pcr_row, int count, int step)
+static void stbi__YCbCr_to_RGB_row(stbi_uc *__counted_by(count*step + 1) out_row, const stbi_uc *__counted_by(count) y, const stbi_uc *__counted_by(count) pcb, const stbi_uc *__counted_by(count) pcr, int count, int step)
+   _Pre(0 <= count && count <= STBI_MAX_DIMENSIONS && 3 <= step && step <= 4)
 {
    int i;
-   // (Safe C port: the input rows are checked once, and each pixel's 4 bytes once)
-   _Slice(const stbi_uc, y, y_row, 0, count);
-   _Slice(const stbi_uc, pcb, pcb_row, 0, count);
-   _Slice(const stbi_uc, pcr, pcr_row, 0, count);
+   // (Safe C port: each pixel's 4 bytes are checked once)
    for (i=0; i < count; ++i) {
       _Slice(stbi_uc, out, out_row, i*step, 4);
       int y_fixed = (y[i] << 20) + (1<<19); // rounding
@@ -3887,11 +3892,12 @@ typedef struct
 {
    resample_row_func _Nullable resample; // (Safe C port: null when the row is the plane's own)
    int line0,line1; // (Safe C port: offsets into the component's plane; were pointers)
+   int line;        // (Safe C port: the one of them this output row is nearest to)
+   int last,w2;     // (Safe C port: the offset of the plane's last row of pixels, and the size of a row)
    int hs,vs;   // expansion factor in each axis
    int w_lores; // horizontal pixels pre-expansion
    int ystep;   // how far through vertical expansion we are
-   int ypos;    // which pre-expansion row we're on
-} stbi__resample;
+} _Invariant(1 <= hs && hs <= 4 && 1 <= w_lores && w_lores <= STBI_MAX_DIMENSIONS && w_lores <= w2 && 0 <= line0 && line0 <= last && 0 <= line1 && line1 <= last && 0 <= line && line <= last) stbi__resample;
 
 // fast 0..255 * 0..255 => 0..255 rounded multiplication
 static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
@@ -3900,19 +3906,20 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
    return (stbi_uc) ((t + (t >>8)) >> 8);
 }
 
-// Safe C port: one byte, for a component with no row (past decode_n, where
-// stb_image had a null pointer); reading past it stops the program
-static const stbi_uc stbi__no_row[1] = { 0 };
-
-// Safe C port: the row component k produced this time: its line buffer, or,
-// when it is not resampled, the row of its plane at off (stb_image kept the
-// pointer the resampler returned)
-static const stbi_uc *__indexable stbi__jpeg_out_row(const stbi__jpeg *z, int k, const stbi__resample *r, int off)
-   _Pre(0 <= k && k <= 3)
+// Safe C port: the w pixels component k produced this time: its line buffer,
+// or, when it is not resampled, a row of its plane (stb_image kept the pointer
+// the resampler returned). Never null: both hold w pixels
+static const stbi_uc *_Nullable __counted_by_or_null(w) stbi__jpeg_out_row(const stbi__jpeg *z, const stbi__resample *__counted_by(4) res, int k, int w)
+   _Pre(0 <= k && k <= 3 && 0 <= w)
 {
-   const stbi_uc *_Nullable p = r->resample ? z->img_comp[k].linebuf : z->img_comp[k].data;
-   if (!p) return stbi__no_row; // never: both are made before the rows are
-   return p + (r->resample ? 0 : off);
+   const struct stbi__jpeg_comp *c = &z->img_comp[k];
+   const stbi__resample *r = &res[k];
+   if (r->resample) {
+      if (w > c->line_n) return NULL;
+      return c->linebuf;
+   }
+   if (!c->data || w > r->w2 || r->last > c->size - r->w2) return NULL;
+   return c->data + r->line;
 }
 
 static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, stbi__jpeg *z, int *out_x, int *out_y, int *_Nullable comp, int req_comp)
@@ -3946,9 +3953,12 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
       unsigned int i,j;
       const unsigned int w = s->img_x, h = s->img_y;
       stbi_uc *_Owned _Nullable __indexable output;
-      int row_off[4] = { 0, 0, 0, 0 }; // (Safe C port: where each unresampled row is in its plane)
+      const int line_n = w + 3;
 
-      stbi__resample res_comp[4];
+      stbi__resample res_comp[4] = {
+         { .hs = 1, .w_lores = 1, .w2 = 1 }, { .hs = 1, .w_lores = 1, .w2 = 1 },
+         { .hs = 1, .w_lores = 1, .w2 = 1 }, { .hs = 1, .w_lores = 1, .w2 = 1 }
+      };
 
       for (k=0; k < decode_n; ++k) {
          stbi__resample *r = &res_comp[k];
@@ -3956,17 +3966,24 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
 
          // allocate line buffer big enough for upsampling off the edges
          // with upsample factor of 4
-         stbi_uc *_Owned _Nullable __indexable linebuf = stbi__malloc(s->img_x + 3);
+         stbi_uc *_Owned _Nullable __indexable linebuf = stbi__malloc(line_n);
          if (!linebuf) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
          STBI_FREE(_Take(c->linebuf)); // (Safe C port: empty; says so)
          c->linebuf = linebuf;
+         c->line_n = line_n;
 
-         r->hs      = z->img_h_max / c->h;
+         // (Safe C port: the sizes the rows rest on, tested once for the image; they always hold)
+         {
+            const int hs = z->img_h_max / c->h, w2 = c->w2, below = c->y - 1;
+            const int w_lores = (s->img_x + hs-1) / hs;
+            if (hs < 1 || hs > 4 || w_lores < 1 || w_lores > w2 || w_lores > STBI_MAX_DIMENSIONS || below < 0 || below > INT_MAX / w2) {
+               stbi__cleanup_jpeg(z);
+               return stbi__errpuc("bad size", "Internal error");
+            }
+            *r = (stbi__resample) { .hs = hs, .w_lores = w_lores, .w2 = w2, .last = w2 * below };
+         }
          r->vs      = z->img_v_max / c->v;
          r->ystep   = r->vs >> 1;
-         r->w_lores = (s->img_x + r->hs-1) / r->hs;
-         r->ypos    = 0;
-         r->line0   = r->line1 = 0;
 
          if      (r->hs == 1 && r->vs == 1) r->resample = NULL;
          else if (r->hs == 1 && r->vs == 2) r->resample = stbi__resample_row_v_2;
@@ -3982,16 +3999,18 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
       // now go ahead and resample
       for (j=0; j < h; ++j) {
          stbi_uc *__indexable out = output + n * w * j;
+         const stbi_uc *_Nullable __indexable row0, *_Nullable __indexable row1, *_Nullable __indexable row2, *_Nullable __indexable row3;
          const stbi_uc *__indexable co0, *__indexable co1, *__indexable co2, *__indexable co3;
          for (k=0; k < decode_n; ++k) {
             stbi__resample *r = &res_comp[k];
             int y_bot = r->ystep >= (r->vs >> 1);
             resample_row_func _Nullable resample = r->resample;
-            row_off[k] = y_bot ? r->line1 : r->line0;
+            r->line = y_bot ? r->line1 : r->line0;
             if (resample) {
-               stbi_uc *_Nullable linebuf = z->img_comp[k].linebuf;
-               const stbi_uc *_Nullable plane = z->img_comp[k].data;
-               if (linebuf && plane)
+               struct stbi__jpeg_comp *c = &z->img_comp[k];
+               stbi_uc *_Nullable linebuf = c->linebuf;
+               const stbi_uc *_Nullable plane = c->data;
+               if (linebuf && plane && r->w_lores * r->hs <= c->line_n && r->last <= c->size - r->w2) // (Safe C port: always)
                   resample(linebuf,
                            plane + (y_bot ? r->line1 : r->line0),
                            plane + (y_bot ? r->line0 : r->line1),
@@ -4000,14 +4019,21 @@ static stbi_uc *_Owned _Nullable __indexable load_jpeg_image(stbi__context *s, s
             if (++r->ystep >= r->vs) {
                r->ystep = 0;
                r->line0 = r->line1;
-               if (++r->ypos < z->img_comp[k].y)
-                  r->line1 += z->img_comp[k].w2;
+               if (r->line1 <= r->last - r->w2)
+                  r->line1 += r->w2;
             }
          }
-         co0 = stbi__jpeg_out_row(z, 0, &res_comp[0], row_off[0]);
-         co1 = decode_n > 1 ? stbi__jpeg_out_row(z, 1, &res_comp[1], row_off[1]) : stbi__no_row;
-         co2 = decode_n > 2 ? stbi__jpeg_out_row(z, 2, &res_comp[2], row_off[2]) : stbi__no_row;
-         co3 = decode_n > 3 ? stbi__jpeg_out_row(z, 3, &res_comp[3], row_off[3]) : stbi__no_row;
+         // (Safe C port: a row past decode_n, null in stb_image, is the first one; it is not read)
+         row0 = stbi__jpeg_out_row(z, res_comp, 0, w);
+         row1 = stbi__jpeg_out_row(z, res_comp, decode_n > 1 ? 1 : 0, w);
+         row2 = stbi__jpeg_out_row(z, res_comp, decode_n > 2 ? 2 : 0, w);
+         row3 = stbi__jpeg_out_row(z, res_comp, decode_n > 3 ? 3 : 0, w);
+         if (!row0 || !row1 || !row2 || !row3) { // (Safe C port: never)
+            STBI_FREE(output);
+            stbi__cleanup_jpeg(z);
+            return stbi__errpuc("bad size", "Internal error");
+         }
+         co0 = row0; co1 = row1; co2 = row2; co3 = row3;
          if (n >= 3) {
             const stbi_uc *__indexable y = co0;
             if (s->img_n == 3) {
