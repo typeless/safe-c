@@ -17,8 +17,8 @@ nine places, a correct program that trapped at run time, and two memory bugs tha
 fully checked caller can still write through the ported API.
 
 parson.c is passed `-include safe-c/parson.c.h`, a types file that annotates its two
-container structs and eight of its static functions (allocators, free wrappers and
-`num_bytes_in_utf8_sequence`), which stay plain C in parson.c. It says that `count` is
+container structs and nine of its static functions (allocators, free wrappers,
+`parse_utf16` and `num_bytes_in_utf8_sequence`), which stay plain C in parson.c. It says that `count` is
 at most the capacity in both containers. The functions that free an item or a table now
 do so last, after the container is whole again, so the relation holds at each call.
 
@@ -91,7 +91,10 @@ Forced, and a maintainer would probably take it:
    (`dotremove_internal(..., free_value = 0)`) is gone.
 5. `json_object_grow_and_rehash` moves entries in place of building a second object.
    `json_object_init` and `_deinit` (with their free_keys/free_values flags) are gone.
-6. `process_string`, `parse_utf16`: output pointer became buffer plus index.
+6. `process_string`, `parse_utf16`: output pointer became buffer plus index. `parse_utf16`
+   writes up to four bytes without a test: its `_Pre(*output_pos + 4 <= output_size)` asks
+   its caller for the room, and `process_string` tests it once per `\u`. The test refuses
+   only a string that ends before the four digits, which `parse_utf16` refused.
 
 Forced, and a maintainer would ask why:
 
