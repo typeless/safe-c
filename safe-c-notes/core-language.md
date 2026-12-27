@@ -31,7 +31,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 | Annotation | Meaning |
 |---|---|
 | `_Pre(cond)` | each call proves it; the body starts with it |
-| `_Post(cond)` | `return` names the result; each return proves it; a caller knows it after the call |
+| `_Post(cond)` | `return` names the result; each return proves it; a caller knows it after the call. `return == 0 \|\| cond` says it only of a result that is not 0 |
 | `_Invariant(cond)` after a struct | each write to a field it names keeps it; every such struct satisfies it, however it is reached. `f[]` names every element of an array field |
 | `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
 | `_Terminated(p)` in a `_Post` | the bytes at `p` hold a 0 |
@@ -39,7 +39,18 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 | `_WritesZero(p)` | as `_Writes`, and each byte written is 0 |
 | `_Thread_variable` | on a program's own `static _Thread_local` number or struct, or in a types file: checked code uses it only by name and makes no pointer to it. In a types file also a function that returns the address of a number like that, as errno's does |
 
-A condition compares sums and differences of integers, joined by `&&`, and is read over mathematical integers. A body is
+A condition compares sums of integers, each times a constant, joined by `&&`, and is read over mathematical integers:
+`start + 2 * n <= size` does not wrap. The factors of one comparison add up to at most 2^32, so 128 bits hold its sums.
+Sums and products of constants are read so too: `0u - 1` is -1. Other operators on constants, such as `/` and `<<`, give what
+C gives.
+
+`_Pre` and `_Post` may name an integer `*p` or `p->f` of a parameter `p`: in a `_Pre` its value at the call, in a `_Post` its
+value at the return, through the pointer the caller passed, so the body may not assign `p`. Both sides read the same
+address, so nothing is claimed of the pointer itself. After a call its effects end facts first, then its `_Post` holds. A
+pointer that may be null, a bit-field, a member of a union, a volatile or atomic integer and one held under a lock cannot
+be named, and neither can what a second pointer leads to (`p->q->n`).
+
+A body is
 checked against its own `_Writes`: a store reaches a listed object, a field or element inside one, or what a listed
 pointer points to, and the body does not repoint a listed pointer. An element of an array and a member of a union cannot
 be named; the array or the union is. A types file may give any of these to a library function or to a program's own legacy
@@ -183,6 +194,14 @@ Two products by the same factor `w >= 0`, of any types, are related where neithe
 ranges say so, if a test such as `h <= MAX / w` was passed, or if its other factor is between 0 and that of a product by
 `w` that does not.
 
+A condition that sums several values bounds one of them where the linear proof meets it: from `start + ahead <= size` and
+`n <= ahead` follows `start + n <= size`, and `ahead -= n; start += n;` keeps the first. The proof subtracts the whole
+condition, times what the shared value is multiplied by, and goes on with the rest.
+
+Where branches meet, a condition that one of them states is kept if every other branch proves it of the values it holds in
+their place, in at most 3 steps. So `if (n > size - used) if (!grow(b, n)) return 0;` leaves `used + n <= size` after it,
+from the test on one side and from the `_Post` of `grow` on the other. A loop head keeps only what each arm states.
+
 A factor may also be replaced by its largest value, so `(j & 1) * w + k` with `k < w` stays inside `2 * w` elements. A
 factor that is another value plus a constant is expanded where that sum does not wrap: rows of `w + 1` elements, as in
 `(w + 1) * j + k`, need a bound on `w`.
@@ -231,6 +250,8 @@ share, such as the linear prover, is not caught. The check runs in every build.
 
 A slot whose address escapes loses its facts at each call or store that may reach it. A callee that only reads an argument,
 or that keeps no copy of it, does not make the slot escape.
+A store to a slot keeps every fact on memory that is reached through the value a pointer parameter had at the call: the
+slot was made later, so that value does not lead to it (`Row.bytes_apart`).
 
 ## What a proof trusts
 

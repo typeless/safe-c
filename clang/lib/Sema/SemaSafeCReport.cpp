@@ -195,6 +195,17 @@ private:
   std::optional<HeldCount>
   countOfUpper(const BoundsSafetyPointerPromotionExpr *PPE) const;
 
+  /// '*Arg', or 'Arg->FD' where FD is set.
+  std::string pointeeText(const Expr *Arg, const FieldDecl *FD) const {
+    Arg = safeCAsWritten(Arg);
+    const auto *UO = dyn_cast<UnaryOperator>(Arg);
+    if (UO && UO->getOpcode() == UO_AddrOf)
+      return text(UO->getSubExpr()) + (FD ? "." + FD->getNameAsString() : "");
+    const bool Primary =
+        isa<DeclRefExpr, MemberExpr, ArraySubscriptExpr, CallExpr>(Arg);
+    const std::string P = Primary ? text(Arg) : "(" + text(Arg) + ")";
+    return FD ? P + "->" + FD->getNameAsString() : "*" + P;
+  }
   static bool names(const Stmt *X, unsigned Param) {
     const auto *DRE = dyn_cast<DeclRefExpr>(X);
     const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
@@ -676,7 +687,7 @@ void Reporter::reportConjunct(const Verdict &V) {
              CE && Param && Param->getFunctionScopeIndex() < CE->getNumArgs())
       Of = text(CE->getArg(Param->getFunctionScopeIndex())->IgnoreImpCasts());
     Cond = "_Terminated(" + Of + ")";
-  } else if (S.getDiagnostics().hasErrorOccurred()) {
+  } else if (Conjunct == V.Atom && S.getDiagnostics().hasErrorOccurred()) {
     return;
   }
   if (V.Kind == CheckKind::Post) {
@@ -720,6 +731,8 @@ void Reporter::reportContract(const Verdict &V) {
     auto Leaf = [&](const CLeaf &L) -> std::string {
       if (L.K == CLeaf::Param && L.Idx < CE->getNumArgs())
         return text(CE->getArg(L.Idx)->IgnoreImpCasts());
+      if (L.K == CLeaf::Pointee && L.Idx < CE->getNumArgs())
+        return pointeeText(CE->getArg(L.Idx), L.FD);
       return "?";
     };
     std::string Cond =
@@ -736,6 +749,8 @@ void Reporter::reportContract(const Verdict &V) {
     S.SafeCDiag(PreAt, "pre-note");
     TestedOperands Operands(Ctx);
     auto Tested = [&](const CLeaf &L) -> std::string {
+      if (L.K == CLeaf::Pointee && L.Idx < CE->getNumArgs())
+        return pointeeText(CE->getArg(L.Idx), L.FD);
       if (L.K != CLeaf::Param || L.Idx >= CE->getNumArgs())
         return "?";
       return Operands.operand(CE->getArg(L.Idx));
@@ -759,8 +774,9 @@ void Reporter::reportContract(const Verdict &V) {
       return;
     }
     const FunctionProtoType *Owner = contractType(FD);
-    const CCond C = readFnContracts(Ctx, Owner).Post;
-    const CCmp *Cmp = comparison(C, V.Atom);
+    const FnContracts C = readFnContracts(Ctx, Owner);
+    const CCmp *Always = comparison(C.Post, V.Atom);
+    const CCmp *Cmp = Always ? Always : comparison(C.PostIfNonZero, V.Atom);
     if (!Cmp)
       return reportConjunct(V);
     auto Leaf = [&](const CLeaf &L) -> std::string {
@@ -768,11 +784,19 @@ void Reporter::reportContract(const Verdict &V) {
         return text(E->IgnoreImpCasts());
       if (L.K == CLeaf::Param && L.Idx < FD->getNumParams())
         return FD->getParamDecl(L.Idx)->getNameAsString();
+      if (L.K == CLeaf::Pointee && L.Idx < FD->getNumParams()) {
+        const std::string P = FD->getParamDecl(L.Idx)->getNameAsString();
+        return L.FD ? P + "->" + L.FD->getNameAsString() : "*" + P;
+      }
       return "?";
     };
+    const std::string Unless =
+        Always || E->getIntegerConstantExpr(Ctx)
+            ? ""
+            : "(" + text(E->IgnoreImpCasts()) + ") == 0 || ";
     S.SafeCDiag(leavesAt(V), "contract-post")
-        << renderCond(Ctx, Cmp->Src, Owner, SafeCContractKind::Post, Leaf,
-                      false)
+        << Unless + renderCond(Ctx, Cmp->Src, Owner, SafeCContractKind::Post,
+                               Leaf, false)
         << FD;
     SourceLocation PostAt = writtenAt<SafeCPostAttr>(
         Ctx.getSourceManager(), FD, Owner->getExtraAttributeInfo().SafeCPost,
@@ -800,9 +824,10 @@ void Reporter::reportContract(const Verdict &V) {
       };
       std::string Set;
       for (const CAtom &A : Cmp->Atoms)
-        for (const CLeaf *L : {&A.X, &A.Y})
-          if (L->K == CLeaf::Field && !llvm::is_contained(W.Counts, L->FD)) {
-            std::string One = Field(W.ME, L->FD) + " = 0";
+        for (const CTerm &T : A.Terms)
+          if (T.Of.K == CLeaf::Field &&
+              !llvm::is_contained(W.Counts, T.Of.FD)) {
+            std::string One = Field(W.ME, T.Of.FD) + " = 0";
             if (Set.find(One) == std::string::npos)
               Set += (Set.empty() ? "" : "; ") + One;
           }
@@ -993,17 +1018,19 @@ static void checkGlobalList(Sema &S, const InitListExpr *List, Reporter &R) {
     if (!Init->EvaluateAsInt(Value, Ctx))
       return std::nullopt;
     const llvm::APSInt &K = Value.Val.getInt();
+    if (K.isSigned() ? K.getSignificantBits() > 128 : K.getActiveBits() > 127)
+      return std::nullopt;
     return K.isSigned() ? K.sextOrTrunc(128) : K.zextOrTrunc(128);
   };
   for (const CCmp &Cmp : invariantOf(Ctx, RD)) {
     llvm::SmallVector<ListedElement, 8> Elements{{}};
     ElementType = QualType();
     for (const CAtom &A : Cmp.Atoms)
-      for (const CLeaf *L : {&A.X, &A.Y})
-        if (L->K == CLeaf::Each)
-          if (const Expr *Init = Given(L->FD)) {
+      for (const CTerm &T : A.Terms)
+        if (T.Of.K == CLeaf::Each)
+          if (const Expr *Init = Given(T.Of.FD)) {
             const auto *Listed = dyn_cast<InitListExpr>(Init);
-            const auto *CAT = Ctx.getAsConstantArrayType(L->FD->getType());
+            const auto *CAT = Ctx.getAsConstantArrayType(T.Of.FD->getType());
             if (Listed && CAT) {
               ElementType = CAT->getElementType();
               Elements = listedElements(Listed);

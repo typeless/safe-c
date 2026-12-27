@@ -2599,28 +2599,28 @@ private:
         continue;
       }
       const auto *BO = dyn_cast<BinaryOperator>(A);
-      if (BO && BO->getOpcode() == BO_LOr)
-        if (const Expr *Named = terminatedName(BO->getRHS()))
-          if (std::optional<Operand> V = lowerTerminated(Named, N);
-              V && N.Result) {
-            All.push_back({When{Compare{Cmp::Ne, Ctx.IntTy, *N.Result,
-                                        Ctx.MakeIntValue(0, Ctx.IntTy)},
-                                Terminated{*V}},
-                           A});
-            continue;
+      if (BO && BO->getOpcode() == BO_LOr && N.Result) {
+        const llvm::SmallVector<const Expr *, 4> Said = atomsOf({BO->getRHS()});
+        llvm::SmallVector<Conjunct, 4> Then;
+        const Compare NonZero{Cmp::Ne, Ctx.IntTy, *N.Result,
+                              Ctx.MakeIntValue(0, Ctx.IntTy)};
+        for (const Expr *One : Said) {
+          if (const Expr *Named = terminatedName(One)) {
+            if (std::optional<Operand> V = lowerTerminated(Named, N))
+              Then.push_back(
+                  {When{NonZero, Terminated{*V}}, Said.size() == 1 ? A : One});
+          } else if (std::optional<Compare> C = lowerComparison(One, N)) {
+            Then.push_back({When{NonZero, std::move(*C)}, One});
           }
-      if (BO && BO->isComparisonOp() && opKind(BO->getOpcode()) &&
-          BO->getLHS()->getType()->isIntegralOrEnumerationType() &&
-          BO->getRHS()->getType()->isIntegralOrEnumerationType()) {
-        std::optional<Operand> L = lowerExact(BO->getLHS(), N);
-        std::optional<Operand> R =
-            L ? lowerExact(BO->getRHS(), N) : std::nullopt;
-        if (L && R) {
-          All.push_back({Compare{std::get<Cmp>(*opKind(BO->getOpcode())),
-                                 Ctx.Int128Ty, *L, *R},
-                         A});
+        }
+        if (Then.size() == Said.size() || P == Polarity::Assume) {
+          All.append(Then.begin(), Then.end());
           continue;
         }
+      }
+      if (std::optional<Compare> C = lowerComparison(A, N)) {
+        All.push_back({std::move(*C), A});
+        continue;
       }
       if (std::optional<Operand> V = lowerPure(A, N))
         All.push_back(
@@ -2635,9 +2635,26 @@ private:
     return All;
   }
 
+  /// E where it compares integers, as mathematical integers.
+  std::optional<Compare> lowerComparison(const Expr *E, const Names &N) {
+    const auto *BO = dyn_cast<BinaryOperator>(E->IgnoreParens());
+    if (!BO || !BO->isComparisonOp() || !opKind(BO->getOpcode()) ||
+        !BO->getLHS()->getType()->isIntegralOrEnumerationType() ||
+        !BO->getRHS()->getType()->isIntegralOrEnumerationType())
+      return std::nullopt;
+    std::optional<Operand> L = lowerExact(BO->getLHS(), N);
+    std::optional<Operand> R = L ? lowerExact(BO->getRHS(), N) : std::nullopt;
+    if (!L || !R)
+      return std::nullopt;
+    return Compare{std::get<Cmp>(*opKind(BO->getOpcode())), Ctx.Int128Ty, *L,
+                   *R};
+  }
+
   /// A side of a contract's comparison as a mathematical integer
   /// (static-bounds.md, Contracts): its implicit conversions are ignored, and
-  /// its sums, of few 64-bit values, do not wrap in 128 bits.
+  /// its sums, of 64-bit values whose factors add up to at most 2^32, do not
+  /// wrap in 128 bits. Constants are read as the contract reader and the type's
+  /// identity read them: '0u - 1' is -1.
   std::optional<Operand> lowerExact(const Expr *E, const Names &N) {
     E = E->IgnoreParens();
     if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E);
@@ -2648,19 +2665,45 @@ private:
       return lowerExact(UO->getSubExpr(), N);
     if (UO && UO->getOpcode() == UO_Minus) {
       std::optional<Operand> V = lowerExact(UO->getSubExpr(), N);
-      return V ? std::optional(op(Arith::Sub, Ctx.Int128Ty,
-                                  constant(Ctx.Int128Ty, 0), *V, src(E)))
+      return V ? exactOp(Arith::Sub, constant(Ctx.Int128Ty, 0), *V, src(E))
                : std::nullopt;
     }
     const auto *BO = dyn_cast<BinaryOperator>(E);
-    if (!BO || !BO->isAdditiveOp())
+    if (!BO || !(BO->isAdditiveOp() || BO->getOpcode() == BO_Mul))
       return lowerPure(E, N);
     std::optional<Operand> L = lowerExact(BO->getLHS(), N);
     std::optional<Operand> R = L ? lowerExact(BO->getRHS(), N) : std::nullopt;
     if (!L || !R)
       return std::nullopt;
-    return op(std::get<Arith>(*opKind(BO->getOpcode())), Ctx.Int128Ty, *L, *R,
-              src(E));
+    return exactOp(std::get<Arith>(*opKind(BO->getOpcode())), *L, *R, src(E));
+  }
+  /// L K R as mathematical integers, for a sum, a difference or a product: a
+  /// constant if both are; none if it does not fit 128 bits. 'n * -2' is
+  /// '0 - n * 2', as facts have positive factors.
+  std::optional<Operand> exactOp(Arith K, const Operand &L, const Operand &R,
+                                 Source Src) {
+    const auto *A = std::get_if<llvm::APSInt>(&L);
+    const auto *B = std::get_if<llvm::APSInt>(&R);
+    if (K == Arith::Mul && (A ? A : B) && (A ? *A : *B) == 1)
+      return A ? R : L;
+    if (K == Arith::Mul && !A != !B)
+      if (const llvm::APSInt &By = A ? *A : *B;
+          By.isNegative() && By.getSignificantBits() < 128)
+        return exactOp(
+            Arith::Sub, constant(Ctx.Int128Ty, 0),
+            *exactOp(K, A ? R : L,
+                     Operand(llvm::APSInt(-By.extOrTrunc(128), false)), Src),
+            Src);
+    if (!A || !B)
+      return op(K, Ctx.Int128Ty, L, R, Src);
+    const llvm::APInt X = A->extOrTrunc(128), Y = B->extOrTrunc(128);
+    bool Overflows = false;
+    llvm::APInt V = K == Arith::Mul   ? X.smul_ov(Y, Overflows)
+                    : K == Arith::Add ? X.sadd_ov(Y, Overflows)
+                                      : X.ssub_ov(Y, Overflows);
+    if (Overflows)
+      return std::nullopt;
+    return Operand(llvm::APSInt(std::move(V), false));
   }
 
   /// A contract condition's value, with its names as N gives them; none if
@@ -2711,6 +2754,22 @@ private:
         return load(V->getType(), addressOfDecl(V), src(E));
       }
       return std::nullopt;
+    }
+    if (const auto *ME = dyn_cast<MemberExpr>(E);
+        ME && ME->isArrow() && !N.Locals) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      std::optional<Operand> P =
+          FD ? lowerPure(ME->getBase(), N) : std::nullopt;
+      if (!P || FD->isBitField())
+        return std::nullopt;
+      if (safeCIsInvariantValueField(Ctx, FD))
+        assumeInvariantAt(*P, FD);
+      return load(ME->getType(), fieldAddress(*P, FD, src(E)), src(E));
+    }
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && UO->getOpcode() == UO_Deref && !N.Locals) {
+      std::optional<Operand> P = lowerPure(UO->getSubExpr(), N);
+      return P ? std::optional(load(E->getType(), *P, src(E))) : std::nullopt;
     }
     if (const auto *ME = dyn_cast<MemberExpr>(E); ME && N.Locals) {
       const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
@@ -4245,6 +4304,12 @@ constexpr unsigned UnsettledBudget = 4;
 
 /// The most forms one linear proof visits.
 constexpr unsigned LinearFuel = 16384;
+/// The most sums and products that one condition is read as.
+constexpr unsigned MostSaid = 64;
+/// LinearBudget for a condition that a join keeps.
+constexpr unsigned JoinSteps = 3;
+/// The most ways to name a condition's values that a join tries.
+constexpr unsigned MostNamings = 16;
 /// How many forms a search takes before it is worth looking up.
 constexpr unsigned RepeatedFuel = 64;
 
@@ -4396,6 +4461,9 @@ struct LinearSearch {
     Number K, By;
   };
   std::optional<llvm::SmallVector<Multiple, 0>> Multiples[2];
+  /// The polynomials that conditions with a sum of several values say are at
+  /// most 0.
+  std::optional<llvm::SmallVector<Polynomial, 0>> Said;
 };
 
 /// A scalar cell of a slot: its offset in bytes, from the slot's start or from
@@ -5032,6 +5100,14 @@ public:
     const auto *G = std::get_if<When>(&C);
     return G && std::holds_alternative<Compare>(G->Test)
                ? std::get_if<Terminated>(&G->Then)
+               : nullptr;
+  }
+  /// The comparison C promises where a test of a call's result against 0
+  /// holds, if C says that.
+  static const Compare *comparedWhen(const Cond &C) {
+    const auto *G = std::get_if<When>(&C);
+    return G && std::holds_alternative<Compare>(G->Test)
+               ? std::get_if<Compare>(&G->Then)
                : nullptr;
   }
   static llvm::DenseMap<const void *, unsigned> ghostsOf(const Function &F) {
@@ -6567,6 +6643,9 @@ private:
     const auto *Any = std::get_if<Anywhere>(&E.Where);
     return Escaped[Slot] || (Any && llvm::is_contained(Any->Slots, Slot));
   }
+  /// V is what a parameter held at the call, which was before this call's
+  /// slots: if a pointer, it leads to none of them (Lean's Row.bytes_apart).
+  bool isParameter(unsigned V) const { return V != Zero && V <= F.NumParams; }
   /// The frame rule for the value a place holds (Lean's Row.keeps_cell and
   /// Row.keeps_length).
   bool preserves(const Reach &E, const Place &P) const {
@@ -6587,7 +6666,9 @@ private:
       if (Bytes && Bytes->At.Index == C->Index)
         return !Overlaps(Bytes->At.Offset, Bytes->End, C->Offset, C->Ty);
     } else if (Bytes || Whole) {
-      if (!Escaped[Bytes ? Bytes->At.Slot : Whole->Slot])
+      const auto Base = baseOf(P);
+      if (!Escaped[Bytes ? Bytes->At.Slot : Whole->Slot] ||
+          (Base && isParameter(*Base)))
         return true;
     } else if (const auto *G = std::get_if<FieldPlace>(&P);
                G && Fields && G->Base == Fields->At.Base) {
@@ -7995,6 +8076,19 @@ private:
   }
   /// A fact other than a comparison that holds here.
   void holds(const Cond &Fact) {
+    if (const Compare *C = comparedWhen(Fact)) {
+      const Compare &Test = std::get<Compare>(std::get<When>(Fact).Test);
+      const std::optional<Term> Result = term(Test.LHS);
+      const std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
+      const auto *Var = Result ? std::get_if<unsigned>(&*Result) : nullptr;
+      if (!Var || !X || !Y || !S)
+        return;
+      std::optional<State> E = stateWhere(Test.Kind, *Result);
+      const bool Holds = E && compare(*E, C->Kind, *X, *Y);
+      S->Where[{*Var, Test.Kind}] =
+          Holds ? std::optional(std::move(E->Bounds)) : std::nullopt;
+      return;
+    }
     if (const Terminated *T = terminatedWhen(Fact)) {
       const Compare &Test = std::get<Compare>(std::get<When>(Fact).Test);
       const auto *P = std::get_if<Reg>(&T->Pointer);
@@ -8276,9 +8370,21 @@ private:
         !Sem.getSourceManager().isInSystemHeader(I.E->getExprLoc()))
       passed(I.Fact);
   }
-  /// Fact asks for a 0 unless a result says not, and there is one wherever the
-  /// result does not say so.
+  /// Fact asks for a 0 or a comparison unless a result says not, and it holds
+  /// wherever the result does not say so.
   bool provesWhereNotExcused(const Cond &Fact) {
+    if (const Compare *C = comparedWhen(Fact)) {
+      const Compare &Test = std::get<Compare>(std::get<When>(Fact).Test);
+      const std::optional<Term> Result = S ? term(Test.LHS) : std::nullopt;
+      std::optional<State> E =
+          Result ? stateWhere(Test.Kind, *Result) : std::nullopt;
+      if (!Result || !E)
+        return Result.has_value();
+      std::swap(S, E);
+      const bool Holds = proves(*C);
+      std::swap(S, E);
+      return Holds;
+    }
     const Terminated *T = terminatedWhen(Fact);
     const Compare *Test =
         T ? &std::get<Compare>(std::get<When>(Fact).Test) : nullptr;
@@ -8752,6 +8858,148 @@ private:
     return Out;
   }
 
+  /// A name of a join, with what each arm holds for it, Shift further on.
+  struct Phi {
+    unsigned Name;
+    llvm::SmallVector<Term, 4> Held;
+    llvm::SmallVector<llvm::APInt, 4> Shift;
+  };
+  /// Adds to Joined each condition with a sum that one arm of a join states
+  /// and every other arm proves, in JoinSteps, of what it holds in place of the
+  /// sum's values; Stays tells the values that every arm holds as they are. An
+  /// arm's proofs share the forms of one search.
+  void keepConditions(Facts &Joined, llvm::ArrayRef<const State *> Arms,
+                      llvm::ArrayRef<Phi> Phis,
+                      llvm::function_ref<bool(unsigned)> Stays) {
+    using Names = llvm::SmallDenseMap<unsigned, const Phi *, 4>;
+    struct Fact {
+      unsigned From;
+      uint64_t Key;
+      FactBound D;
+    };
+    llvm::SmallVector<Fact, 4> Stated;
+    for (unsigned I = 0; I < Arms.size(); ++I)
+      for (const auto &[Key, D] : Arms[I]->Bounds)
+        if (mathematical(factLeft(Key)) || mathematical(factRight(Key)))
+          Stated.push_back({I, Key, D});
+    if (Stated.empty())
+      return;
+    llvm::sort(Stated, [](const Fact &A, const Fact &B) {
+      return std::tie(A.From, A.Key) < std::tie(B.From, B.Key);
+    });
+    const Number Most =
+        number(llvm::APInt::getSignedMaxValue(128).sext(ProofBits));
+    std::vector<LinearSearch> Searches(Arms.size());
+    auto Proves = [&](unsigned I, const Linear &L) {
+      if (!L.bounded())
+        return false;
+      LinearSearch &Search = Searches[I];
+      Polynomial P;
+      P.C = number(L.C);
+      for (const auto &[V, K] : L.T)
+        P.add(Monomial(V), number(K));
+      if (closes(*Arms[I], P, Search))
+        return true;
+      for (unsigned Left = 1; Left <= JoinSteps && Search.Fuel; ++Left) {
+        Search.Cut = false;
+        if (searchLinear(*Arms[I], P, Left, Search))
+          return true;
+        if (!Search.Cut)
+          return false;
+      }
+      return false;
+    };
+    for (const Fact &Is : Stated) {
+      const unsigned From = Is.From;
+      const uint64_t Key = Is.Key;
+      const FactBound &D = Is.D;
+      llvm::SmallVector<std::pair<unsigned, llvm::APInt>, 4> Values;
+      std::function<bool(unsigned, const llvm::APInt &)> Read =
+          [&](unsigned V, const llvm::APInt &K) {
+            const Numbered *Of = mathematical(V);
+            if (!Of) {
+              if (V != Zero)
+                Values.push_back({V, K});
+              return Values.size() <= MostSaid;
+            }
+            const auto *X = std::get_if<unsigned>(&Of->X);
+            if (Of->Kind == Arith::Mul)
+              return !X && fitsFact(std::get<llvm::APInt>(Of->X)) &&
+                     fitsFact(K) &&
+                     Read(Of->Y, K * std::get<llvm::APInt>(Of->X));
+            return X && Read(*X, K) &&
+                   Read(Of->Y, Of->Kind == Arith::Add ? K : -K);
+          };
+      const llvm::APInt One(ProofBits, 1);
+      if (!Read(factLeft(Key), One) || !Read(factRight(Key), -One))
+        continue;
+      llvm::SmallVector<Names, 4> Choices{Names()};
+      for (const auto &Value : Values) {
+        const unsigned V = Value.first;
+        if (Choices.front().count(V))
+          continue;
+        llvm::SmallVector<Names, 4> More;
+        auto Choose = [&](const Phi *As) {
+          for (const Names &Of : Choices) {
+            More.push_back(Of);
+            More.back()[V] = As;
+          }
+        };
+        if (Stays(V))
+          Choose(nullptr);
+        for (const Phi &P : Phis)
+          if (P.Held[From] == Term(V) && P.Shift[From].isZero())
+            Choose(&P);
+        Choices = std::move(More);
+        if (Choices.empty() || Choices.size() > MostNamings) {
+          Choices.clear();
+          break;
+        }
+      }
+      for (const Names &Of : Choices) {
+        std::function<unsigned(unsigned)> Named = [&](unsigned V) -> unsigned {
+          if (const Numbered *Op = mathematical(V)) {
+            const Numbered At = *Op;
+            const auto *X = std::get_if<unsigned>(&At.X);
+            const Term XT = X ? Term(Named(*X)) : At.X;
+            return numbered(At.Kind, At.Type, XT, Named(At.Y));
+          }
+          const Phi *As = V == Zero ? nullptr : Of.lookup(V);
+          return As ? As->Name : V;
+        };
+        const unsigned X = Named(factLeft(Key)), Y = Named(factRight(Key));
+        if (std::optional<FactBound> Has = boundOf(Joined, X, Y);
+            Has && Has->sle(D))
+          continue;
+        const bool Holds =
+            llvm::all_of(llvm::seq<unsigned>(0, Arms.size()), [&](unsigned I) {
+              if (I == From)
+                return true;
+              if (std::optional<FactBound> Has = boundOf(Arms[I]->Bounds, X, Y);
+                  Has && Has->sle(D))
+                return true;
+              Linear L;
+              L.C = -llvm::APInt(D);
+              Number Size(0);
+              for (const auto &[V, K] : Values) {
+                const Phi *As = Of.lookup(V);
+                const Term Held = As ? As->Held[I] : Term(V);
+                if (As)
+                  L.C += K * As->Shift[I];
+                L.add(Held, K);
+                const std::optional<Number> Is = sizeIn(*Arms[I], Held);
+                if (!Is)
+                  return false;
+                Size += abs(number(K)) * *Is;
+              }
+              return Size <= Most && Proves(I, L);
+            });
+        if (Holds)
+          Joined[factKey(X, Y)] = D;
+      }
+    }
+  }
+
   /// Block B's state from its predecessors' edges: a cell whose arms hold the
   /// same operand keeps it; any other cell held on every arm holds B's name
   /// for it, which takes each arm's operand there. Facts on B's names from an
@@ -8773,11 +9021,6 @@ private:
     llvm::DenseSet<unsigned> Read = readable(B, Arms);
     auto IsRead = [&](unsigned V) { return V == Zero || Read.count(V); };
     State J;
-    struct Phi {
-      unsigned Name;
-      llvm::SmallVector<Term, 4> Held;
-      llvm::SmallVector<llvm::APInt, 4> Shift;
-    };
     llvm::SmallVector<Phi, 8> Phis, Measures;
     const llvm::APInt NoShift(ProofBits, 0);
     llvm::SmallDenseSet<unsigned, 8> IntegerNames, UnusedNames;
@@ -9608,6 +9851,8 @@ private:
     for (unsigned I = 0; I < Arms.size(); ++I)
       Every.push_back({I, Arms[I]});
     J.Bounds = std::move(*HullOf(Every));
+    if (!Entry)
+      keepConditions(J.Bounds, Arms, Phis, Stays);
     if (!closeFacts(J.Bounds))
       return std::nullopt;
     auto Keep = [&](const WhereSets::key_type &Key,
@@ -11026,6 +11271,8 @@ private:
           searchMultiples(St, L, M.Of[0], K, Left - 1, Search))
         return true;
     }
+    if (searchSaid(St, L, Left - 1, Search))
+      return true;
     unsigned &Most = Search.Failed[std::move(Form)];
     Most = std::max(Most, Search.Cut ? Left : LinearBudget + 1);
     Search.Cut |= CutBefore;
@@ -11051,6 +11298,106 @@ private:
       }
     }
     return *Out;
+  }
+  /// The operation of a condition that V is the result of, if any.
+  const Numbered *mathematical(unsigned V) const {
+    auto Of = NumberedOperands.find(V);
+    return Of != NumberedOperands.end() &&
+                   Ctx.hasSameType(Of->second.Type, Ctx.Int128Ty)
+               ? &Of->second
+               : nullptr;
+  }
+  /// The greatest distance from 0 that T can have in St.
+  std::optional<Number> sizeIn(const State &St, const Term &T) const {
+    const auto *V = std::get_if<unsigned>(&T);
+    if (!V)
+      return abs(number(std::get<llvm::APInt>(T)));
+    const std::optional<Number> Lo = endOf(St, *V, false),
+                                Hi = endOf(St, *V, true);
+    return Lo && Hi ? std::optional(std::max(abs(*Lo), abs(*Hi)))
+                    : std::nullopt;
+  }
+  /// What St's conditions with a sum of several values say, with each value of
+  /// the sums on its own.
+  const llvm::SmallVector<Polynomial, 0> &saidOf(const State &St,
+                                                 LinearSearch &Search) const {
+    if (Search.Said)
+      return *Search.Said;
+    Search.Said.emplace();
+    const Number Most =
+        number(llvm::APInt::getSignedMaxValue(128).sext(ProofBits));
+    std::map<unsigned, std::optional<Number>> Sizes;
+    std::function<std::optional<Number>(unsigned)> Size =
+        [&](unsigned V) -> std::optional<Number> {
+      if (auto It = Sizes.find(V); It != Sizes.end())
+        return It->second;
+      std::optional<Number> Is;
+      if (const Numbered *Of = mathematical(V)) {
+        const auto *XV = std::get_if<unsigned>(&Of->X);
+        const std::optional<Number> X =
+            XV ? Size(*XV) : abs(number(std::get<llvm::APInt>(Of->X)));
+        const std::optional<Number> Y = Size(Of->Y);
+        if (X && Y)
+          Is = Of->Kind == Arith::Mul ? *X * *Y : *X + *Y;
+        if (Is && *Is > Most)
+          Is = std::nullopt;
+      } else {
+        Is = sizeIn(St, Term(V));
+      }
+      return Sizes[V] = Is;
+    };
+    auto Expand = [&](Polynomial &P) {
+      for (unsigned Steps = 0; Steps < MostSaid; ++Steps) {
+        const auto *At = llvm::find_if(P.T, [&](const auto &MK) {
+          return MK.first.degree() == 1 && mathematical(MK.first.Of[0]);
+        });
+        if (At == P.T.end())
+          return true;
+        const auto [M, K] = *At;
+        P.add(M, -K);
+        if (!Size(M.Of[0]) || !expand(P, Monomial(), *mathematical(M.Of[0]), K))
+          return false;
+      }
+      return false;
+    };
+    for (const auto &[Key, D] : ofSums(St, Search)) {
+      const unsigned X = factLeft(Key), Y = factRight(Key);
+      if (!mathematical(X) && !mathematical(Y))
+        continue;
+      Polynomial P;
+      P.C = -D;
+      if (X != Zero)
+        P.add(Monomial(X), Number(1));
+      if (Y != Zero)
+        P.add(Monomial(Y), Number(-1));
+      if (Expand(P) && P.T.size() > 1)
+        Search.Said->push_back(std::move(P));
+    }
+    return *Search.Said;
+  }
+  /// L less a multiple of what a condition says is at most 0, chosen so that a
+  /// value of both is gone (Lean's use_condition).
+  bool searchSaid(const State &St, const Polynomial &L, unsigned Left,
+                  LinearSearch &Search) const {
+    for (const Polynomial &Of : saidOf(St, Search)) {
+      llvm::SmallVector<Number, 2> Tried;
+      for (const auto &[M, K] : L.T)
+        for (const auto &[N, By] : Of.T) {
+          if (!(M == N) || (K < 0) != (By < 0) || K % By != 0)
+            continue;
+          const Number Times = K / By;
+          if (llvm::is_contained(Tried, Times))
+            continue;
+          Tried.push_back(Times);
+          Polynomial R = L;
+          R.C -= Times * Of.C;
+          for (const auto &[V, Each] : Of.T)
+            R.add(V, -Times * Each);
+          if (searchLinear(St, R, Left, Search))
+            return true;
+        }
+    }
+    return false;
   }
   /// The term K * V of L is bounded by a sum: V by a variable W, and a multiple
   /// of W by the sum (Lean's bound_by_multiple).
