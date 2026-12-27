@@ -35,9 +35,10 @@ class Sema;
 enum class SafeCContractKind { Pre, Post, Invariant, Loop };
 
 /// Whether Cond is a condition the prover reads (comparisons joined by '&&' of
-/// sums and differences of parameters, 'return' or fields, and constants);
-/// reports it if not. D is the function or struct it is written on, null for
-/// a loop's, whose condition names locals, parameters and their fields.
+/// sums of parameters, what they point to, 'return' or fields, each times a
+/// constant); reports it if not. D is the function or struct it is written on,
+/// null for a loop's, whose condition names locals, parameters and their
+/// fields.
 bool checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K, Expr *Cond);
 
 /// The first struct with an _Invariant that a value of T holds (T itself, a
@@ -176,7 +177,8 @@ llvm::SmallVector<ListedElement, 8> listedElements(const InitListExpr *List);
 bool hasCheckedRestrict(const FunctionDecl *FD);
 
 struct CLeaf {
-  enum Kind : uint8_t { None, Param, Field, Result, Each, Local } K = None;
+  /// Pointee is '*p' of the parameter p at Idx, or 'p->FD' where FD is set.
+  enum Kind : uint8_t { Param, Field, Result, Each, Local, Pointee } K = Param;
   unsigned Idx = 0;
   const FieldDecl *FD = nullptr;
   /// A loop _Invariant's operand: a local, a parameter, or a field of one.
@@ -186,15 +188,20 @@ struct CLeaf {
   }
 };
 
-/// X - Y <= C, or X - Y != C.
+/// Times * Of.
+struct CTerm {
+  CLeaf Of;
+  int64_t Times = 1;
+};
+
+/// The sum of Terms, one for each leaf, is <= C, or != C.
 struct CAtom {
-  CLeaf X, Y;
+  llvm::SmallVector<CTerm, 2> Terms;
   int64_t C = 0;
   bool NE = false;
-  bool operator==(const CAtom &O) const {
-    return X == O.X && Y == O.Y && C == O.C && NE == O.NE;
+  bool uses(const CLeaf &L) const {
+    return llvm::any_of(Terms, [&](const CTerm &T) { return T.Of == L; });
   }
-  bool uses(const CLeaf &L) const { return X == L || Y == L; }
 };
 
 /// One comparison as written (null for a library fact) and what it says.
@@ -236,7 +243,7 @@ struct WrittenPlace {
 /// requires later ones to repeat it or say nothing), or, for a C library
 /// function, what Safe C knows of its result.
 struct FnContracts {
-  CCond Pre, Post;
+  CCond Pre, Post, PostIfNonZero;
   llvm::SmallVector<CLeaf, 1> PreTerminated, PostTerminated,
       PostTerminatedIfNonZero;
   bool HasWrites = false;

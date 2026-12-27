@@ -59,8 +59,8 @@
    @annotation `_Requires(m)`, `_Acquires(m)`, `_Releases(m)` | Safe C (Clang's thread-safety attributes) | a function's callers must hold `m`; or it takes or releases `m` | a `MutexGuard` held across a call | `void bump(void) _Requires(&stats_lock);`
    @annotation `_Until_next_call` | Safe C | on a function: its result is valid until the next call into the library, as `getenv`'s is; copy what you keep | a borrow of the library's buffer | `const char *dl_last_error(void) _Until_next_call;`
    @annotation `_Thread_variable` | Safe C | on the first declaration of a `static _Thread_local` number or struct: it is used only by name. No pointer to it is made, a call may change it without listing it in `_Writes`, and no fact about it is kept across one. In a types file, also on a function whose result is the address of a number each thread has its own copy of, as `errno`'s is | a `thread_local!` of `Cell`s | `static _Thread_local int last_error _Thread_variable;`
-   @annotation `_Pre(cond)` | Safe C | after the parameter list of a function, or of a pointer to one: every caller must prove `cond` when it is compiled, and the body can rely on it; `cond` compares integer parameters and constants, joined by `&&` | a check in the callee that its callers already made | `__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);`
-   @annotation `_Post(cond)` | Safe C | on a function: `return` names the result; each return must prove `cond`, and callers know it | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
+   @annotation `_Pre(cond)` | Safe C | after the parameter list of a function, or of a pointer to one: every caller must prove `cond` when it is compiled, and the body can rely on it; `cond` compares sums of integer parameters, integers they point to (`*p`, `p->f`, as they are at the call) and constants, each times a constant, joined by `&&` | a check in the callee that its callers already made | `__bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);`
+   @annotation `_Post(cond)` | Safe C | on a function: `return` names the result, and `*p` and `p->f` what a parameter points to when the function returns; each return must prove `cond`, and callers know it. `return == 0 || cond` promises `cond` only where the result is not 0 | a return type that carries a bound | `size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);`
    @annotation `_Writes(p, ...)` | Safe C | on a function: a call writes only what the named pointers point to (parameters, global pointers and arrays, or the address of a global or its field, as `&count`), and any `_Thread_variable`, such as errno; `_Writes()` names none. The body is checked against it. Without it, a call may write any memory a pointer reaches, so facts about that memory end | a parameter that is `&` instead of `&mut` | `void clear(int *__counted_by(n) p, int n) _Writes(p);`
    @annotation `_WritesZero(p, ...)` | Safe C | as `_Writes`, and every byte written is 0 | none | `void wipe(char *__counted_by(n) p, int n) _WritesZero(p);`
    @annotation `_Terminated(p)` | Safe C | in a `_Post`: the bytes at `p` hold a 0 | returning a `CStr` | `int name(char *__counted_by(n) p, int n) _Post(return == 0 || _Terminated(p));`
@@ -160,8 +160,11 @@
                        pass; known after it. It names locals, parameters and
                        fields reached from them.
    A condition is comparisons joined by '&&' of sums and differences of
-   parameters, 'return' or fields, and integer constants or sizeof, read as
-   mathematical integers ('off + 4 <= n' does not wrap). Contracts are proven in
+   parameters, 'return' or fields, each times a constant, and integer constants
+   or sizeof, read as mathematical integers ('pos + 2 * n <= size' does not
+   wrap). A _Pre may also name the integer '*p' or 'p->f' of a parameter p, as
+   it is at the call, and a _Post, as it is at the return; the body of a
+   function whose _Post does so may not assign p. Contracts are proven in
    every function, whether its bounds are checked at run time or proven, since
    either kind may call the other. Code in '__unsafe' is trusted to keep them.
    Safe C also knows these C library results, as if they had a _Post: read,

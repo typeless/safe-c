@@ -105,7 +105,7 @@ void long_table(int k) {
   (void)unknown, (void)last;
 }
 
-int refused_post(int v) _Post(return == 0 || return == 1) { return v; } // expected-error {{cannot be in}}
+int refused_post(int v) _Post(return == 2 || return == 1) { return v; } // expected-error {{cannot be in}}
 int refused_pre(int i, int j) _Pre(i * j == 3); // expected-error {{cannot be in}}
 int calls_refused(int i) { return refused_pre(i, i); }
 int assigns_named(int n) _Post(return <= n) {

@@ -4387,47 +4387,103 @@ static void walkSafeCContract(Sink &Out, const Stmt *S) {
 }
 
 namespace {
-/// A side of a comparison, or both as 'LHS - RHS': values added and
-/// subtracted, and a constant.
+/// A side of a comparison, or both as 'LHS - RHS': values, each times a
+/// constant, and a constant.
 struct SafeCContractSum {
-  llvm::SmallVector<const Expr *, 2> Added, Subtracted;
+  /// What a value is, in an order that does not depend on how the sum is
+  /// written: a parameter, what one points to, or 'return'.
+  using Key = std::array<unsigned, 3>;
+  struct Term {
+    Key Of;
+    const Expr *Value;
+    int64_t Times;
+  };
+  llvm::SmallVector<Term, 4> Terms;
   int64_t Constant = 0;
 
-  bool add(const Expr *E, bool Negate) {
+  bool add(const Expr *E, int64_t Factor) {
     E = E->IgnoreParenImpCasts();
-    if (const auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isAdditiveOp())
-      return add(BO->getLHS(), Negate) &&
-             add(BO->getRHS(), Negate != (BO->getOpcode() == BO_Sub));
+    if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
+      if (BO->isAdditiveOp())
+        return add(BO->getLHS(), Factor) &&
+               add(BO->getRHS(), BO->getOpcode() == BO_Sub ? -Factor : Factor);
+      if (BO->getOpcode() != BO_Mul)
+        return false;
+      for (auto [Times, Of] : {std::pair(BO->getLHS(), BO->getRHS()),
+                               std::pair(BO->getRHS(), BO->getLHS())}) {
+        SafeCContractSum By;
+        int64_t Both;
+        if (By.add(Times, 1) && By.Terms.empty())
+          return !llvm::MulOverflow(Factor, By.Constant, Both) &&
+                 Both != std::numeric_limits<int64_t>::min() && add(Of, Both);
+      }
+      return false;
+    }
     if (const auto *UO = dyn_cast<UnaryOperator>(E);
         UO && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Plus))
-      return add(UO->getSubExpr(), Negate != (UO->getOpcode() == UO_Minus));
+      return add(UO->getSubExpr(),
+                 UO->getOpcode() == UO_Minus ? -Factor : Factor);
     if (const auto *CL = dyn_cast<CharacterLiteral>(E))
-      return CL->getValue() <= 127 && constant(CL->getValue(), Negate);
+      return CL->getValue() <= 127 && constant(CL->getValue(), Factor);
     if (const auto *IL = dyn_cast<IntegerLiteral>(E))
       return IL->getValue().getActiveBits() <= 60 &&
-             constant(IL->getValue().getZExtValue(), Negate);
+             constant(IL->getValue().getZExtValue(), Factor);
     if (const auto *DRE = dyn_cast<DeclRefExpr>(E))
       if (const auto *EC = dyn_cast<EnumConstantDecl>(DRE->getDecl())) {
         const llvm::APSInt &V = EC->getInitVal();
         return (V.isSigned() ? V.getSignificantBits() <= 61
                              : V.getActiveBits() <= 60) &&
-               constant(V.getExtValue(), Negate);
+               constant(V.getExtValue(), Factor);
       }
-    if (!isa<DeclRefExpr, MemberExpr>(E))
+    const std::optional<Key> Of = key(E);
+    if (!Of)
       return false;
-    (Negate ? Subtracted : Added).push_back(E);
+    auto It = llvm::find_if(Terms, [&](const Term &T) { return T.Of == *Of; });
+    if (It != Terms.end())
+      return !llvm::AddOverflow(It->Times, Factor, It->Times);
+    Terms.push_back({*Of, E, Factor});
     return true;
   }
 
 private:
-  bool constant(int64_t V, bool Negate) {
-    return !llvm::AddOverflow(Constant, Negate ? -V : V, Constant);
+  bool constant(int64_t V, int64_t Factor) {
+    int64_t Scaled;
+    return !llvm::MulOverflow(V, Factor, Scaled) &&
+           !llvm::AddOverflow(Constant, Scaled, Constant);
+  }
+  static std::optional<Key> key(const Expr *E) {
+    enum { Parameter, Pointee, Field, Result };
+    const auto *ME = dyn_cast<MemberExpr>(E);
+    const auto *UO = dyn_cast<UnaryOperator>(E);
+    const bool Leads =
+        (ME && ME->isArrow()) || (UO && UO->getOpcode() == UO_Deref);
+    const auto *DRE = dyn_cast<DeclRefExpr>(
+        ME && Leads   ? ME->getBase()->IgnoreParenImpCasts()
+        : UO && Leads ? UO->getSubExpr()->IgnoreParenImpCasts()
+                      : E);
+    const ValueDecl *D = DRE ? DRE->getDecl() : nullptr;
+    if (D && D->isImplicit() && !Leads && D->getIdentifier() &&
+        D->getName() == "__safec_return")
+      return Key{Result, 0, 0};
+    const auto *P = dyn_cast_or_null<ParmVarDecl>(D);
+    if (!P)
+      return std::nullopt;
+    const unsigned I = P->getFunctionScopeIndex();
+    if (!Leads)
+      return Key{Parameter, I, 0};
+    if (UO)
+      return Key{Pointee, I, 0};
+    const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+    return FD ? std::optional(Key{Field, I, FD->getFieldIndex()})
+              : std::nullopt;
   }
 };
 } // namespace
 
-/// A comparison that says 'X - Y <= C' or 'X - Y != C' is walked as X, Y and
-/// C, so 'n > 0' and 'n >= 1' are the same condition; another as written.
+/// A comparison that says a sum is '<= C' or '!= C' is walked as the sum's
+/// values in order, each with its factor, and C, so 'n > 0' and 'n >= 1' are
+/// the same condition, and 'a + b < c' and 'c > b + a' are; another as
+/// written.
 template <typename Sink>
 static void walkSafeCComparison(Sink &Out, const Expr *E) {
   E = E->IgnoreParenImpCasts();
@@ -4438,42 +4494,42 @@ static void walkSafeCComparison(Sink &Out, const Expr *E) {
     return;
   }
   SafeCContractSum Sum;
-  if (!BO || !BO->isComparisonOp() || !Sum.add(BO->getLHS(), false) ||
-      !Sum.add(BO->getRHS(), true) || Sum.Added.size() > 1 ||
-      Sum.Subtracted.size() > 1 ||
+  const bool Read = BO && BO->isComparisonOp() && Sum.add(BO->getLHS(), 1) &&
+                    Sum.add(BO->getRHS(), -1);
+  llvm::erase_if(Sum.Terms, [](const auto &T) { return T.Times == 0; });
+  if (!Read || Sum.Terms.empty() ||
       Sum.Constant == std::numeric_limits<int64_t>::min()) {
     Out.integer(1);
     walkSafeCContract(Out, E);
     return;
   }
-  const Expr *X = Sum.Added.empty() ? nullptr : Sum.Added.front();
-  const Expr *Y = Sum.Subtracted.empty() ? nullptr : Sum.Subtracted.front();
-  auto Atom = [&](uint64_t Kind, const Expr *Left, const Expr *Right,
-                  int64_t C) {
+  llvm::sort(Sum.Terms,
+             [](const auto &A, const auto &B) { return A.Of < B.Of; });
+  auto Atom = [&](uint64_t Kind, int64_t Sign, int64_t C) {
     Out.integer(Kind);
-    walkSafeCContract(Out, Left);
-    walkSafeCContract(Out, Right);
+    for (const auto &T : Sum.Terms) {
+      Out.integer(static_cast<uint64_t>(Sign * T.Times));
+      walkSafeCContract(Out, T.Value);
+    }
+    Out.integer(0);
     Out.integer(static_cast<uint64_t>(C));
   };
-  int64_t K = Sum.Constant;
-  if (!X && BO->isEqualityOp()) {
-    std::swap(X, Y);
-    K = -K;
-  }
+  const int64_t K = Sum.Constant;
+  const int64_t First = Sum.Terms.front().Times > 0 ? 1 : -1;
   switch (BO->getOpcode()) {
   case BO_LT:
-    return Atom(2, X, Y, -K - 1);
+    return Atom(2, 1, -K - 1);
   case BO_LE:
-    return Atom(2, X, Y, -K);
+    return Atom(2, 1, -K);
   case BO_GT:
-    return Atom(2, Y, X, K - 1);
+    return Atom(2, -1, K - 1);
   case BO_GE:
-    return Atom(2, Y, X, K);
+    return Atom(2, -1, K);
   case BO_EQ:
-    Atom(2, X, Y, -K);
-    return Atom(2, Y, X, K);
+    Atom(2, First, -First * K);
+    return Atom(2, -First, First * K);
   default:
-    return Atom(3, X, Y, -K);
+    return Atom(3, First, -First * K);
   }
 }
 

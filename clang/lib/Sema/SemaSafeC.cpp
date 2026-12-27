@@ -789,14 +789,11 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "on its result, as in '_Post(return < n)' for a parameter 'n'"},
     {"contract-cond", SafeCRule::ContractNotReadable,
      "'%0' cannot be in %select{a '_Pre'|a '_Post'|an '_Invariant'|a loop's "
-     "'_Invariant'}1: it compares integer %select{parameters and|parameters, "
+     "'_Invariant'}1: it compares integer %select{parameters, '*p' or 'p->f' "
+     "of a parameter 'p', and|parameters, '*p' or 'p->f' of a parameter 'p', "
      "'return' and|fields of the struct and|locals, parameters and fields "
-     "reached from them, and}1 constants, added or subtracted, joined by "
-     "'&&'"},
-    {"contract-shape", SafeCRule::ContractNotReadable,
-     "each comparison in a '%select{_Pre|_Post|_Invariant|_Invariant}0' may "
-     "relate at most two %select{parameters|values|fields|values}0, each used "
-     "once, and constants (as in 'off + 4 <= n')"},
+     "reached from them, and}1 constants, added, subtracted or times a "
+     "constant, joined by '&&'"},
     {"contract-type", SafeCRule::ContractNotReadable,
      "'%0' is not an integer: contracts compare integers"},
     {"contract-terminated", SafeCRule::ContractNotReadable,
@@ -818,10 +815,12 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "Safe C cannot prove that '%0' and '%1' point into different objects, "
      "as 'restrict' on %2 requires"},
     {"contract-field", SafeCRule::ContractNotReadable,
-     "'%0' cannot be in an '_Invariant': %select{it is a bit-field, which "
-     "wraps when written|it is volatile or atomic, so it can change between "
-     "reads|it is a flexible array member, whose length the struct does not "
-     "fix}1"},
+     "'%0' cannot be in %select{a '_Pre'|a '_Post'|an '_Invariant'|an "
+     "'_Invariant'}1: %select{it is a bit-field, which wraps when written|it "
+     "is volatile or atomic, so it can change between reads|it is a flexible "
+     "array member, whose length the struct does not fix|it is held under a "
+     "lock, so another thread can change it once the lock is released|its "
+     "pointer may be null}2"},
     {"contract-each", SafeCRule::ContractNotReadable,
      "'%0' bounds every element of '%1', so it may be compared only with "
      "integer constants"},

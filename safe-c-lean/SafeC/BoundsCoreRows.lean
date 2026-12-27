@@ -70,6 +70,17 @@ theorem Row.keeps_cell {P : Prog} {H : Nat → Int → Prop} {V : Int → Prop} 
     CellHolds y q st' := by
   simp only [CellHolds] at hq ⊢; rw [h.1 y hv hy]; exact hq
 
+/-- A write inside the window of one object does not reach a cell outside the window. A slot of a call is made after
+the call's parameters got their values, so what a parameter leads to is outside each slot's window. -/
+theorem Row.bytes_apart {P : Prog} {H : Nat → Int → Prop} {m : Int → Val} {nz : Bool} {x lo hi k y : Int} {T : Nat}
+    (hlo : lo ≤ x) (hhi : x + k ≤ hi) (hy : y < lo ∨ hi ≤ y) :
+    ¬ (Row.only [.bytes (.ptr x lo hi) k T]).May P H m nz y := by
+  rintro ⟨e, he, -, hm⟩
+  obtain rfl := List.mem_singleton.mp he
+  obtain ⟨x', lo', hi', hv, h1, h2, -⟩ := hm
+  simp only [Val.ptr.injEq] at hv
+  omega
+
 /-- The frame rule for a length: no effect reaches a cell of the string's window. -/
 theorem Row.keeps_length {P : Prog} {H : Nat → Int → Prop} {V : Int → Prop} {r : Row} {st st' : St} {b n : Nat}
     {x lo hi : Int}

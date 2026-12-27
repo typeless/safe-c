@@ -252,4 +252,9 @@ theorem factor_bounds {k n l h : Int} (hk : 0 < k) (hl : l ≤ k * n) (hh : k * 
 theorem sum_operand_least {t x y l h : Int} (ht : t = x + y) (hl : l ≤ t) (hh : y ≤ h) : l - h ≤ x := by
   omega
 
+/-- `k` at least 0 times what a condition says is at most 0 is taken from `l`: what is left at most 0 bounds `l`. -/
+theorem use_condition {k l p : Int} (hk : 0 ≤ k) (hp : p ≤ 0) (hr : l - k * p ≤ 0) : l ≤ 0 := by
+  have h := Int.mul_le_mul_of_nonneg_left hp hk
+  omega
+
 end SafeC.BoundsCore

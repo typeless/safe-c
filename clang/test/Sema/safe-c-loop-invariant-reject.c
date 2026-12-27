@@ -116,7 +116,7 @@ int address_taken(unsigned n) {
 
 int three_values(unsigned n, unsigned a, unsigned b) {
   while (n--) {
-    _Invariant(n < a - b); // expected-error {{each comparison in a '_Invariant' may relate at most two values}}
+    _Invariant(n < a - b); // expected-error {{Safe C cannot prove 'n < a - b' on each arrival at this _Invariant}}
   }
   return 0;
 }

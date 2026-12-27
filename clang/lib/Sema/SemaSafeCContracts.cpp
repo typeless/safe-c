@@ -59,12 +59,13 @@ struct Proto {
 enum class CErr {
   None,
   Form,         ///< not allowed in a condition
-  Shape,        ///< more than two values, or one twice
   Type,         ///< not an integer
   BitField,     ///< an invariant's field that is a bit-field
-  Volatile,     ///< an invariant's field that is volatile or atomic
+  Volatile,     ///< a field or pointee that is volatile or atomic
+  Guarded,      ///< what a pointer parameter leads to, held under a lock
+  MayBeNull,    ///< what a parameter leads to that may be null
   Foreign,      ///< a field of another struct, a parameter of another function
-  Big,          ///< a constant beyond what facts hold
+  Big,          ///< a constant or factor beyond what facts hold
   Writes,       ///< not something a _Writes may name
   WritesZero,   ///< not a parameter, in a _WritesZero
   WritesThread, ///< a '_Thread_variable', in a _Writes
@@ -76,15 +77,11 @@ enum class CErr {
 /// What a _Post says besides comparisons and _Terminated: the atoms that
 /// hold when the result is not 0, and what the function stores through.
 struct CExtra {
-  llvm::SmallVector<CLeaf, 1> IfNonZero;
+  llvm::SmallVector<CLeaf, 1> TerminatedIfNonZero;
+  CCond IfNonZero;
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
-  bool operator==(const CExtra &O) const {
-    return IfNonZero == O.IfNonZero && HasWrites == O.HasWrites &&
-           Writes == O.Writes && WritesZero == O.WritesZero &&
-           WritesGlobals == O.WritesGlobals;
-  }
 };
 } // namespace
 
@@ -127,6 +124,7 @@ public:
   const Expr *Bad = nullptr;
   CErr Err = CErr::None;
   llvm::SmallVector<CLeaf, 1> Terminated, TerminatedIfNonZero;
+  CCond IfNonZero;
   bool Guarded = false;
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
@@ -141,10 +139,8 @@ public:
       return read(BO->getLHS(), Out) && read(BO->getRHS(), Out);
     if (BO && BO->getOpcode() == BO_LOr)
       return readIfNonZero(BO, Out);
-    if (Guarded && !isTerminatedCall(E))
-      return fail(E, CErr::Form);
     if (const auto *CE = dyn_cast<CallExpr>(E);
-        CE &&
+        CE && !Guarded &&
         (CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes ||
          CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero))
       return readWrites(CE);
@@ -158,39 +154,33 @@ public:
     EachUses.clear();
     if (!lin(BO->getLHS(), 1, A, KA) || !lin(BO->getRHS(), -1, A, KA))
       return false;
+    int64_t Factors = 0;
+    for (const auto &[L, Times] : A)
+      if ((Factors += std::abs(Times)) > MostFactors)
+        return fail(BO, CErr::Big);
     if (A.empty())
       return fail(BO, CErr::Unused);
     CCmp C;
     C.Src = BO;
     auto Make = [&](int64_t Sign, int64_t Bound, bool NE) {
-      llvm::SmallVector<std::pair<CLeaf, int64_t>, 4> Sum;
-      for (auto &Part : A) {
-        auto It =
-            llvm::find_if(Sum, [&](auto &P) { return P.first == Part.first; });
-        if (It == Sum.end())
-          Sum.push_back({Part.first, Sign * Part.second});
-        else
-          It->second += Sign * Part.second;
-      }
       CAtom At;
       At.NE = NE;
-      for (auto &[L, Co] : Sum) {
-        if (Co == 0)
-          continue;
-        if (Co == 1 && At.X.K == CLeaf::None)
-          At.X = L;
-        else if (Co == -1 && At.Y.K == CLeaf::None)
-          At.Y = L;
+      for (const auto &Part : A) {
+        auto It = llvm::find_if(
+            At.Terms, [&](const CTerm &T) { return T.Of == Part.first; });
+        if (It == At.Terms.end())
+          At.Terms.push_back({Part.first, Sign * Part.second});
         else
-          return fail(BO, CErr::Shape);
+          It->Times += Sign * Part.second;
       }
-      if (At.X.K == CLeaf::None && At.Y.K == CLeaf::None)
+      llvm::erase_if(At.Terms, [](const CTerm &T) { return T.Times == 0; });
+      if (At.Terms.empty())
         return fail(BO, CErr::Unused);
-      if (At.X.K != CLeaf::None && At.Y.K != CLeaf::None)
-        for (const CLeaf &Each : {At.X, At.Y})
-          if (Each.K == CLeaf::Each)
+      if (At.Terms.size() > 1)
+        for (const CTerm &T : At.Terms)
+          if (T.Of.K == CLeaf::Each)
             return fail(llvm::find_if(EachUses,
-                                      [&](auto &U) { return U.first == Each; })
+                                      [&](auto &U) { return U.first == T.Of; })
                             ->second,
                         CErr::EachNotConst);
       if (llvm::AddOverflow(Bound, -Sign * KA, At.C))
@@ -220,15 +210,10 @@ public:
       break;
     }
     if (Ok)
-      Out.push_back(std::move(C));
+      (Guarded ? IfNonZero : Out).push_back(std::move(C));
     return Ok;
   }
 
-  static bool isTerminatedCall(const Expr *E) {
-    const auto *CE = dyn_cast<CallExpr>(E->IgnoreParenImpCasts());
-    return CE &&
-           CE->getBuiltinCallee() == Builtin::BI__builtin_safec_terminated;
-  }
   bool readIfNonZero(const BinaryOperator *BO, CCond &Out) {
     const auto *Eq =
         dyn_cast<BinaryOperator>(BO->getLHS()->IgnoreParenImpCasts());
@@ -303,7 +288,7 @@ public:
   std::optional<CLeaf> leaf(const Expr *E) {
     auto L = name(E);
     if (!L || L->K == CLeaf::Result || L->K == CLeaf::Each ||
-        L->K == CLeaf::Local)
+        L->K == CLeaf::Local || L->K == CLeaf::Pointee)
       return L;
     const auto *DRE = cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     if (!DRE->getDecl()->getType()->isIntegralOrEnumerationType())
@@ -318,7 +303,14 @@ public:
     if (const auto *ASE =
             dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts()))
       return element(ASE);
-    const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
+    const Expr *Written = E->IgnoreParenImpCasts();
+    if (const auto *ME = dyn_cast<MemberExpr>(Written);
+        ME && ME->isArrow() && isa<FieldDecl>(ME->getMemberDecl()))
+      return pointee(ME, ME->getBase(), cast<FieldDecl>(ME->getMemberDecl()));
+    if (const auto *UO = dyn_cast<UnaryOperator>(Written);
+        UO && UO->getOpcode() == UO_Deref)
+      return pointee(UO, UO->getSubExpr(), nullptr);
+    const auto *DRE = dyn_cast<DeclRefExpr>(Written);
     if (!DRE)
       return std::nullopt;
     const ValueDecl *VD = DRE->getDecl();
@@ -365,8 +357,38 @@ public:
   }
 
 private:
+  /// The factors of a comparison add up to at most this, so that no sum of
+  /// 64-bit values it computes wraps in 128 bits.
+  static constexpr int64_t MostFactors = int64_t(1) << 32;
   using Lin = llvm::SmallVector<std::pair<CLeaf, int64_t>, 4>;
   llvm::SmallVector<std::pair<CLeaf, const Expr *>, 2> EachUses;
+
+  /// '*p' or 'p->f' for a parameter p, Base, of a function.
+  std::optional<CLeaf> pointee(const Expr *E, const Expr *Base,
+                               const FieldDecl *FD) {
+    const auto *DRE = dyn_cast<DeclRefExpr>(Base->IgnoreParenImpCasts());
+    const auto *Parm = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+    if (!Parm || (FD && FD->getParent()->isUnion()))
+      return failLeaf(E, CErr::Form);
+    std::optional<CLeaf> L = name(DRE);
+    if (!L)
+      return std::nullopt;
+    if (FD && FD->isBitField())
+      return failLeaf(E, CErr::BitField);
+    if (E->getType().isVolatileQualified() || E->getType()->isAtomicType())
+      return failLeaf(E, CErr::Volatile);
+    if (FD ? FD->hasAttr<GuardedByAttr>() : Parm->hasAttr<PtGuardedByAttr>())
+      return failLeaf(E, CErr::Guarded);
+    if (auto N = Parm->getType()->getNullability();
+        N && (*N == NullabilityKind::Nullable ||
+              *N == NullabilityKind::NullableResult))
+      return failLeaf(E, CErr::MayBeNull);
+    if (!E->getType()->isIntegralOrEnumerationType())
+      return failLeaf(E, CErr::Type);
+    L->K = CLeaf::Pointee;
+    L->FD = FD;
+    return L;
+  }
 
   /// A loop _Invariant's operand: an integer local or parameter, or a field
   /// reached from one through '.' and '->'.
@@ -438,7 +460,8 @@ private:
     return false;
   }
 
-  bool lin(const Expr *E, int64_t Sign, Lin &L, int64_t &KA) {
+  /// Adds Factor * E to L and KA.
+  bool lin(const Expr *E, int64_t Factor, Lin &L, int64_t &KA) {
     E = E->IgnoreParens();
     if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E)) {
       switch (ICE->getCastKind()) {
@@ -446,43 +469,96 @@ private:
       case CK_LValueToRValue:
       case CK_NoOp:
       case CK_IntegralToBoolean:
-        return lin(ICE->getSubExpr(), Sign, L, KA);
+        return lin(ICE->getSubExpr(), Factor, L, KA);
+      case CK_AtomicToNonAtomic:
+        return fail(ICE->getSubExpr()->IgnoreParens(), CErr::Volatile);
       default:
         return fail(E, CErr::Form);
       }
     }
     const auto *BO = dyn_cast<BinaryOperator>(E);
     if (BO && BO->isAdditiveOp())
-      return lin(BO->getLHS(), Sign, L, KA) &&
-             lin(BO->getRHS(), BO->getOpcode() == BO_Add ? Sign : -Sign, L, KA);
+      return lin(BO->getLHS(), Factor, L, KA) &&
+             lin(BO->getRHS(), BO->getOpcode() == BO_Add ? Factor : -Factor, L,
+                 KA);
     if (const auto *UO = dyn_cast<UnaryOperator>(E);
         UO && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Plus))
-      return lin(UO->getSubExpr(), UO->getOpcode() == UO_Minus ? -Sign : Sign,
-                 L, KA);
+      return lin(UO->getSubExpr(),
+                 UO->getOpcode() == UO_Minus ? -Factor : Factor, L, KA);
     const auto *DRE = dyn_cast<DeclRefExpr>(E);
     if (isa<IntegerLiteral, CharacterLiteral, UnaryExprOrTypeTraitExpr>(E) ||
         (DRE && isa<EnumConstantDecl>(DRE->getDecl())) ||
         (BO &&
          (BO->isMultiplicativeOp() || BO->isShiftOp() || BO->isBitwiseOp()))) {
-      std::optional<llvm::APSInt> V;
-      if (!E->isValueDependent())
-        V = E->getIntegerConstantExpr(Ctx);
-      if (!V)
-        return fail(E, CErr::Form);
+      const bool Product = BO && BO->getOpcode() == BO_Mul;
+      const std::optional<int64_t> Exact = Product ? exactly(E) : std::nullopt;
+      if (Product && !Exact)
+        for (auto [Times, Of] : {std::pair(BO->getLHS(), BO->getRHS()),
+                                 std::pair(BO->getRHS(), BO->getLHS())})
+          if (std::optional<int64_t> By = exactly(Times)) {
+            int64_t Both;
+            if (llvm::MulOverflow(Factor, *By, Both) ||
+                std::abs(Both) > MostFactors)
+              return fail(E, CErr::Big);
+            return lin(Of, Both, L, KA);
+          }
+      const std::optional<llvm::APSInt> V =
+          Exact ? llvm::APSInt::get(*Exact) : constant(E);
+      if (!V || (Product && !Exact))
+        return fail(E, V || (Product &&
+                             (constant(BO->getLHS()) || constant(BO->getRHS())))
+                           ? CErr::Big
+                           : CErr::Form);
       if (V->isSigned() ? V->getSignificantBits() > 61
                         : V->getActiveBits() > 60)
         return fail(E, CErr::Big);
-      if (llvm::AddOverflow(KA, Sign * V->getExtValue(), KA))
+      int64_t Added;
+      if (llvm::MulOverflow(Factor, V->getExtValue(), Added) ||
+          llvm::AddOverflow(KA, Added, KA) ||
+          KA == std::numeric_limits<int64_t>::min())
         return fail(E, CErr::Big);
       return true;
     }
     if (auto Lf = leaf(E)) {
-      L.push_back({*Lf, Sign});
+      L.push_back({*Lf, Factor});
       if (Lf->K == CLeaf::Each)
         EachUses.push_back({*Lf, E});
       return true;
     }
     return fail(E, CErr::Form);
+  }
+  /// The value of E, which names nothing, with its sums and products as
+  /// mathematical integers: '0u - 1' is -1.
+  std::optional<int64_t> exactly(const Expr *E) const {
+    E = E->IgnoreParenImpCasts();
+    int64_t Out;
+    if (const auto *UO = dyn_cast<UnaryOperator>(E);
+        UO && (UO->getOpcode() == UO_Minus || UO->getOpcode() == UO_Plus)) {
+      const std::optional<int64_t> V = exactly(UO->getSubExpr());
+      if (!V || llvm::MulOverflow(
+                    *V, int64_t(UO->getOpcode() == UO_Minus ? -1 : 1), Out))
+        return std::nullopt;
+      return Out;
+    }
+    if (const auto *BO = dyn_cast<BinaryOperator>(E);
+        BO && (BO->isAdditiveOp() || BO->getOpcode() == BO_Mul)) {
+      const std::optional<int64_t> A = exactly(BO->getLHS());
+      const std::optional<int64_t> B = A ? exactly(BO->getRHS()) : std::nullopt;
+      if (!B || (BO->getOpcode() == BO_Mul   ? llvm::MulOverflow(*A, *B, Out)
+                 : BO->getOpcode() == BO_Add ? llvm::AddOverflow(*A, *B, Out)
+                                             : llvm::SubOverflow(*A, *B, Out)))
+        return std::nullopt;
+      return Out;
+    }
+    const std::optional<llvm::APSInt> V = constant(E);
+    if (!V || (V->isSigned() ? V->getSignificantBits() > 61
+                             : V->getActiveBits() > 60))
+      return std::nullopt;
+    return V->getExtValue();
+  }
+  std::optional<llvm::APSInt> constant(const Expr *E) const {
+    return E->isValueDependent() ? std::nullopt
+                                 : E->getIntegerConstantExpr(Ctx);
   }
 };
 } // namespace
@@ -513,7 +589,8 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
       return false;
     Terminated.append(R.Terminated);
     if (Extra) {
-      Extra->IfNonZero.append(R.TerminatedIfNonZero);
+      Extra->TerminatedIfNonZero.append(R.TerminatedIfNonZero);
+      Extra->IfNonZero.append(R.IfNonZero);
       Extra->HasWrites |= R.HasWrites;
       Extra->Writes.append(R.Writes);
       Extra->WritesZero.append(R.WritesZero);
@@ -541,8 +618,8 @@ void safec::libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
   if (std::holds_alternative<SafeCLibraryByte>(*Fact)) {
     CLeaf R{CLeaf::Result, 0, nullptr};
     CCmp Lo, Hi;
-    Lo.Atoms.push_back({CLeaf(), R, 1, false});
-    Hi.Atoms.push_back({R, CLeaf(), 255, false});
+    Lo.Atoms.push_back({{{R, -1}}, 1, false});
+    Hi.Atoms.push_back({{{R, 1}}, 255, false});
     C.Post.push_back(Lo);
     C.Post.push_back(Hi);
     return;
@@ -550,9 +627,9 @@ void safec::libraryPost(const ASTContext &Ctx, const FunctionDecl *FD,
   const auto &F = std::get<SafeCLibraryCount>(*Fact);
   CLeaf R{CLeaf::Result, 0, nullptr}, N{CLeaf::Param, F.Count, nullptr};
   CCmp Cmp;
-  Cmp.Atoms.push_back({R, N, 0, false});
+  Cmp.Atoms.push_back({{{R, 1}, {N, -1}}, 0, false});
   if (F.MinusOne)
-    Cmp.Atoms.push_back({CLeaf(), R, 1, false});
+    Cmp.Atoms.push_back({{{R, -1}}, 1, false});
   C.Post.push_back(Cmp);
 }
 
@@ -566,7 +643,8 @@ FnContracts safec::readFnContracts(const ASTContext &Ctx, ContractOwner Owner) {
   CExtra X;
   if (readContracts<SafeCPostAttr>(Ctx, SafeCContractKind::Post, Owner, C.Post,
                                    C.PostTerminated, &X)) {
-    C.PostTerminatedIfNonZero = X.IfNonZero;
+    C.PostTerminatedIfNonZero = X.TerminatedIfNonZero;
+    C.PostIfNonZero = X.IfNonZero;
     C.HasWrites = X.HasWrites;
     C.Writes = X.Writes;
     C.WritesZero = X.WritesZero;
@@ -619,16 +697,17 @@ bool safec::satisfies(
     const CCond &C,
     llvm::function_ref<std::optional<llvm::APInt>(const CLeaf &)> ValueOf) {
   constexpr unsigned Bits = 128;
-  auto Operand = [&](const CLeaf &L) -> std::optional<llvm::APInt> {
-    return L.K == CLeaf::None ? llvm::APInt(Bits, 0) : ValueOf(L);
-  };
   return llvm::all_of(C, [&](const CCmp &Cmp) {
     return llvm::all_of(Cmp.Atoms, [&](const CAtom &A) {
-      const std::optional<llvm::APInt> X = Operand(A.X), Y = Operand(A.Y);
-      if (!X || !Y)
-        return false;
+      llvm::APInt Sum(Bits, 0);
+      for (const CTerm &T : A.Terms) {
+        const std::optional<llvm::APInt> V = ValueOf(T.Of);
+        if (!V)
+          return false;
+        Sum += *V * llvm::APInt(Bits, T.Times, /*isSigned=*/true);
+      }
       const llvm::APInt By(Bits, A.C, /*isSigned=*/true);
-      return A.NE ? *X - *Y != By : (*X - *Y).sle(By);
+      return A.NE ? Sum != By : Sum.sle(By);
     });
   });
 }
@@ -872,7 +951,9 @@ safec::renderCond(const ASTContext &Ctx, const Expr *E, ContractOwner Owner,
              Go(UO->getSubExpr(), false);
     if (const auto *DRE = dyn_cast<DeclRefExpr>(E);
         (DRE && !isa<EnumConstantDecl>(DRE->getDecl())) ||
-        isa<ArraySubscriptExpr>(E))
+        isa<ArraySubscriptExpr, MemberExpr>(E) ||
+        (isa<UnaryOperator>(E) &&
+         cast<UnaryOperator>(E)->getOpcode() == UO_Deref))
       if (auto L = R.leaf(E)) {
         std::string T = Leaf(*L);
         std::string Plain = T;
@@ -917,18 +998,31 @@ safec::checkFor(const ASTContext &Ctx, const CCmp &Cmp, unsigned Atom,
                : "(" + T + ")";
   };
   std::string C = std::to_string(A.C), MinusC = std::to_string(-A.C);
-  if (A.Y.K == CLeaf::None)
-    return Side(A.X) + (A.NE ? " == " : " > ") + C;
-  if (A.X.K == CLeaf::None)
-    return Side(A.Y) + (A.NE ? " == " : " < ") + MinusC;
-  std::string X = Side(A.X), Y = Side(A.Y);
+  llvm::SmallVector<std::string, 2> Added, Subtracted;
+  for (const CTerm &T : A.Terms) {
+    if (std::abs(T.Times) != 1)
+      return renderCond(Ctx, Cmp.Src, Owner, K, Leaf, /*Negate=*/true);
+    (T.Times == 1 ? Added : Subtracted).push_back(Side(T.Of));
+  }
+  if (Added.size() == 1 && Subtracted.empty())
+    return Added[0] + (A.NE ? " == " : " > ") + C;
+  if (Added.empty() && Subtracted.size() == 1)
+    return Subtracted[0] + (A.NE ? " == " : " < ") + MinusC;
+  if (Subtracted.size() != 1 || (Added.size() > 1 && (A.NE || A.C > 0)))
+    return renderCond(Ctx, Cmp.Src, Owner, K, Leaf, /*Negate=*/true);
+  std::string X = Added[0], Y = Subtracted[0];
   if (A.NE)
     return X + " == " + Y + (A.C ? (A.C > 0 ? " + " + C : " - " + MinusC) : "");
-  if (A.C == 0)
-    return X + " > " + Y;
+  if (Added.size() == 1 && A.C >= 0)
+    return X + " > " + Y + (A.C ? " + " + C : "");
   if (A.C < 0)
-    return Y + " < " + MinusC + " || " + X + " > " + Y + " - " + MinusC;
-  return X + " > " + Y + " + " + C;
+    Added.insert(Added.begin(), MinusC);
+  std::string Test, Left = Y;
+  for (const std::string &Part : llvm::ArrayRef(Added).drop_back()) {
+    Test += Left + " < " + Part + " || ";
+    Left += " - " + Part;
+  }
+  return Test + Added.back() + " > " + Left;
 }
 
 static std::string srcText(Sema &S, const Expr *E) {
@@ -964,20 +1058,21 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
   if (!R.read(Cond, C)) {
     const Expr *Bad = R.Bad ? R.Bad : Cond;
     switch (R.Err) {
-    case CErr::Shape:
-      S.SafeCDiag(Bad->getExprLoc(), "contract-shape") << Which;
-      break;
     case CErr::Type:
       S.SafeCDiag(Bad->getExprLoc(), "contract-type") << srcText(S, Bad);
       break;
     case CErr::BitField:
     case CErr::Volatile:
     case CErr::Flexible:
+    case CErr::Guarded:
+    case CErr::MayBeNull:
       S.SafeCDiag(Bad->getExprLoc(), "contract-field")
-          << srcText(S, Bad)
-          << (R.Err == CErr::Volatile   ? 1
-              : R.Err == CErr::Flexible ? 2
-                                        : 0);
+          << srcText(S, Bad) << Which
+          << (R.Err == CErr::Volatile    ? 1
+              : R.Err == CErr::Flexible  ? 2
+              : R.Err == CErr::Guarded   ? 3
+              : R.Err == CErr::MayBeNull ? 4
+                                         : 0);
       break;
     case CErr::EachNotConst:
       S.SafeCDiag(Bad->getExprLoc(), "contract-each")
@@ -1244,8 +1339,10 @@ const DeclRefExpr *clang::safeCThreadVariable(const Expr *L) {
 
 bool clang::safeCIsInvariantField(const ASTContext &Ctx, const FieldDecl *FD) {
   return llvm::any_of(invariantOf(Ctx, FD->getParent()), [&](const CCmp &C) {
-    return llvm::any_of(
-        C.Atoms, [&](const CAtom &A) { return A.X.FD == FD || A.Y.FD == FD; });
+    return llvm::any_of(C.Atoms, [&](const CAtom &A) {
+      return llvm::any_of(A.Terms,
+                          [&](const CTerm &T) { return T.Of.FD == FD; });
+    });
   });
 }
 
@@ -1551,7 +1648,8 @@ clang::safeCPostParamWrites(const ASTContext &Ctx, const FunctionDecl *FD) {
   const FnContracts C = readFnContracts(Ctx, contractType(FD));
   llvm::SmallVector<const ParmVarDecl *, 4> Named;
   auto Name = [&](const CLeaf &L) {
-    if (L.K == CLeaf::Param && L.Idx < FD->getNumParams() &&
+    if ((L.K == CLeaf::Param || L.K == CLeaf::Pointee) &&
+        L.Idx < FD->getNumParams() &&
         !llvm::is_contained(Named, FD->getParamDecl(L.Idx)))
       Named.push_back(FD->getParamDecl(L.Idx));
   };
@@ -1559,11 +1657,11 @@ clang::safeCPostParamWrites(const ASTContext &Ctx, const FunctionDecl *FD) {
     Name(L);
   for (const CLeaf &L : C.PostTerminatedIfNonZero)
     Name(L);
-  for (const CCmp &Cmp : C.Post)
-    for (const CAtom &A : Cmp.Atoms) {
-      Name(A.X);
-      Name(A.Y);
-    }
+  for (const CCond *Said : {&C.Post, &C.PostIfNonZero})
+    for (const CCmp &Cmp : *Said)
+      for (const CAtom &A : Cmp.Atoms)
+        for (const CTerm &T : A.Terms)
+          Name(T.Of);
   if (Named.empty())
     return {};
   llvm::DenseMap<const ParmVarDecl *, SafeCParamWrite> First;
