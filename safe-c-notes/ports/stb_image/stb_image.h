@@ -951,7 +951,7 @@ STBIDEF const char *_Static _Nullable stbi_failure_reason(void)
 }
 
 #ifndef STBI_NO_FAILURE_STRINGS
-static int stbi__err(const char *_Static str)
+static int stbi__err(const char *_Static str) _Post(return == 0)
 {
    stbi__g_failure.reason = str;
    return 0;
@@ -4296,11 +4296,11 @@ typedef struct _View
 
 typedef struct
 {
-   char *_Owned _Nullable __indexable zout_start;
+   char *_Owned _Nullable __sized_by_or_null(zout_len) zout_start;
    int   zout_len; // bytes allocated (was zout_end)
    int   zout;     // bytes written (was a pointer)
    int   z_expandable;
-} stbi__zout;
+} _Invariant(0 <= zout && 0 <= zout_len) stbi__zout;
 
 stbi_inline static int stbi__zeof(stbi__zbuf *z)
 {
@@ -4384,10 +4384,12 @@ stbi_inline static int stbi__zhuffman_decode(stbi__zbuf *a, const stbi__zhuffman
 }
 
 static int stbi__zexpand(stbi__zout *z, int n)  // need to make room for n bytes
+   _Post(return == 0 || z->zout + n <= z->zout_len)
 {
    char *_Owned _Nullable __indexable q;
    unsigned int cur, limit, old_limit;
    if (!z->z_expandable) return stbi__err("output buffer limit","Corrupt PNG");
+   if (n < 0) return stbi__err("outofmem", "Out of memory"); // (Safe C port: no caller asks this)
    cur   = (unsigned int) z->zout;
    limit = old_limit = (unsigned) z->zout_len;
    if (limit == 0) limit = 1;
@@ -4400,7 +4402,7 @@ static int stbi__zexpand(stbi__zout *z, int n)  // need to make room for n bytes
    if (limit > INT_MAX) return stbi__err("outofmem", "Out of memory");
    q = STBI_REALLOC_SIZED(_Take(z->zout_start), old_limit, limit);
    STBI_NOTUSED(old_limit);
-   if (q == NULL) { z->zout_len = 0; return stbi__err("outofmem", "Out of memory"); }
+   if (q == NULL) { z->zout_start = NULL; z->zout_len = 0; return stbi__err("outofmem", "Out of memory"); }
    z->zout_start = q;
    z->zout_len   = limit;
    return 1;
@@ -4427,6 +4429,7 @@ static int stbi__parse_huffman_block(stbi__zbuf *a, stbi__zout *o)
 {
    int zout = o->zout;
    for(;;) {
+      _Invariant(0 <= zout);
       int z = stbi__zhuffman_decode(a, &a->z_length);
       if (z < 256) {
          char *_Nullable out;
@@ -4469,7 +4472,7 @@ static int stbi__parse_huffman_block(stbi__zbuf *a, stbi__zout *o)
          }
          out = o->zout_start;
          if (!out) return stbi__err("outofmem", "Out of memory");
-         if (len) {
+         if (len > 0) {
             _Slice(char, to, out, zout, len);
             _Slice(char, from, out, zout - dist, len);
             int i;
@@ -4541,7 +4544,7 @@ static int stbi__compute_huffman_codes(stbi__zbuf *a)
 static int stbi__parse_uncompressed_block(stbi__zbuf *a, stbi__zout *o)
 {
    stbi_uc header[4];
-   int len,nlen,k;
+   int len,nlen,k,end;
    char *_Nullable out;
    if (a->num_bits & 7)
       stbi__zreceive(a, a->num_bits & 7); // discard
@@ -4563,12 +4566,13 @@ static int stbi__parse_uncompressed_block(stbi__zbuf *a, stbi__zout *o)
    if (len > o->zout_len - o->zout)
       if (!stbi__zexpand(o, len)) return 0;
    out = o->zout_start;
+   end = o->zout + len;
    if (len) {
       if (!out) return stbi__err("outofmem", "Out of memory");
       memcpy(out + o->zout, a->zbuffer + a->zpos, len);
    }
    a->zpos += len;
-   o->zout += len;
+   o->zout = end;
    return 1;
 }
 
@@ -4649,7 +4653,8 @@ static int stbi__parse_zlib(stbi__zbuf *a, stbi__zout *o, int parse_header)
 static char *_Owned _Nullable __indexable stbi__zlib_decode_owned(const stbi_uc *__counted_by(len) buffer, int len, int initial_size, int *outlen, int parse_header)
 {
    stbi__zbuf a = { buffer, len, 0 };
-   stbi__zout o;
+   if (initial_size < 0) return NULL; // (Safe C port: malloc would refuse it)
+   stbi__zout o = {0};
    char *_Owned _Nullable __indexable p = stbi__malloc(initial_size);
    if (p == NULL) return NULL;
    o.zout_start = p;
