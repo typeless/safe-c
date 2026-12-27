@@ -4304,6 +4304,11 @@ constexpr unsigned UnsettledBudget = 4;
 
 /// The most forms one linear proof visits.
 constexpr unsigned LinearFuel = 16384;
+/// LinearFuel before the states are final.
+constexpr unsigned UnsettledFuel = 4096;
+/// The steps of LinearBudget that the use of a condition with a sum takes: a
+/// state has many, and a proof needs few.
+constexpr unsigned SaidSteps = 3;
 /// The most sums and products that one condition is read as.
 constexpr unsigned MostSaid = 64;
 /// LinearBudget for a condition that a join keeps.
@@ -4464,6 +4469,12 @@ struct LinearSearch {
   /// The polynomials that conditions with a sum of several values say are at
   /// most 0.
   std::optional<llvm::SmallVector<Polynomial, 0>> Said;
+  /// For each variable that the facts say equals an older one, the oldest.
+  llvm::DenseMap<unsigned, unsigned> Same;
+  Monomial oldest(const Monomial &M) const {
+    const auto It = M.degree() == 1 ? Same.find(M.Of[0]) : Same.end();
+    return It == Same.end() ? M : Monomial(It->second);
+  }
 };
 
 /// A scalar cell of a slot: its offset in bytes, from the slot's start or from
@@ -10986,7 +10997,9 @@ private:
   bool provesLinear(const State &St, const Linear &L) const {
     if (!L.bounded())
       return false;
+    const unsigned Fuel = Recording ? LinearFuel : UnsettledFuel;
     LinearSearch Search;
+    Search.Fuel = Fuel;
     Polynomial P;
     P.C = number(L.C);
     for (const auto &[V, K] : L.T)
@@ -11000,6 +11013,7 @@ private:
       return false;
     if (Search.Fuel == 0 && Search.UsedBalanced) {
       LinearSearch Without;
+      Without.Fuel = Fuel;
       Without.Balances = false;
       if (deepens(St, L, P, Without, Asked))
         return true;
@@ -11013,8 +11027,9 @@ private:
   bool deepens(const State &St, const Linear &L, const Polynomial &P,
                LinearSearch &Search,
                std::optional<llvm::hash_code> &Asked) const {
+    const unsigned Full = Search.Fuel;
     for (unsigned Left = 1; Left <= Steps && Search.Fuel; ++Left) {
-      if (!Asked && LinearFuel - Search.Fuel >= RepeatedFuel) {
+      if (!Asked && Full - Search.Fuel >= RepeatedFuel) {
         Asked = askedOf(St, L);
         if (FailedLinear.count(*Asked))
           return false;
@@ -11137,6 +11152,18 @@ private:
         }))
       return With(Zero, *Most);
     return false;
+  }
+  /// L <= 0 at every value its terms have in St.
+  bool holdsByRanges(const State &St, const Polynomial &L,
+                     LinearSearch &Search) const {
+    Number Most = L.C;
+    for (const auto &[M, K] : L.T) {
+      const std::optional<Number> End = endOf(St, M, K > 0, Search);
+      if (!End)
+        return false;
+      Most += K * *End;
+    }
+    return Most <= 0;
   }
   /// L > 0 at every value its terms have in St.
   bool isPositive(const State &St, const Polynomial &L,
@@ -11296,7 +11323,7 @@ private:
           searchMultiples(St, L, M.Of[0], K, Left - 1, Search))
         return true;
     }
-    if (searchSaid(St, L, Left - 1, Search))
+    if (searchSaid(St, L, Left < SaidSteps ? 0 : Left - SaidSteps, Search))
       return true;
     unsigned &Most = Search.Failed[std::move(Form)];
     Most = std::max(Most, Search.Cut ? Left : LinearBudget + 1);
@@ -11343,7 +11370,8 @@ private:
                     : std::nullopt;
   }
   /// What St's conditions with a sum of several values say, with each value of
-  /// the sums on its own.
+  /// the sums on its own, by its oldest name. One that the ranges of the values
+  /// or another condition say already is left out.
   const llvm::SmallVector<Polynomial, 0> &saidOf(const State &St,
                                                  LinearSearch &Search) const {
     if (Search.Said)
@@ -11385,6 +11413,17 @@ private:
       }
       return false;
     };
+    for (const auto &[Key, D] : St.Bounds) {
+      const unsigned X = factLeft(Key), Y = factRight(Key);
+      if (Y == Zero || X <= Y)
+        continue;
+      const std::optional<FactBound> Back = boundOf(St.Bounds, Y, X);
+      if (Back && llvm::APInt(D).isZero() && llvm::APInt(*Back).isZero()) {
+        auto [It, New] = Search.Same.try_emplace(X, Y);
+        It->second = std::min(It->second, Y);
+      }
+    }
+    std::map<decltype(Polynomial::T), Number> Strongest;
     for (const auto &[Key, D] : ofSums(St, Search)) {
       const unsigned X = factLeft(Key), Y = factRight(Key);
       if (!mathematical(X) && !mathematical(Y))
@@ -11395,31 +11434,62 @@ private:
         P.add(Monomial(X), Number(1));
       if (Y != Zero)
         P.add(Monomial(Y), Number(-1));
-      if (Expand(P) && P.T.size() > 1)
+      if (!Expand(P))
+        continue;
+      Polynomial Of;
+      for (const auto &[M, K] : P.T)
+        Of.add(Search.oldest(M), K);
+      if (Of.T.size() < 2)
+        continue;
+      llvm::sort(Of.T);
+      auto [It, New] = Strongest.try_emplace(std::move(Of.T), P.C);
+      It->second = std::max(It->second, P.C);
+    }
+    for (const auto &[T, C] : Strongest) {
+      Polynomial P;
+      P.T = T;
+      P.C = C;
+      if (!holdsByRanges(St, P, Search))
         Search.Said->push_back(std::move(P));
     }
     return *Search.Said;
   }
-  /// L less a multiple of what a condition says is at most 0, chosen so that a
-  /// value of both is gone (Lean's use_condition).
+  /// V, or the value it is constant steps from.
+  unsigned unshifted(unsigned V) const {
+    while (V != Zero && !isName(V) && Shifted[V - 1])
+      V = Shifted[V - 1]->Source;
+    return V;
+  }
+  /// L less a multiple of what a condition says is at most 0 (Lean's
+  /// use_condition): one, or as many as rid L of a value of both, or make it
+  /// meet the value it is a constant step from.
   bool searchSaid(const State &St, const Polynomial &L, unsigned Left,
                   LinearSearch &Search) const {
     for (const Polynomial &Of : saidOf(St, Search)) {
       llvm::SmallVector<Number, 2> Tried;
       for (const auto &[M, K] : L.T)
         for (const auto &[N, By] : Of.T) {
-          if (!(M == N) || (K < 0) != (By < 0) || K % By != 0)
+          if (Search.oldest(M) != N &&
+              (M.degree() != 1 || N.degree() != 1 ||
+               unshifted(M.Of[0]) != unshifted(N.Of[0])))
             continue;
-          const Number Times = K / By;
-          if (llvm::is_contained(Tried, Times))
+          if ((K < 0) != (By < 0) || K % By != 0)
             continue;
-          Tried.push_back(Times);
-          Polynomial R = L;
-          R.C -= Times * Of.C;
-          for (const auto &[V, Each] : Of.T)
-            R.add(V, -Times * Each);
-          if (searchLinear(St, R, Left, Search))
-            return true;
+          for (const Number &Times : {K / By, Number(1)}) {
+            if (llvm::is_contained(Tried, Times))
+              continue;
+            Tried.push_back(Times);
+            Polynomial R = L;
+            R.C -= Times * Of.C;
+            for (const auto &[V, Each] : Of.T) {
+              const auto *As = llvm::find_if(L.T, [&, V = V](const auto &Has) {
+                return Search.oldest(Has.first) == V;
+              });
+              R.add(As == L.T.end() ? V : As->first, -Times * Each);
+            }
+            if (searchLinear(St, R, Left, Search))
+              return true;
+          }
         }
     }
     return false;
