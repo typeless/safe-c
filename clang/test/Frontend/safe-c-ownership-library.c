@@ -11,6 +11,7 @@ void (*_Nullable signal(int, void (*_Nullable)(int)))(int);
 #define _Owned [[clang::annotate_type("safec_owned")]]
 #define _Static [[clang::annotate_type("safec_static")]]
 #define _Take(p) __builtin_safec_take(p)
+#define _Invariant(...) __attribute__((safec_invariant(__VA_ARGS__)))
 typedef unsigned long size_t;
 void *_Nullable calloc(size_t, size_t) __attribute__((alloc_size(1, 2)));
 void *_Nullable malloc(size_t) __attribute__((alloc_size(1)));
@@ -80,6 +81,27 @@ void reassigned(void (*f)(int)) {
   f = on_signal; // a function of the same type and marks
 }
 void handler_calls(int s) { free(malloc(4)); }
+static _Thread_local struct pair {
+  unsigned at, left;
+  char data[9];
+} _Invariant(at + left <= 8) pair;
+void handler_reads(int s) { char c = pair.data[pair.at]; }
+void installs_reader(void) {
+  signal(3, handler_reads); // expected-error {{a handler reads no struct with an '_Invariant'}}
+}
+static _Thread_local struct pair kept;
+static _Thread_local struct pairs {
+  int n;
+  struct pair at[2];
+} both, both_kept;
+void handler_copies(int s) { kept = pair; }
+void handler_copies_outer(int s) { both_kept = both; }
+void installs_copier(void) {
+  signal(4, handler_copies); // expected-error {{a handler reads no struct with an '_Invariant'}}
+}
+void installs_outer_copier(void) {
+  signal(5, handler_copies_outer); // expected-error {{a handler reads no struct with an '_Invariant'}}
+}
 void installs(void) {
   signal(2, handler_calls); // expected-error {{a handler calls nothing but 'write' and '_exit'}}
 }

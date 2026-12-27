@@ -29,7 +29,7 @@ CLANG = os.environ.get("CLANG", str(HERE / "../../build.noindex/bin/clang"))
 FUNCTIONS = 40
 INPUTS = 40
 CONTRACTS = 8
-ACCESS = re.compile(r"^(if|_Invariant|for|\{|\*|x \+=|s =|set|[pqtbeahzuv]\[|[epqt]->).*;$")
+ACCESS = re.compile(r"^(if|_Invariant|for|\{|\*|x \+?=|s =|set|[pqtbeahzuv]\[|[epqt]->).*;$")
 
 Shape = collections.namedtuple(
     "Shape", "declarations setup rules parameters arguments",
@@ -1022,6 +1022,71 @@ if (go(0)) *to = {small};""", {
                "if ({read#1} >= 0 && {read#1} < 8) { {put} {put} p[{read#1}] = 1; }"],
 }, "int *at, int *to, struct V *v",
     "&cells[0], go(0) ? &cells[0] : go(0) ? &pair.a : &cells[1], &pair")
+
+SHAPES["together"] = Shape("""struct R { int at, left, half, size; char *__counted_by(size) data; } _Invariant(
+0 <= at && 0 <= left && at + left <= size && size == 2 * half && size <= 16);
+struct T { struct R a, b; int n; };
+static char c4[4], c8[8], c16[16];
+static struct R all;
+static int first(struct R *r) _Writes() { return r->left > 0 ? r->data[r->at + r->left - 1] : 0; }
+static int moved(struct R *r) {
+  if (r->left > 0) {
+    r->at++;
+    r->left--;
+  }
+  return go(0);
+}""", """struct R o = {.at = 2, .left = 6, .half = 4, .size = 8, .data = c8};
+struct R g = {.at = 3, .left = 1, .half = 2, .size = 4, .data = c4};
+struct T two = {.a = o, .b = g, .n = 1}, *t = &two;
+struct R *q = {pick}, *e = {pick};
+int n = {small}, k = {small}, x = {small};""", {
+    "small": ["0", "1", "1", "2", "4", "8", "input()"],
+    "pick": ["&o", "&o", "&g", "(go(0) ? &o : &g)", "r", "&two.a", "&all"],
+    "body": ["{stmt}\n" * m for m in (3, 4, 5, 6)],
+    "stmt": ["{row}"] * 7 + ["{access}"] * 4 + ["{compound}"] * 2 + ["{assign}"],
+    "way": ["q->", "q->", "q->", "e->", "t->a.", "t->b."],
+    "assign": ["q = {pick};", "e = {pick};", "e = q;", "n = {num};", "k = {num};", "x = {num};", "*e = *q;", "*q = *e;"],
+    "num": ["{small}", "{small}", "{way}at", "{way}left", "{way}size", "n", "k", "{way}size - {way}at"],
+    "between": [""] * 9 + ["x = n;\n", "k = {num};\n", "t->n = {num};\n", "x = q->data[0];\n", "x = e->data[e->at];\n",
+                           "*e = *q;\n", "*q = *e;\n", "x = first(e);\n", "x = moved(e);\n", "q = e;\n", "e = q;\n",
+                           "e->at = {small};\n", "q->data[q->at] = 1;\n", "if (go(0)) goto out;\n",
+                           "if (q->left) x = q->data[q->at];\n", "x = go(0);\n", "t->a = t->b;\n"],
+    "row": [
+        "if ({way#1}left >= {step#1}) {\n{way#1}at += {step#1};\n{between}{way#1}left -= {step#1};\n}",
+        "if ({way#1}at >= {step#1}) {\n{way#1}at -= {step#1};\n{between}{way#1}left += {step#1};\n}",
+        "if (n >= 0 && {way#1}left >= n) {\n{way#1}at += n;\n{between}{way#1}left -= n;\n}",
+        "if ({way#1}left >= {step#1}) {\n{way#1}at += {step#1}, {way#1}left -= {step#2};\n}",
+        "while ({way#1}left > 0 && ++fuel < 40) {\n{access}\n{way#1}at++, {way#1}left--;\n}",
+        "if (n >= 0 && n <= 4) {\n{way#1}at = n;\n{between}{way#1}left = 0;\n{between}{way#1}half = 4;\n"
+        "{between}{way#1}data = {buffer}; {way#1}size = {eight};\n}",
+        "if (go(0)) {\n{way#1}at = {few};\n{between}{way#1}left = {few};\n{way#1}half = 4;\n"
+        "{way#1}data = c8; {way#1}size = 8;\n}",
+        "if ({way#1}size - {way#1}at - {way#1}left >= {step#1}) {\n{way#1}left += {step#2};\n}",
+        "{way#1}at += {way#1}left;\n{between}{way#1}left = {few};",
+        "{way#1}left = 0;\n{between}{way#1}at = {few};\n{between}{way#1}at = {few};",
+        "if (q->left >= {step#1}) {\nq->at += {step#1};\n*e = *q;\nq->left -= {step#1};\n}\n"
+        "if (e->left > 0) {\nx = e->data[e->at + e->left - 1];\n}",
+        "if (t->b.left >= {step#1}) {\nt->b.at += {step#1};\nt->a = t->b;\nt->b.left -= {step#1};\n}\n"
+        "if (t->a.left > 0) {\nx = t->a.data[t->a.at + t->a.left - 1];\n}",
+        "if (q->left >= {step#1}) {\nq->at += {step#1};\nx = {reads};\nq->left -= {step#1};\n}",
+        "while ({way#1}left > 0 && ++fuel < 40) {\n{way#1}left--;\n}\n{end}",
+        "while ({way#1}left > 0 && ++fuel < 40) {\n{way#1}at++, {way#1}left--;\n}\n{end}",
+        "if ({way#1}left >= {step#1}) {\n{way#1}left -= {step#1};\n}\n{end}",
+    ],
+    "end": ["x = {way#1}data[{way#1}at + {way#1}left];", "x = {way#1}data[{way#1}at];",
+            "if ({way#1}at < {way#1}size) {\nx = {way#1}data[{way#1}at];\n}"],
+    "reads": ["first(q)", "first(q)", "moved(q)", "first({pick})"],
+    "few": ["0", "0", "1", "2", "4", "n"],
+    "eight": ["8", "8", "8", "4", "2 * {way#1}half"],
+    "buffer": ["c8", "c8", "c8", "c16", "(go(0) ? c8 : c16)"],
+    "step": ["1", "1", "1", "2"],
+    "cond": ["go(0)", "go(0)", "{num} < {num}", "{way}left > 0"],
+    "access": ["if ({way#1}left > 0) {\nx = {way#1}data[{way#1}at + {way#1}left - 1];\n}",
+               "if ({way#1}left > 0) {\nx = {way#1}data[{way#1}at];\n}",
+               "if ({way#1}size > 0) {\nx = {way#1}data[2 * {way#1}half - 1];\n}",
+               "x = {way#1}data[{way#1}at + {way#1}left];", "if (n >= 0 && n < {way#1}left) {\nx = {way#1}data[{way#1}at + n];\n}",
+               "x = first({pick});", "x = moved({pick});"],
+}, "struct R *r", "&all")
 
 
 def expand(text, rules, rng, depth=0):

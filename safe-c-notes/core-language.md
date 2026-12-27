@@ -32,7 +32,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 |---|---|
 | `_Pre(cond)` | each call proves it; the body starts with it |
 | `_Post(cond)` | `return` names the result; each return proves it; a caller knows it after the call. `return == 0 \|\| cond` says it only of a result that is not 0 |
-| `_Invariant(cond)` after a struct | each write to a field it names keeps it; every such struct satisfies it, however it is reached. `f[]` names every element of an array field |
+| `_Invariant(cond)` after a struct | each write to a field it names keeps it, or a row of writes does, as below; every such struct satisfies it, however it is reached. `f[]` names every element of an array field |
 | `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
 | `_Terminated(p)` in a `_Post` | the bytes at `p` hold a 0 |
 | `_Writes(p, q)` | the call writes only what `p` and `q` point to; `_Writes()` lists nothing. Each is a parameter, a global pointer or array, or the address of a global or of its field: `_Writes(&count, &state.pos)` |
@@ -50,11 +50,23 @@ address, so nothing is claimed of the pointer itself. After a call its effects e
 pointer that may be null, a bit-field, a member of a union, a volatile or atomic integer and one held under a lock cannot
 be named, and neither can what a second pointer leads to (`p->q->n`).
 
-A body is
-checked against its own `_Writes`: a store reaches a listed object, a field or element inside one, or what a listed
-pointer points to, and the body does not repoint a listed pointer. An element of an array and a member of a union cannot
-be named; the array or the union is. A types file may give any of these to a library function or to a program's own legacy
-code; there, and on `__unsafe` code, they are believed. The effects of every declaration of a function are merged.
+Writes in a row to one struct are checked against its `_Invariant` once, after the last: `r->pos++; r->len--;` keeps
+`pos + len <= 63`, though the first write alone may not. A row is made of whole statements that follow each other in a
+block, or of the operands of a comma, and writes through one variable that they do not change. These end it: a call, a
+branch, a loop, a label, a return, a declaration, a statement expression, a copy of a struct, a volatile or atomic
+access, an access to a field of the same struct type by another path, and a store to a struct that may be around the one
+written. While a row is open nothing is known from the `_Invariant` of any struct of that type, since another pointer
+may lead to the struct being written. A write that reads such a field to stay in bounds is refused there. `f[]` is still
+checked at each store.
+
+A signal can arrive inside a row, so a handler does not read a struct with an `_Invariant`, whole or by field (SC0029).
+The ownership check finds this; with that check off, a handler is trusted.
+
+A body is checked against its own `_Writes`: a store reaches a listed object, a field or element inside one, or what a
+listed pointer points to, and the body does not repoint a listed pointer. An element of an array and a member of a union
+cannot be named; the array or the union is. A types file may give any of these to a library function or to a program's
+own legacy code; there, and on `__unsafe` code, they are believed. The effects of every declaration of a function are
+merged.
 
 A null argument for a listed parameter writes nothing, so `strtol(s, NULL, 10)` is allowed in a body that lists nothing. So
 is `fflush(NULL)`, although it writes every open stream: checked code cannot read inside a `FILE`, so no fact is lost.
@@ -194,13 +206,20 @@ Two products by the same factor `w >= 0`, of any types, are related where neithe
 ranges say so, if a test such as `h <= MAX / w` was passed, or if its other factor is between 0 and that of a product by
 `w` that does not.
 
-A condition that sums several values bounds one of them where the linear proof meets it: from `start + ahead <= size` and
-`n <= ahead` follows `start + n <= size`, and `ahead -= n; start += n;` keeps the first. The proof subtracts the whole
-condition, times what the shared value is multiplied by, and goes on with the rest.
+A condition that sums several values bounds one of them where the linear proof meets it: from `start + ahead <= size`
+and `n <= ahead` follows `start + n <= size`, and `ahead -= n; start += n;` keeps the first. The proof subtracts the
+whole condition, times what the shared value is multiplied by, and goes on with the rest. The shared value may also be a
+constant away from one the condition names. A condition that the ranges of its values imply, or that a stronger one with
+the same values does, is not tried.
 
-Where branches meet, a condition that one of them states is kept if every other branch proves it of the values it holds in
-their place, in at most 3 steps. So `if (n > size - used) if (!grow(b, n)) return 0;` leaves `used + n <= size` after it,
-from the test on one side and from the `_Post` of `grow` on the other. A loop head keeps only what each arm states.
+Where branches meet, a condition that one of them states is kept if every other branch proves it of the values it holds
+in their place, in at most 3 steps, and if every value in it was computed on each way there. So `if (n > size - used) if
+(!grow(b, n)) return 0;` leaves `used + n <= size` after it, from the test on one side and from the `_Post` of `grow` on
+the other. A loop head keeps only what each arm states.
+
+A register is what its instruction says (`t = left - 1`) only where that instruction has run on each way there: each
+state holds the set of these registers, and a join takes what all its arms have. After a loop or a branch that may not
+run, `t` is the value of an earlier `left`, or has none, and a proof does not replace it by `left - 1`.
 
 A factor may also be replaced by its largest value, so `(j & 1) * w + k` with `k < w` stays inside `2 * w` elements. A
 factor that is another value plus a constant is expanded where that sum does not wrap: rows of `w + 1` elements, as in
@@ -280,6 +299,7 @@ safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
 | BoundsCoreSound.lean | `bounds_sound`: an accepted program reaches no failing check |
 | BoundsCoreHoles.lean | for each switch, a program that goes wrong with it off |
 | BoundsCoreRows.lean | effect rows, the frame rule, and the triple `{A} code {B} ! row` |
+| WriteRow.lean | `row_sound`: a row of writes checked after the last, with a program that goes wrong for each rule of a row, and for a handler that reads such a struct |
 | CoreRow.lean | `holds_after`: after a row, exactly the ownership facts hold that no effect of it ends; and what a `free`, a move, a store, a `_Take` and a call end in Core.lean's checker, whose accepted programs reach no use after free (`core_sound`), is what their rows end. The preconditions, new borrows, joins, and a call that takes an owner only if it succeeds are not stated as rows |
 | BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
 
