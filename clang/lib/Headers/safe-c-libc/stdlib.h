@@ -49,7 +49,8 @@
 
 void *_Nullable (malloc)(size_t size) _Writes();
 void *_Nullable (calloc)(size_t count, size_t size) _Writes();
-void *_Nullable (realloc)(void *_Nullable __unsafe_indexable p, size_t size);
+void *_Nullable (realloc)(void *_Nullable __unsafe_indexable p, size_t size)
+    _Writes();
 void *_Nullable (aligned_alloc)(size_t alignment, size_t size) _Writes();
 
 void (abort)(void);
@@ -135,7 +136,8 @@ char *__unsafe_indexable _Nullable (initstate)(
 #endif
 #if !defined(_ANSI_SOURCE) &&                                                 \
     (!defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE))
-void *_Nullable (reallocf)(void *_Nullable __unsafe_indexable p, size_t size);
+void *_Nullable (reallocf)(void *_Nullable __unsafe_indexable p, size_t size)
+    _Writes();
 void (qsort_r)(void *__sized_by(n * size) _Nonnull base, size_t n, size_t size,
                void *_Nullable context,
                int (*_Nonnull compare)(void *, const void *, const void *));
@@ -161,7 +163,7 @@ void (srandomdev)(void);
 char *__null_terminated _Nullable (realpath)(
     const char *__null_terminated _Nonnull path, char *_Nullable resolved);
 void *__sized_by_or_null(size) _Nullable (reallocf)(
-    void *_Nullable __unsafe_indexable p, size_t size);
+    void *_Nullable __unsafe_indexable p, size_t size) _Writes();
 char *(gcvt)(double v, int digits, char *_Nonnull buf);
 char *_Nullable (setstate)(char *_Nonnull state);
 char *_Nullable (initstate)(unsigned seed,
