@@ -41,6 +41,7 @@ configured to compile any of it.
 | Sizes: `stbi__malloc_mad*` return `__sized_by_or_null(a*b*c + add)`, with the overflow tests written in them, and `stbi__convert_format` takes `data` with its size. `_Invariant`s bound the image's width and height in the context and the GIF state; each is tested before it is stored, and a BMP's height, which may be negative, stays in `stbi__bmp_data` | 42 of the 344 accesses that `-fsafe-c-bounds=proven` refused are proven, 44 of them in `stbi__convert_format` against 2 more elsewhere. No test was added inside a loop |
 | `stbi__convert_format` tests that both channel counts are 1 to 4, where the original has an assert | the switch tells the counts apart only in that range, and the prover needs it. The public functions already reject other counts ("bad req_comp"), so no result changes |
 | PNG: the size of a row in the data is computed for each kind of bit depth (`x * filter_bytes` from 8 bits up), and where a row starts from its number, not by a pointer stepped from row to row. Its loops run over that size. Tests made once for an image, or for an interlaced pass, bound the channels, the depth, the width and the height, and compare the row sizes | the prover relates `(width + 1) * j` to the length of the data, and so 53 of the 56 accesses it refused in `stbi__create_png_image_raw` are proven with images of at most 4096 pixels a side. The tests refuse only sizes the original does too |
+| JPEG: the resamplers and the color converter take rows with their sizes (`w` samples in, `w*hs` out), and an `_Invariant` keeps each component's row offsets at or before its plane's last row. The sizes are tested once per component and image; for each row of the image, a few comparisons per component tie them to the plane and the line buffer. A row past `decode_n` is the first component's, where the port had one spare byte | all 62 accesses that `-fsafe-c-bounds=proven` refused in `load_jpeg_image`, `stbi__jpeg_out_row`, the four resamplers and `stbi__YCbCr_to_RGB_row` are proven. No test is added per pixel, and JPEG decoding is as fast as before |
 | `stbi__errpuc` is a function returning a typed null | the macro made a pointer from an integer |
 | `stbi__free_jpeg_components` frees all four components; `stbi__do_png` and it are `_Empties` | so the checker knows the struct is empty when it is freed |
 | An empty IDAT chunk before any data reads nothing (`idata` stays null) | found by the fuzz test: the first version of the port rejected it |
@@ -59,9 +60,9 @@ original, now stops the program.
 
 ## Cost
 
-`diff -u orig/stb_image.h stb_image.h`: 1,159 lines added, 1,088 removed (of 7,812).
-Annotations in the added lines: 171 `_Nullable`, 133 `__indexable`, 101 `_Owned`, 40 `__counted_by(_or_null)`, 32 `_Take`,
-4 `__sized_by_or_null`, 17 `__unsafe_indexable`, 9 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `__unsafe` function.
+`diff -u orig/stb_image.h stb_image.h`: 1,226 lines added, 1,123 removed (of 7,812).
+Annotations in the added lines: 175 `_Nullable`, 109 `__indexable`, 101 `_Owned`, 69 `__counted_by(_or_null)`, 33 `_Take`,
+4 `__sized_by_or_null`, 17 `__unsafe_indexable`, 4 `_Slice`, 5 `_Static`, 4 `_View`, 3 `_Unchecked`, 2 `_Empties`, 1 `__unsafe` function.
 
 Speed, `test/run.sh bench` (the 109 valid images, 20 decodes each, best of 7, all at -O2, on this Mac, arm64):
 
@@ -89,8 +90,8 @@ a copy:
 So the restructuring costs about 3% and the checks the rest. Constant offsets (`o[0]` to `o[7]`) carry `nuw` since
 6cc0ad01, which folds the checks they imply (the IDCT went from 102 to 57 branches), but the time is in loops with
 variable indices, so the bench barely moved (0.66x to 0.67x). In JPEG the checks are spread over the Huffman decoder, the
-IDCT and the color conversion; checking the color conversion's rows and the 2x2 resampler's rows once (`_Slice`) instead of
-per byte took JPEG from 0.61x to 0.65x. BMP and GIF spend their time in byte-at-a-time reads (`stbi__get8`), each checked.
+IDCT and the color conversion; checking the color conversion's rows and the 2x2 resampler's rows once instead of per byte
+(by `_Slice`; the input rows' sizes are now in the parameters) took JPEG from 0.61x to 0.65x. BMP and GIF spend their time in byte-at-a-time reads (`stbi__get8`), each checked.
 The images are small (up to 320x240), so per-image costs (the zeroed allocations) count too.
 
 ## Tests
