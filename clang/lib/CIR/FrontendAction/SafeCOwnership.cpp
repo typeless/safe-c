@@ -1400,6 +1400,27 @@ private:
       return fail(SafeCRule::SignalHandler, "a signal handler is named, and defined in this file");
     struct Calls : RecursiveASTVisitor<Calls> {
       const CallExpr *Bad = nullptr;
+      const Expr *Kept = nullptr;
+      static bool hasInvariant(const RecordDecl *RD) {
+        RD = RD ? RD->getDefinition() : nullptr;
+        return RD && (RD->hasAttr<SafeCInvariantAttr>() ||
+                      llvm::any_of(RD->fields(), [](const FieldDecl *F) {
+                        return hasInvariant(
+                            F->getType()->getBaseElementTypeUnsafe()->getAsRecordDecl());
+                      }));
+      }
+      bool VisitMemberExpr(MemberExpr *M) {
+        const auto *F = dyn_cast<FieldDecl>(M->getMemberDecl());
+        const RecordDecl *RD = F ? F->getParent()->getDefinition() : nullptr;
+        if (RD && RD->hasAttr<SafeCInvariantAttr>())
+          Kept = M;
+        return true;
+      }
+      bool VisitCastExpr(CastExpr *C) {
+        if (C->getCastKind() == CK_LValueToRValue && hasInvariant(C->getType()->getAsRecordDecl()))
+          Kept = C;
+        return true;
+      }
       bool VisitCallExpr(CallExpr *C) {
         const FunctionDecl *D = C->getDirectCallee();
         StringRef N = D && D->getIdentifier() ? D->getName() : StringRef();
@@ -1410,13 +1431,18 @@ private:
     } W;
     W.TraverseStmt(Def->getBody());
     // An '__unsafe' handler is believed; its '__unsafe' was needed for this.
-    if (W.Bad && R.trusted(Def))
+    if ((W.Bad || W.Kept) && R.trusted(Def))
       R.ReliesOnUnsafe.insert(Def);
     else if (W.Bad)
       fail(SafeCRule::SignalHandler,
            "a signal may arrive in the middle of 'malloc' or 'printf', so a handler "
            "calls nothing but 'write' and '_exit'; set a 'volatile sig_atomic_t' and "
            "act on it later");
+    else if (W.Kept)
+      fail(SafeCRule::SignalHandler,
+           "a signal may arrive between two writes that keep an '_Invariant' only "
+           "together, so a handler reads no struct with an '_Invariant', whole or by "
+           "field; set a 'volatile sig_atomic_t' and act on it later");
   }
   /// Is A a pointer of a view parameter that may not change it?
   bool fixedPart(Value A) {

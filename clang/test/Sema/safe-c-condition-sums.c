@@ -97,8 +97,13 @@ void takes(struct window *w, unsigned n) {
 void takes_first(struct window *w, unsigned n) {
   if (n > w->ahead)
     return;
-  w->start += n; // expected-error {{Safe C cannot prove '(w->start + n) + w->ahead <= w->size' after this write to 'w->start'}} expected-note {{check the new value first}}
+  w->start += n;
   w->ahead -= n;
+}
+void takes_one_side(struct window *w, unsigned n) {
+  if (n > w->ahead)
+    return;
+  w->start += n; // expected-error {{Safe C cannot prove '(w->start + n) + w->ahead <= w->size' after this write to 'w->start'}} expected-note {{check the new value first}}
 }
 void grows(struct window *w) {
   w->half += 1; // expected-error {{Safe C cannot prove 'w->size == 2 * (w->half + 1)' after this write to 'w->half'}} expected-note {{check the new value first}}

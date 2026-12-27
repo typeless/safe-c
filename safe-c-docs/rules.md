@@ -115,7 +115,7 @@ shows what they access.
 | Guarded data is not passed to a function that gives back its lock (`_Releases`) | Lock |
 | A variable of the C library that any thread may change (`optind`, `timezone`, `h_errno`) is used only in `__unsafe` | LibVar |
 | A `_Private` struct's fields are used only inside `__unsafe` (`thread.h`'s handles) | Private |
-| A signal handler calls only `write` and `_exit` | Signal |
+| A signal handler calls only `write` and `_exit`, and does not read a struct with an `_Invariant`, whole or by field: the signal may arrive between writes that keep it only together | Signal, WriteRow |
 | A thread is given an owner, which moves into it: the spawning thread cannot use it after | [THREADS.md](../safe-c-lean/THREADS.md) |
 | What a thread is given owns everything it reaches (`_Send`): every pointer in it is `_Owned` or `_Static` (a `_Thread_local` address is neither) | [THREADS.md](../safe-c-lean/THREADS.md), owners only: `_Static` is not modeled |
 | A global is guarded by one global lock (not `_Thread_local`), and a lock's fields are touched only by its `__unsafe` lock and unlock | [THREADS.md](../safe-c-lean/THREADS.md): several globals under one lock (S4); the lock's own fields are not modeled |

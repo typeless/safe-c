@@ -54,7 +54,7 @@
    @annotation `_Writes(p, ...)` | Safe C | on a function: a call writes only what the named pointers point to (parameters, global pointers and arrays, or the address of a global or its field, as `&count`), and any `_Thread_variable`, such as errno; `_Writes()` names none. The body is checked against it. Without it, a call may write any memory a pointer reaches, so facts about that memory end | a parameter that is `&` instead of `&mut` | `void clear(int *__counted_by(n) p, int n) _Writes(p);`
    @annotation `_WritesZero(p, ...)` | Safe C | as `_Writes`, and every byte written is 0 | none | `void wipe(char *__counted_by(n) p, int n) _WritesZero(p);`
    @annotation `_Terminated(p)` | Safe C | in a `_Post`: the bytes at `p` hold a 0 | returning a `CStr` | `int name(char *__counted_by(n) p, int n) _Post(return == 0 || _Terminated(p));`
-   @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`; every such struct is known to satisfy it. As a statement at the top level of a loop body: proven there on each arrival, known after it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
+   @annotation `_Invariant(cond)` | Safe C | after a struct's closing brace: each write to the fields it names must keep `cond`, or the last of several writes in a row to one struct, with no call, branch or copy between them; every such struct is known to satisfy it. As a statement at the top level of a loop body: proven there on each arrival, known after it | a type whose constructor and setters keep a bound | `struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);`
    @annotation `__unsafe` | Safe C | a block or function where Safe C's rules are lifted; a block's ownership is still checked, a function's is not (its callers are held to its signature, and a function whose body would pass gets a warning) | `unsafe { }` | `int first(va_list ap) { int v; __unsafe { v = va_arg(ap, int); } return v; }`
    @annotation `#pragma clang safe_c legacy` | Safe C | in a header not yet ported: its declarations are trusted, its code unchecked | an `extern "C"` block over unaudited C | first line of a header not yet ported
    @annotation `_Slice(T, name, base, start, n)` | Safe C | declares `name`, `n` elements of `base` from index `start`, and its count `name_n`; checked once where it is made, so a loop over it has no check per element (a slice that does not fit stops the program there) | `&buf[start..start + n]` | `void tail(const unsigned char *__counted_by(n) out, size_t n, size_t at) { _Slice(const unsigned char, from, out, at, 4); (void)from; }`
@@ -145,6 +145,11 @@
      _Invariant(cond)  after a struct's closing brace: each write to a field it
                        names proves it still holds; every such struct (a
                        parameter, a pointer's target) is known to satisfy it.
+                       Writes in a row to one struct ('r->pos++; r->len--;')
+                       prove it once, after the last. Nothing is known from it
+                       before that, and a call, a branch, a return, a copy of a
+                       struct, an atomic or volatile access and a use of
+                       another struct of the type end the row.
      _Invariant(cond); at the top level of a loop body: proven where it is
                        written, from the code before the loop and after each
                        pass; known after it. It names locals, parameters and

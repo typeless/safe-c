@@ -97,6 +97,26 @@ static uint64_t sizeOfFixed(const ASTContext &Ctx, QualType T) {
 constexpr uint64_t IndexablePastBytes = SafeCLargestObjectBytes * 2;
 constexpr uint64_t NearPastBytes = SafeCLargestObjectBytes * 64;
 
+/// An object that is a variable, or that a pointer variable leads to, and
+/// members of it: 's->a.b' is {s, true, {b, a}}.
+struct MemberPath {
+  const VarDecl *Root;
+  bool Arrow;
+  llvm::SmallVector<const FieldDecl *, 2> Members;
+  bool operator==(const MemberPath &O) const {
+    return Root == O.Root && Arrow == O.Arrow && Members == O.Members;
+  }
+};
+
+/// Writes in a row to fields that the _Invariant of one struct names, with
+/// nothing between them that could rely on it. It is checked after the last;
+/// from the first to there nothing is known from the _Invariant of a Struct.
+struct WriteRow {
+  const RecordDecl *Struct;
+  MemberPath Object;
+  llvm::SmallVector<const Expr *, 4> Writes;
+};
+
 class Lowering {
   Sema &S;
   ASTContext &Ctx;
@@ -123,6 +143,11 @@ class Lowering {
   /// the local: codegen has filled the object with zero bytes by then.
   using BeingSetLocals = llvm::SmallVector<const VarDecl *, 1>;
   llvm::DenseMap<const Stmt *, BeingSetLocals> SetBy;
+  std::deque<WriteRow> Rows;
+  /// The row of each write of one.
+  llvm::DenseMap<const Expr *, const WriteRow *> RowOf;
+  /// The row whose first write is done and whose last is not.
+  const WriteRow *OpenRow = nullptr;
 
 public:
   Lowering(Sema &S, const Decl *D, CFG &G, ParentMap &PM)
@@ -193,6 +218,7 @@ public:
       ReadWhileSet.insert_range(safec::setAgainByGoto(F.D->getBody()));
     for (const VarDecl *VD : ReadWhileSet)
       setsWith(VD, VD->getInit());
+    findRows(F.D->getBody(), AddressTaken);
     llvm::StringMap<const FieldDecl *> FieldOfPlace;
     llvm::StringMap<QualType> TypeOfPlace;
     Unsequenced = safeCUnsequenced(
@@ -843,7 +869,190 @@ private:
       emit(Store{J->getType(), A, V, Ctx.VoidTy});
   }
 
+  /// The variable that Path, a member of an object, starts from.
+  static std::optional<MemberPath> memberPath(const MemberExpr *ME) {
+    MemberPath Path{nullptr, false, {}};
+    while (true) {
+      Path.Arrow = ME->isArrow();
+      const Expr *Base = Path.Arrow ? ME->getBase()->IgnoreParenImpCasts()
+                                    : ME->getBase()->IgnoreParens();
+      if (const auto *DRE = dyn_cast<DeclRefExpr>(Base)) {
+        Path.Root = dyn_cast<VarDecl>(DRE->getDecl());
+        return Path.Root ? std::optional(std::move(Path)) : std::nullopt;
+      }
+      ME = Path.Arrow ? nullptr : dyn_cast<MemberExpr>(Base);
+      const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+      if (!FD)
+        return std::nullopt;
+      Path.Members.push_back(FD);
+    }
+  }
+
+  /// What E assigns, increments or decrements, or null.
+  static const Expr *written(const Expr *E) {
+    if (const auto *BO = dyn_cast<BinaryOperator>(E))
+      return BO->isAssignmentOp() ? BO->getLHS()->IgnoreParens() : nullptr;
+    const auto *UO = dyn_cast<UnaryOperator>(E);
+    return UO && UO->isIncrementDecrementOp() ? UO->getSubExpr()->IgnoreParens()
+                                              : nullptr;
+  }
+
+  /// The field E writes that an _Invariant names as a value, or null.
+  const MemberExpr *namedWrite(const Expr *E) const {
+    const Expr *L = written(E);
+    const auto *ME = L ? dyn_cast<MemberExpr>(L) : nullptr;
+    const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    return FD && safeCIsInvariantValueField(Ctx, FD) ? ME : nullptr;
+  }
+
+  /// Whether an object of type RD has one of type Of inside it.
+  static bool contains(const RecordDecl *RD, const RecordDecl *Of) {
+    RD = RD ? RD->getDefinition() : nullptr;
+    return RD && llvm::any_of(RD->fields(), [&](const FieldDecl *FD) {
+             const RecordDecl *In =
+                 FD->getType()->getBaseElementTypeUnsafe()->getAsRecordDecl();
+             return In && (In->getDefinition() == Of || contains(In, Of));
+           });
+  }
+
+  /// Whether L is in a struct that may be the one Row's object is inside of,
+  /// by another path. After a store to L nothing could be shown of the fields
+  /// that Row has not written.
+  static bool mayBeAround(const WriteRow &Row, const Expr *L) {
+    const auto *ME = dyn_cast<MemberExpr>(L);
+    const std::optional<MemberPath> Path =
+        ME ? memberPath(ME) : std::optional<MemberPath>();
+    if (Path && Path->Root == Row.Object.Root)
+      return false;
+    for (; ME; ME = dyn_cast<MemberExpr>(ME->getBase()->IgnoreParens()))
+      if (const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+          FD && contains(FD->getParent(), Row.Struct))
+        return true;
+    return false;
+  }
+
+  /// Whether E, a statement whose own expression is Whole or part of one, may
+  /// stand in Row: it calls nothing, has no control flow, copies no struct,
+  /// touches nothing volatile or atomic, reaches a Struct only as Row's object,
+  /// leaves Row's variable alone, and writes no struct that may be around it.
+  /// Only Whole may write a field an _Invariant names.
+  bool fitsRow(const WriteRow &Row, const Expr *E, const Expr *Whole) const {
+    const QualType T = E->getType();
+    if (E->containsErrors() || T.isVolatileQualified() || T->isAtomicType() ||
+        T->isVariablyModifiedType() || (E->isPRValue() && T->isRecordType()))
+      return false;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(E))
+      return OVE->getSourceExpr() && fitsRow(Row, OVE->getSourceExpr(), Whole);
+    if (const auto *Size = dyn_cast<UnaryExprOrTypeTraitExpr>(E))
+      return !Size->getTypeOfArgument()->isVariablyModifiedType();
+    if (const auto *BO = dyn_cast<BinaryOperator>(E); BO && BO->isLogicalOp())
+      return false;
+    auto Fits = [&](const Stmt *St) {
+      const auto *Sub = dyn_cast_or_null<Expr>(St);
+      return !St || (Sub && fitsRow(Row, Sub, Whole));
+    };
+    if (const auto *BCE = dyn_cast<BoundsCheckExpr>(E))
+      return Fits(BCE->getGuardedExpr()) &&
+             llvm::all_of(BCE->opaquevalues(), Fits);
+    if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(E))
+      return Fits(MSE->getWrappedExpr()) &&
+             llvm::all_of(MSE->opaquevalues(), Fits);
+    if (!isa<ParenExpr, CastExpr, ConstantExpr, DeclRefExpr, MemberExpr,
+             ArraySubscriptExpr, IntegerLiteral, CharacterLiteral,
+             FloatingLiteral, UnaryOperator, BinaryOperator, GetBoundExpr,
+             PredefinedBoundsCheckExpr, AssumptionExpr,
+             BoundsSafetyPointerPromotionExpr>(E))
+      return false;
+    if (const Expr *L = written(E)) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(L);
+      if ((DRE && DRE->getDecl() == Row.Object.Root) || mayBeAround(Row, L) ||
+          (E != Whole && namedWrite(E)))
+        return false;
+    }
+    if (const auto *ME = dyn_cast<MemberExpr>(E)) {
+      const auto *FD = dyn_cast<FieldDecl>(ME->getMemberDecl());
+      if (!FD || (FD->getParent()->getDefinition() == Row.Struct &&
+                  !(memberPath(ME) == Row.Object)))
+        return false;
+    }
+    return llvm::all_of(E->children(), Fits);
+  }
+
+  /// Finds the rows in St. One is made of statements that follow each other
+  /// in a block, or of the operands of commas, and is in no expression.
+  void findRows(const Stmt *St,
+                const llvm::DenseSet<const VarDecl *> &AddressTaken) {
+    std::optional<WriteRow> Row;
+    auto End = [&] {
+      if (Row && Row->Writes.size() > 1) {
+        Rows.push_back(std::move(*Row));
+        for (const Expr *Write : Rows.back().Writes)
+          RowOf[Write] = &Rows.back();
+      }
+      Row.reset();
+    };
+    std::function<void(const Stmt *)> Next = [&](const Stmt *At) {
+      if (!At || isa<NullStmt>(At))
+        return;
+      const auto *E = dyn_cast<Expr>(At);
+      if (!E) {
+        End();
+        if (const auto *Label = dyn_cast<LabelStmt>(At))
+          Next(Label->getSubStmt());
+        else if (const auto *Case = dyn_cast<SwitchCase>(At))
+          Next(Case->getSubStmt());
+        else
+          findRows(At, AddressTaken);
+        return;
+      }
+      E = E->IgnoreParens();
+      if (const auto *BO = dyn_cast<BinaryOperator>(E);
+          BO && BO->getOpcode() == BO_Comma) {
+        Next(BO->getLHS());
+        Next(BO->getRHS());
+        return;
+      }
+      const Expr *Whole = E;
+      while (true) {
+        if (const auto *MSE = dyn_cast<MaterializeSequenceExpr>(Whole))
+          Whole = MSE->getWrappedExpr()->IgnoreParens();
+        else if (const auto *BCE = dyn_cast<BoundsCheckExpr>(Whole))
+          Whole = BCE->getGuardedExpr()->IgnoreParens();
+        else
+          break;
+      }
+      const MemberExpr *ME = namedWrite(Whole);
+      if (Row && fitsRow(*Row, E, Whole)) {
+        if (!ME)
+          return;
+        if (cast<FieldDecl>(ME->getMemberDecl())
+                ->getParent()
+                ->getDefinition() == Row->Struct) {
+          Row->Writes.push_back(Whole);
+          return;
+        }
+      }
+      End();
+      std::optional<MemberPath> Object = ME ? memberPath(ME) : std::nullopt;
+      if (Object && (!Object->Arrow || (isLocalVar(Object->Root) &&
+                                        !AddressTaken.count(Object->Root))))
+        Row = WriteRow{
+            cast<FieldDecl>(ME->getMemberDecl())->getParent()->getDefinition(),
+            std::move(*Object),
+            {Whole}};
+    };
+    if (!St || isa<DeclStmt>(St))
+      return;
+    for (const Stmt *C : St->children()) {
+      Next(C);
+      if (!isa<CompoundStmt>(St))
+        End();
+    }
+    End();
+  }
+
   void lowerBlock(const CFGBlock &B) {
+    assert(!OpenRow && "a row of writes is in one block");
     Cur = BlockOf.lookup(&B);
     Returned.reset();
     const BinaryOperator *Branch = branchComparison(B);
@@ -2372,8 +2581,9 @@ private:
   }
 
   /// The checks a write to L brings: the _Invariant atoms that name the field L
-  /// writes, of the object after the write. Stored is the value the write
-  /// stores, where the lowering has it.
+  /// writes, of the object after the write. In a row of writes the last brings
+  /// those of all, each reported at the last write to a field it names. Stored
+  /// is the value the write stores, where the lowering has it.
   void emitWriteChecks(const Expr *Write, const Expr *L,
                        std::optional<Operand> Stored = std::nullopt) {
     if (const MemberExpr *ME = invariantArray(L)) {
@@ -2393,11 +2603,30 @@ private:
     const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
     if (!FD || !safeCIsInvariantValueField(Ctx, FD))
       return;
-    for (Conjunct &C : conjuncts(
-             atomsNaming(FD, false),
-             Names{{}, std::nullopt, lower(ME->getBase()), false, std::nullopt},
-             Polarity::Check))
-      check(std::move(C.Fact), CheckKind::InvWrite, Write, C.Atom);
+    const WriteRow *Row = RowOf.lookup(Write);
+    OpenRow = Row && Row->Writes.back() != Write ? Row : nullptr;
+    if (OpenRow)
+      return;
+    const Operand Object = lower(ME->getBase());
+    auto Naming = [&](const Expr *One) {
+      return atomsNaming(cast<FieldDecl>(namedWrite(One)->getMemberDecl()),
+                         false);
+    };
+    llvm::ArrayRef<const Expr *> Later =
+        Row ? llvm::ArrayRef(Row->Writes) : llvm::ArrayRef(Write);
+    while (!Later.empty()) {
+      const Expr *One = Later.consume_front();
+      llvm::SmallVector<const Expr *, 4> Atoms = Naming(One);
+      llvm::erase_if(Atoms, [&](const Expr *Atom) {
+        return llvm::any_of(Later, [&](const Expr *After) {
+          return llvm::is_contained(Naming(After), Atom);
+        });
+      });
+      for (Conjunct &C : conjuncts(
+               Atoms, Names{{}, std::nullopt, Object, false, std::nullopt},
+               Polarity::Check))
+        check(std::move(C.Fact), CheckKind::InvWrite, One, C.Atom);
+    }
   }
 
   /// L as an element of an array field whose struct's _Invariant bounds
@@ -3283,10 +3512,12 @@ private:
     return V;
   }
 
-  /// The struct at Object, FD's parent, satisfies its _Invariant.
+  /// The struct at Object, FD's parent, satisfies its _Invariant, unless a
+  /// row of writes to one of its type is not done: Object may be that one.
   void assumeInvariantAt(Operand Object, const FieldDecl *FD) {
     const RecordDecl *RD = FD->getParent()->getDefinition();
-    if (!RD || !RD->hasAttr<SafeCInvariantAttr>())
+    if (!RD || !RD->hasAttr<SafeCInvariantAttr>() ||
+        (OpenRow && OpenRow->Struct == RD))
       return;
     llvm::SmallVector<const Expr *, 2> Conds;
     for (const auto *At : RD->specific_attrs<SafeCInvariantAttr>())
