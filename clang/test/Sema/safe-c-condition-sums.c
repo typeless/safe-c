@@ -15,6 +15,16 @@ int three_past(const char *__counted_by(n) p, unsigned n, unsigned at,
                unsigned len) _Pre(at + len <= n) {
   return p[at + (size_t)len]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
 }
+int stepped(const char *__counted_by(64) p, unsigned at, unsigned len)
+    _Pre(at + len <= 63 && len > 0) {
+  unsigned next = at + 1, rest = len - 1;
+  return p[next + rest];
+}
+int stepped_past(const char *__counted_by(64) p, unsigned at, unsigned len)
+    _Pre(at + len <= 63 && len > 0) {
+  unsigned next = at + 2, rest = len - 1;
+  return p[next + rest]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
+}
 int calls_three(const char *__counted_by(n) p, unsigned n, unsigned at,
                 unsigned len) {
   if (n <= at || len >= n - at)
