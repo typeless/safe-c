@@ -6,6 +6,7 @@
 
 typedef struct json_name JSON_Name;
 typedef struct json_slot JSON_Slot;
+typedef struct json_reader JSON_Reader;
 
 struct json_object_t {
     JSON_Value    * _Unchecked _Nullable wrapping_value;
@@ -29,6 +30,9 @@ struct json_array_t {
 static void parson_free(void *_Owned _Nullable __sized_by_or_null(0) bytes);
 static void release_names(JSON_Name *_Owned _Nullable __sized_by_or_null(0) p) _Writes(p);
 static void release_slots(JSON_Slot *_Owned _Nullable __sized_by_or_null(0) p) _Writes(p);
+
+static JSON_Status parse_utf16(JSON_Reader *reader, char *__counted_by(output_size) output, size_t output_size, size_t *output_pos)
+    _Pre(*output_pos + 4 <= output_size);
 
 static int num_bytes_in_utf8_sequence(unsigned char c) _Post(return >= 0 && return <= 4);
 

@@ -966,6 +966,9 @@ static char *_Owned _Nullable __bidi_indexable process_string(const char *input 
                 case 'r':  output[output_pos] = '\r'; break;
                 case 't':  output[output_pos] = '\t'; break;
                 case 'u':
+                    if (initial_size < 4 || output_pos > initial_size - 4) {
+                        goto error;
+                    }
                     if (parse_utf16(&unprocessed, output, initial_size, &output_pos) != JSONSuccess) {
                         goto error;
                     }
