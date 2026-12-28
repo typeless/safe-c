@@ -1125,6 +1125,52 @@ int n = {small}, k = {small}, x = {small};""", {
                "x = first({pick});", "x = moved({pick});"],
 }, "struct R *r", "&all")
 
+SHAPES["absent"] = Shape("""struct L { int from, count; };
+struct M { struct L in; int cap; };
+static void take(char *_Nullable __counted_by_or_null(n) s, int n) {
+  if (s && n > 0) s[n - 1] = 1;
+}
+static char *_Nullable __counted_by_or_null(k) cut(char *__counted_by(n) s, int n, int k) {
+  return 0 <= k && k <= n ? s : 0;
+}""", """int n = {size};
+char *w = resize(n);
+if (!w) return;
+int i = {small}, j = {small}, k = {small};
+struct L s = {i, j}, t = {0, n}, *r = &s, *u = go(0) ? &s : &t;
+struct M m = {t, n}, *h = &m;
+char *_Nullable p = 0, *_Nullable q = 0;""", {
+    "size": ["4", "8", "8", "16"],
+    "small": ["0", "1", "2", "3", "7", "8", "input()"],
+    "p": ["p", "q"],
+    "l": ["s", "t", "*r", "*u", "h->in", "m.in"],
+    "v": ["i", "i", "j", "k", "s.from", "s.count", "r->from", "u->count", "t.count", "h->in.from", "m.cap"],
+    "e": ["n", "n", "n", "j", "t.count", "u->count", "m.cap"],
+    "made": ["w + {v}", "w + {v}", "w", "cut(w, n, {v})"],
+    "body": ["{stmt}\n" * m for m in (4, 5, 6, 7)],
+    "cond": ["{v} < {e}", "{v} < {small}", "{v} >= 0", "{v} <= {e}", "go(0)", "{p}", "!{p}", "{p#1} && {v} >= 0"],
+    "in": ["if ({v#1} < 0 || {v#1} > {e#1}) goto out;", "if ({v#1} < 0 || {v#1} >= {e#1}) goto out;"],
+    "assign": ["{put}", "{put}", "{in}", "{in}", "{set}", "{set}"],
+    "put": ["i = {v};", "j = {v};", "k = {v};", "i = input();", "k = {e} - {v};", "{l} = {l};", "{l} = {l};",
+            "{l} = (struct L){{v}, {e}};", "{l} = (struct L){.count = {v}};", "r->from = {v};", "u->count = {v};",
+            "*h = (struct M){{l}, {e}};", "u = r;", "if ({v#1} < {small}) {v#1}++;",
+            "k = go(0) ? {small} : {v};", "if (go(0)) i = {small}; else i = {v} + 1;"],
+    "set": ["{p} = go(0) ? {made} : 0;", "{p} = {cond} ? {made} : 0;", "{p} = 0;\nif ({cond}) {p} = {made};",
+            "if ({cond}) {p} = {made}; else {p} = 0;", "{p} = go(0) ? {made} : {p};", "{p} = {p};",
+            "{p} = go(0) ? {made} : go(0) ? {made} : 0;"],
+    "compound": ["while ({cond} && ++fuel < 40) {\n{stmt}\n{stmt}\n}", "if ({cond}) {\n{stmt}\n} else {\n{stmt}\n}",
+                 "if ({cond}) {\n{stmt}\n}", "{in}\n{p#1} = {cond} ? w + {v#1} : 0;\n{stmt}\n"
+                 "if ({p#1} && {v#1} < {e#1}) {p#1}[{e#1} - 1 - {v#1}] = 1;",
+                 "for (int c = 0; c < 3 && ++fuel < 40; c++) {\n{access}\n{set}\n{stmt}\n}",
+                 "if ({v#1} >= 0 && {v#1} < {e#1} && {v#2} >= 0 && {v#2} < {e#1}) {\nswitch (go(0) + 2 * go(0)) {\n"
+                 "case 0: {p#1} = w + {v#1}; break;\ncase 1: {p#1} = w + {v#2}; break;\n"
+                 "default: {p#1} = 0;\n}\n{stmt}\nif ({p#1} && {v#1} < {e#1}) {p#1}[{e#1} - 1 - {v#1}] = 1;\n}"],
+    "access": ["{ take({cond} ? w + {v#1} : 0, {e} - {v#1}); }", "{ take({v#1} >= 0 ? w + {v#1} : 0, {e} - {v#1}); }",
+               "{ take({p}, {e} - {v}); }", "{ take({p}, {v}); }",
+               "if ({p#1} && {v} < {e}) {p#1}[0] = 1;", "if ({p#1} && {v#1} < {e#1}) {p#1}[{e#1} - 1 - {v#1}] = 1;",
+               "if ({p#1} && {v#1} > 0) {p#1}[{v#1} - 1] = 1;", "if ({p}) w[{v}] = 1;", "if (!{p}) w[{v}] = 1;",
+               "if ({v#1} >= 0 && {v#1} < {e}) w[{v#1}] = 1;", "if ({v} >= 0) w[{v}] = 1;"],
+})
+
 
 def expand(text, rules, rng, depth=0):
     chosen = {}

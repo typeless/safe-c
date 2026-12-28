@@ -5174,6 +5174,8 @@ class Prover {
   /// std::monostate once dropped for the run.
   llvm::DenseMap<unsigned, Value> NameValues;
   bool NameValuesChanged = false;
+  /// Whether each loop is entered at its head alone.
+  bool Reducible = false;
   llvm::DenseMap<uint64_t, llvm::SmallVector<llvm::APInt, 4>> Thresholds;
   std::vector<std::optional<State>> In;
   std::vector<unsigned> Changes;
@@ -5734,7 +5736,7 @@ private:
     const unsigned Budget = MaxSweeps * Order.size();
     unsigned Runs = 0;
     std::vector<unsigned> Enclosing(F.Blocks.size(), ~0u);
-    bool Reducible = true;
+    Reducible = true;
     for (auto H = Order.rbegin(); Reducible && H != Order.rend(); ++H) {
       if (!LoopHead[*H])
         continue;
@@ -8734,9 +8736,22 @@ private:
              !Sem.getSourceManager().isInSystemHeader(I.E->getExprLoc()))
       passed(I.Fact);
   }
-  /// Fact asks for a 0 or a comparison unless a result says not, and it holds
-  /// wherever the result does not say so.
+  /// Fact asks for a 0 or a comparison unless a result says not, or for bounds
+  /// unless a pointer is null, and it holds wherever that does not say so.
   bool provesWhereNotExcused(const Cond &Fact) {
+    if (const InBounds *B = boundsOrNull(Fact)) {
+      const std::optional<Term> At = S ? term(B->Pointer) : std::nullopt,
+                                N = S ? term(B->Size) : std::nullopt;
+      const auto *V = At ? std::get_if<unsigned>(&*At) : nullptr;
+      if (!V || !N || !S->Where.count({*V, Cmp::Ne}))
+        return false;
+      const std::optional<State> E = stateWhere(Cmp::Ne, *At);
+      if (!E)
+        return true;
+      const Value P = valueOf(*E, *At);
+      const auto *Ptr = std::get_if<PointerValue>(&P);
+      return Ptr && within(*E, *Ptr, *N);
+    }
     if (const Compare *C = comparedWhen(Fact)) {
       const Compare &Test = std::get<Compare>(std::get<When>(Fact).Test);
       const std::optional<Term> Result = S ? term(Test.LHS) : std::nullopt;
@@ -8866,7 +8881,7 @@ private:
           std::optional<State> E = S;
           if (E && Is && !compare(*E, Kind, Is->X, Is->Y, Is->By))
             E.reset();
-          if (E && Is && C.Type->isIntegralOrEnumerationType() &&
+          if (E && Is && (Tested || C.Type->isIntegralOrEnumerationType()) &&
               !assume(*E, E->Where, Kind, *X, *Y, BlockComparisons::Followed))
             E.reset();
           if (E && X && Y && C.Type->isPointerType() && Kind == Cmp::Ne &&
@@ -10120,14 +10135,16 @@ private:
       llvm::SmallDenseSet<uint64_t, 8> Moving;
       auto BoundIn = [&](unsigned A, unsigned X, unsigned Y,
                          bool &Explicit) -> std::optional<FactBound> {
-        if (std::optional<FactBound> Bound = boundOf(PerArm[A], X, Y))
-          return Bound;
-        if (!Derives(X, Y) ||
+        const std::optional<FactBound> Stated = boundOf(PerArm[A], X, Y);
+        if ((Stated && LoopHead[B]) || !Derives(X, Y) ||
             (!ConstantIn(X, A) && !ConstantIn(Y, A) &&
              !Paired.contains(factKey(X, Y)) && !Moving.count(factKey(X, Y))))
-          return std::nullopt;
+          return Stated;
+        const std::optional<FactBound> Given = ThroughZero(PerArm[A], X, Y);
+        if (Stated)
+          return Given && Given->slt(*Stated) ? Given : Stated;
         Explicit = false;
-        return ThroughZero(PerArm[A], X, Y);
+        return Given;
       };
       llvm::SmallVector<std::pair<uint64_t, FactBound>, 4> Extra;
       auto Candidate = [&](uint64_t K) {
@@ -10183,8 +10200,12 @@ private:
           for (const auto &Stated : PerArm[From])
             Candidate(Stated.first);
       }
-      Facts Hull = std::move(PerArm[0]);
+      Facts Hull = PerArm[0];
       llvm::SmallVector<uint64_t, 4> Derived;
+      for (auto &[K, C] : Hull) {
+        bool Explicit = true;
+        C = *BoundIn(0, factLeft(K), factRight(K), Explicit);
+      }
       for (unsigned A = 1; A < PerArm.size(); ++A) {
         llvm::SmallVector<uint64_t, 8> Gone;
         for (auto &[K, C] : Hull) {
@@ -10399,6 +10420,65 @@ private:
     return J;
   }
 
+  /// A value that every arm of N's join holds and that M is, in Units, of each
+  /// of Pointers, what N may be where it is not null. None at a loop head: past
+  /// it the value may be another one, and N's bounds would follow it.
+  std::optional<unsigned>
+  heldOnEachArm(unsigned N, Measure M, const llvm::APInt &Unit,
+                llvm::ArrayRef<std::pair<const State *, PointerValue>> Pointers,
+                llvm::ArrayRef<std::pair<const State *, Term>> Arms) const {
+    const unsigned B = NameBlock[N - NumRegs - 1];
+    if (LoopHead[B] || !Reducible)
+      return std::nullopt;
+    std::optional<unsigned> Of;
+    for (const auto &[St, P] : Pointers) {
+      const std::optional<Measured> Is = measured(*St, P, M, Unit);
+      const auto *V = Is ? std::get_if<unsigned>(&Is->Base) : nullptr;
+      if (!V || !Is->Shift.isZero())
+        return std::nullopt;
+      if (!Of)
+        Of = sourceOnEachArm(*St, *V, B, Arms);
+      if (!Of || !equal(*St, *V, *Of))
+        return std::nullopt;
+    }
+    const auto Held = NameValues.find(N);
+    if (Held == NameValues.end())
+      return Of;
+    const PointerValue *Was = boundsIn(Held->second);
+    const ScaledTerm Is{*Of, Unit};
+    const bool Kept =
+        Was && (M == Measure::Size
+                    ? Was->SizeTerm == Is
+                    : llvm::ArrayRef(Was->OffsetTerms) == llvm::ArrayRef(Is));
+    return Kept ? Of : std::nullopt;
+  }
+  /// V, or what V is loaded, converted or moved by 0 from in St, that every arm
+  /// of block B's join holds.
+  std::optional<unsigned>
+  sourceOnEachArm(const State &St, unsigned V, unsigned B,
+                  llvm::ArrayRef<std::pair<const State *, Term>> Arms) const {
+    llvm::SmallVector<unsigned, 4> Chain{V};
+    for (unsigned I = 0; I < Chain.size(); ++I) {
+      const unsigned W = Chain[I];
+      if (W != Zero && !isNameOf(B, W) && !NumberedOperands.count(W) &&
+          llvm::all_of(Arms,
+                       [&](const auto &Arm) { return current(*Arm.first, W); }))
+        return W;
+      if (W == Zero || isName(W))
+        continue;
+      auto Follow = [&](unsigned From) {
+        if (!llvm::is_contained(Chain, From) && equal(St, V, From))
+          Chain.push_back(From);
+      };
+      for (const std::optional<Term> &T : {Reads[W - 1], Converted[W - 1]})
+        if (const auto *From = T ? std::get_if<unsigned>(&*T) : nullptr)
+          Follow(*From);
+      if (Shifted[W - 1])
+        Follow(Shifted[W - 1]->Source);
+    }
+    return std::nullopt;
+  }
+
   /// J3-J4: the hull of the values the arms hold for name N, each read in
   /// its own state: a pointer, null (constant 0, or a register whose value
   /// is exactly 0), or a value that may be null and is guarded by the held
@@ -10502,6 +10582,10 @@ private:
             addThreshold(factKey(Zero, Size), -(*Least + Is.Shift));
       }
     }
+    if (MayBeNull && !H->SizeTerm)
+      if (std::optional<unsigned> Is =
+              heldOnEachArm(N, Measure::Size, Unit, Pointers, Arms))
+        H->SizeTerm = ScaledTerm{*Is, Unit};
     if (H->SizeTerm)
       H->MayHoldMore = llvm::any_of(
           Pointers, [](const auto &P) { return P.second.MayHoldMore; });
@@ -10514,6 +10598,10 @@ private:
         Names(Measure::Offset, OffsetUnit))
       H->OffsetTerms = {
           ScaledTerm{measureName(N, Measure::Offset), OffsetUnit}};
+    else if (MayBeNull && !Exact)
+      if (std::optional<unsigned> Is =
+              heldOnEachArm(N, Measure::Offset, OffsetUnit, Pointers, Arms))
+        H->OffsetTerms = {ScaledTerm{*Is, OffsetUnit}};
     if (MayBeNull)
       return Value(
           MaybeNull{std::move(*H), {N}, exactly(llvm::APInt(ProofBits, 0))});
@@ -10549,7 +10637,8 @@ private:
           Held.OffsetTerms.empty()
               ? !New.OffsetTerms.empty() || (Held.Offset.Lo == New.Offset.Lo &&
                                              Held.Offset.Hi == New.Offset.Hi)
-              : !New.OffsetTerms.empty();
+              : !New.OffsetTerms.empty() ||
+                    !Named(Held.OffsetTerms.front(), Measure::Offset);
       if (!Offset)
         return false;
       if (New.SizeTerm && Named(*New.SizeTerm, Measure::Size))
@@ -12197,12 +12286,14 @@ private:
     }
     bool measure(unsigned N, Measure M, const ScaledTerm &Name,
                  const PointerValue &Is) {
-      auto Id = Of.MeasureIds.find({N, M});
-      if (Id == Of.MeasureIds.end() || !(Name.T == Term(Id->second)))
-        return false;
       std::optional<Measured> At = Of.measured(From, Is, M, Name.K);
       if (!At)
         return false;
+      auto Id = Of.MeasureIds.find({N, M});
+      if (Id == Of.MeasureIds.end() || !(Name.T == Term(Id->second)))
+        return !changes(Name.T) &&
+               Of.provesLE(From, At->Base, Name.T, -At->Shift) &&
+               Of.provesLE(From, Name.T, At->Base, At->Shift);
       Given[Id->second] = linear(*At);
       return true;
     }
