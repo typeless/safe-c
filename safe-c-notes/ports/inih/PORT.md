@@ -13,7 +13,7 @@ exactly upstream's checked-in baselines under Safe C (default and with
 
 ## Cost
 
-Lines: ini.c +101/-69, ini.h +37/-11, tests +58/-28.
+Lines: ini.c +101/-69, ini.h +38/-11, tests +58/-28.
 
 Annotations in ini.c and ini.h: 9 `__bidi_indexable`, 5 `__counted_by`,
 1 `__counted_by_or_null`, 2 `__sized_by_or_null`, 7 `_Noescape`, about 23 `_Nullable`,
@@ -58,6 +58,11 @@ Annotations in ini.c and ini.h: 9 `__bidi_indexable`, 5 `__counted_by`,
   parameters are non-null, which Safe C checks at every call (plain C builds lose
   the debug assert).
 - `ini_reader` is now `char *_Nullable (*)(char *__counted_by(num), int num, void *)`.
+- `ini_reader` promises, with `_Post` and `_Writes`, that the buffer is null-terminated when the reader does not
+  return NULL, and that the reader writes only the buffer. A reader is checked against both, so its declaration
+  repeats them. `safe-c/ini.c.h` says the same of `ini_read_line()`, and what the static helpers write. The helpers do
+  not ask for a null-terminated argument: a `_Pre` is proven at each call in every build, and the prover cannot show
+  that a string goes on after `end`, as `value = end + 1` needs.
 - The custom allocator declarations gained `alloc_size`, `_Returns_owned`,
   `__sized_by_or_null` and `_Owned`, so the `void *` result may be cast to `char *`
   (Safe C checks the definition returns fresh memory) and the line buffer is
