@@ -960,7 +960,7 @@ static int stbi__err(const char *_Static str) _Post(return == 0)
 
 // Safe C: alloc_size gives callers the bounds of the result, and the body is
 // checked to return only fresh memory of that size.
-__attribute__((alloc_size(1))) static void *_Owned _Nullable stbi__malloc(size_t size)
+__attribute__((alloc_size(1))) static void *_Owned _Nullable stbi__malloc(size_t size) _Writes()
 {
     return STBI_MALLOC(size);
 }
@@ -977,7 +977,7 @@ __attribute__((alloc_size(1))) static void *_Owned _Nullable stbi__malloc(size_t
 
 // return 1 if the sum is valid, 0 on overflow.
 // negative terms are considered invalid.
-static int stbi__addsizes_valid(int a, int b)
+static int stbi__addsizes_valid(int a, int b) _Writes()
 {
    if (b < 0) return 0;
    // now 0 <= b <= INT_MAX, hence also
@@ -989,7 +989,7 @@ static int stbi__addsizes_valid(int a, int b)
 
 // returns 1 if the product is valid, 0 on overflow.
 // negative factors are considered invalid.
-static int stbi__mul2sizes_valid(int a, int b)
+static int stbi__mul2sizes_valid(int a, int b) _Writes()
 {
    if (a < 0 || b < 0) return 0;
    if (b == 0) return 1; // mul-by-0 is always safe
@@ -999,21 +999,21 @@ static int stbi__mul2sizes_valid(int a, int b)
 
 #if !defined(STBI_NO_JPEG) || !defined(STBI_NO_PNG) || !defined(STBI_NO_TGA) || !defined(STBI_NO_HDR) || !defined(STBI_NO_GIF)
 // returns 1 if "a*b + add" has no negative terms/factors and doesn't overflow
-static int stbi__mad2sizes_valid(int a, int b, int add)
+static int stbi__mad2sizes_valid(int a, int b, int add) _Writes()
 {
    return stbi__mul2sizes_valid(a, b) && stbi__addsizes_valid(a*b, add);
 }
 #endif
 
 // returns 1 if "a*b*c + add" has no negative terms/factors and doesn't overflow
-static int stbi__mad3sizes_valid(int a, int b, int c, int add)
+static int stbi__mad3sizes_valid(int a, int b, int c, int add) _Writes()
 {
    return stbi__mul2sizes_valid(a, b) && stbi__mul2sizes_valid(a*b, c) &&
       stbi__addsizes_valid(a*b*c, add);
 }
 
 // returns 1 if "a*b*c*d + add" has no negative terms/factors and doesn't overflow
-static int stbi__mad4sizes_valid(int a, int b, int c, int d, int add)
+static int stbi__mad4sizes_valid(int a, int b, int c, int d, int add) _Writes()
 {
    return stbi__mul2sizes_valid(a, b) && stbi__mul2sizes_valid(a*b, c) &&
       stbi__mul2sizes_valid(a*b*c, d) && stbi__addsizes_valid(a*b*c*d, add);
@@ -4803,7 +4803,8 @@ static const stbi_uc stbi__depth_scale_table[9] = { 0, 0xff, 0x55, 0, 0x11, 0,0,
 // adds an extra all-255 alpha channel
 // dest == src is legal
 // img_n must be 1 or 3
-static void stbi__create_png_alpha_expand8(stbi_uc *__indexable dest, const stbi_uc *__indexable src, stbi__uint32 x, int img_n)
+static void stbi__create_png_alpha_expand8(stbi_uc *__counted_by(x * (img_n + 1)) dest, const stbi_uc *__counted_by(x * img_n) src, stbi__uint32 x, int img_n)
+   _Pre(x <= STBI_MAX_DIMENSIONS && 0 <= img_n && img_n <= 3)
 {
    int i;
    // must process data backwards since we allow dest==src
