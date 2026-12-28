@@ -5087,6 +5087,9 @@ class Prover {
   std::vector<std::optional<unsigned>> DefinedIn;
   std::vector<std::optional<Term>> Reads;
   std::vector<std::optional<Term>> Converted;
+  /// The conversions of a value closer to 0 than what they wrap at: each is 0
+  /// where that value is, and nowhere else (Lean's wrap_eq_zero).
+  llvm::BitVector KeepsNotZero;
   std::vector<std::optional<Product>> Products;
   /// Divided by the constant By, rounded towards 0.
   struct Quotient {
@@ -5272,11 +5275,11 @@ public:
       : F(F), Ctx(F.D->getASTContext()), Ghosts(ghostsOf(F)),
         NumRegs(F.Regs.size() + Ghosts.size()), Values(NumRegs),
         DefinedIn(NumRegs), Reads(NumRegs), Converted(NumRegs),
-        Products(NumRegs), Quotients(NumRegs), Shares(NumRegs),
-        NumberedOf(NumRegs), Address(NumRegs), SlotsOf(NumRegs),
-        SlotIn(NumRegs), Escaped(F.Slots.size()), Retained(F.Slots.size()),
-        Copied(F.Slots.size()), KeptAt(F.Slots.size()),
-        HasNames(F.Blocks.size()), In(F.Blocks.size()),
+        KeepsNotZero(NumRegs), Products(NumRegs), Quotients(NumRegs),
+        Shares(NumRegs), NumberedOf(NumRegs), Address(NumRegs),
+        SlotsOf(NumRegs), SlotIn(NumRegs), Escaped(F.Slots.size()),
+        Retained(F.Slots.size()), Copied(F.Slots.size()),
+        KeptAt(F.Slots.size()), HasNames(F.Blocks.size()), In(F.Blocks.size()),
         Changes(F.Blocks.size()), Preds(F.Blocks.size()),
         LoopHead(F.Blocks.size()), LiveIn(F.Blocks.size()),
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
@@ -7188,7 +7191,8 @@ private:
     } else if (std::optional<Interval> Range = typeRange(Ctx, I.Type);
                K && A && B && Range &&
                (*K == Arith::Add || *K == Arith::Sub || *K == Arith::Mul ||
-                *K == Arith::Div || *K == Arith::Shl || *K == Arith::Shr)) {
+                *K == Arith::Div || *K == Arith::Shl || *K == Arith::Shr ||
+                *K == Arith::Or)) {
       bool Left = *K == Arith::Shl, Right = *K == Arith::Shr;
       Interval Scale =
           Left || Right ? powersOfTwo(*B, Ctx.getIntWidth(I.Type), Right) : *B;
@@ -7198,6 +7202,14 @@ private:
         Exact = add(*A, *B);
       } else if (*K == Arith::Sub) {
         Exact = subtract(*A, *B);
+      } else if (*K == Arith::Or) {
+        if (A->Lo && A->Hi && B->Lo && B->Hi) {
+          const llvm::APInt None(ProofBits, 0);
+          const llvm::APInt Most =
+              llvm::APIntOps::smax(None, llvm::APIntOps::smax(*A->Hi, *B->Hi));
+          Exact = {llvm::APIntOps::smin(*A->Lo, *B->Lo),
+                   llvm::APInt::getLowBitsSet(ProofBits, Most.getActiveBits())};
+        }
       } else if (*K == Arith::Div || Right) {
         if (Counts && A->Hi && Scale.Lo && Scale.Hi &&
             Scale.Lo->isStrictlyPositive())
@@ -7237,13 +7249,26 @@ private:
     define(I.Result, std::move(V));
     Address[I.Result.Id] = At;
     Converted[I.Result.Id] = Through;
+    KeepsNotZero.reset(I.Result.Id);
+    const bool FromLeft =
+        B && B->Lo && B->Hi && B->Lo->isZero() && B->Hi->isZero();
+    if (const Interval *From = FromLeft ? A : B;
+        Through && From && From->Lo && From->Hi)
+      if (const std::optional<Interval> Range = typeRange(Ctx, I.Type)) {
+        const llvm::APInt WrapsAt =
+            *Range->Hi - *Range->Lo + llvm::APInt(ProofBits, 1);
+        if (From->Hi->slt(WrapsAt) && From->Lo->sgt(-WrapsAt))
+          KeepsNotZero.set(I.Result.Id);
+      }
     if (const auto *From = Through ? std::get_if<unsigned>(&*Through) : nullptr)
       if (auto It = ComparedBy.find(*From); It != ComparedBy.end()) {
         Compared Value = It->second;
         ComparedBy.insert_or_assign(I.Result.Id + 1, Value);
       }
     if (const auto *From = Through ? std::get_if<unsigned>(&*Through) : nullptr)
-      if (auto It = CombinedOf.find(*From); It != CombinedOf.end()) {
+      if (auto It = CombinedOf.find(*From);
+          It != CombinedOf.end() &&
+          (It->second.Kind == Arith::And || KeepsNotZero.test(I.Result.Id))) {
         Combined Value = It->second;
         CombinedOf.insert_or_assign(I.Result.Id + 1, Value);
       }
