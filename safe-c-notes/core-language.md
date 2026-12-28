@@ -217,6 +217,11 @@ in their place, in at most 3 steps, and if every value in it was computed on eac
 (!grow(b, n)) return 0;` leaves `used + n <= size` after it, from the test on one side and from the `_Post` of `grow` on
 the other. A loop head keeps only what each arm states.
 
+A pointer that is null on one way keeps where the other ways leave it: after `q = c ? p + b : 0`, `q` is null or `b`
+past `p`. This needs one value that every way holds and that says the offset, or the size, on each way where `q` is not
+null; a loop head has none. What such a way shows, as `b >= 0` in `q = b >= 0 ? p + b : 0`, holds again where `q` is
+tested not null, and where a check asks for bounds only of a pointer that is not null.
+
 A register is what its instruction says (`t = left - 1`) only where that instruction has run on each way there: each
 state holds the set of these registers, and a join takes what all its arms have. After a loop or a branch that may not
 run, `t` is the value of an earlier `left`, or has none, and a proof does not replace it by `left - 1`.
