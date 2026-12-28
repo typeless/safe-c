@@ -265,7 +265,7 @@ static void   skip_chars(JSON_Reader *reader, size_t n);
 static int           hex_char_to_int(char c);
 static JSON_Status   parse_utf16_hex(const char *string _Noescape, unsigned int *result);
 static int           num_bytes_in_utf8_sequence(unsigned char c);
-static JSON_Status   verify_utf8_sequence(const unsigned char *__counted_by(string_len) string, size_t string_len, int *out_seq_len);
+static JSON_Status   verify_utf8_sequence(const unsigned char *__counted_by(string_len) string, size_t string_len, int *out_seq_len) _Pre(0 < string_len);
 static parson_bool_t is_valid_utf8(const char *__counted_by(string_len) string, size_t string_len);
 static parson_bool_t is_decimal(const char *string _Noescape, size_t length);
 static unsigned long hash_string(const char *string _Noescape, size_t n);
@@ -442,7 +442,7 @@ static int num_bytes_in_utf8_sequence(unsigned char c) {
     return 0; /* won't happen */
 }
 
-static JSON_Status verify_utf8_sequence(const unsigned char *__counted_by(string_len) string, size_t string_len, int *out_seq_len) {
+static JSON_Status verify_utf8_sequence(const unsigned char *__counted_by(string_len) string, size_t string_len, int *out_seq_len) _Pre(0 < string_len) {
     unsigned int cp = 0;
     int seq_len = -1;
 
