@@ -5222,8 +5222,9 @@ class Prover {
   llvm::DenseMap<unsigned, size_t> JoinedArms;
   /// What a joined origin is at each arm, Zero where it is what it was.
   llvm::DenseMap<unsigned, std::vector<unsigned>> JoinedFrom;
-  /// Two variables are two objects; two string literals may be one.
-  enum class GlobalKind { Variable, Other };
+  /// Two variables are two objects; two string literals may be one, and no
+  /// write changes one.
+  enum class GlobalKind { Variable, Literal, Other };
   llvm::DenseMap<unsigned, GlobalKind> GlobalNames;
   /// The two pointers each register is the difference in bytes of, where they
   /// count from one address and each is within its bounds.
@@ -5278,6 +5279,8 @@ class Prover {
   llvm::DenseMap<unsigned, Compared> ComparedBy;
   /// The variables a comparison of the function names.
   llvm::DenseSet<unsigned> ComparedNames;
+  /// The joined names that have the thresholds of what an arm holds.
+  llvm::DenseSet<uint64_t> Renamed;
   /// The operands of the bitwise and or or the block being run computed as a
   /// value: an and that is not 0 has no operand that is 0, and an or that is 0
   /// has no other.
@@ -7011,7 +7014,8 @@ private:
   /// Row.keeps_terminated). OnlyPassed says that no pointer to the object
   /// outlives a call it is passed to.
   bool preservesZero(const Reach &E, unsigned Origin, bool OnlyPassed) const {
-    if (E.Zeros || (E.Origin && restrictApart(Origin, *E.Origin)))
+    if (E.Zeros || isGlobal(Origin, GlobalKind::Literal) ||
+        (E.Origin && restrictApart(Origin, *E.Origin)))
       return true;
     const std::optional<unsigned> Of = slotNamed(Origin);
     std::optional<unsigned> To;
@@ -7110,6 +7114,9 @@ private:
     const unsigned Name = objectName(Object);
     GlobalNames[Name] = D && isa<VarDecl>(D) && !D->hasAttr<AliasAttr>()
                             ? GlobalKind::Variable
+                        : !D && !Ctx.getLangOpts().WritableStrings &&
+                                isa<StringLiteral>(cast<const Stmt *>(I.Of))
+                            ? GlobalKind::Literal
                             : GlobalKind::Other;
     if (Bytes)
       setNameValue(Name, object(Bytes, Name));
@@ -7548,9 +7555,31 @@ private:
     if (Sh.K.isZero())
       ConversionsOf[Sh.Source].insert(Sh.Result);
     std::optional<bool> Added = shift(*S, Sh);
-    if (!Added)
-      Pending.push_back(Sh);
-    else if (!*Added)
+    if (Added && !*Added)
+      S.reset();
+    if (Added)
+      return;
+    Pending.push_back(Sh);
+    if (I.Type->isPointerType())
+      return;
+    for (std::optional<Shift> Is = beforeWrap(*S, Sh); Is;
+         Is = beforeWrap(*S, *Is)) {
+      if (std::optional<bool> Holds = shift(*S, *Is); !Holds) {
+        Pending.push_back(*Is);
+      } else {
+        if (!*Holds)
+          S.reset();
+        break;
+      }
+    }
+    if (!S)
+      return;
+    const llvm::APInt None(ProofBits, 0);
+    const unsigned N =
+        numbered(Arith::Add, I.Type, Term(Step), numberedAs(*Source));
+    NumberedOf[I.Result.Id] = N;
+    if (!le(*S, Term(Sh.Result), Term(N), None) ||
+        !le(*S, Term(N), Term(Sh.Result), None))
       S.reset();
   }
   Interval ends(const State &St, const Term &T) const {
@@ -7745,6 +7774,20 @@ private:
       }
     }
     return Sum(N, Forward ? X->Shift + Y->Shift : X->Shift - Y->Shift);
+  }
+  /// Sh with its source replaced by what that source is a sum of, wrapped to
+  /// at least as many bits as Sh's result has: wrapping twice is wrapping once.
+  std::optional<Shift> beforeWrap(const State &St, const Shift &Sh) const {
+    if (Sh.Source == Zero || isName(Sh.Source) || !Shifted[Sh.Source - 1] ||
+        !current(St, Sh.Source))
+      return std::nullopt;
+    const Shift &From = *Shifted[Sh.Source - 1];
+    if (!current(St, From.Source) || Sh.Type->isBooleanType() ||
+        From.Type->isBooleanType() || !typeRange(Ctx, Sh.Type) ||
+        !typeRange(Ctx, From.Type) ||
+        Ctx.getIntWidth(From.Type) < Ctx.getIntWidth(Sh.Type))
+      return std::nullopt;
+    return Shift{Sh.Result, From.Source, Sh.K + From.K, Sh.Type};
   }
   /// Sh's equality added to St where St shows its sum does not wrap, by
   /// intervals or by two linear proofs: none when St does
@@ -8035,18 +8078,19 @@ private:
         const bool Differ =
             A.Slot && B.Slot ? *A.Slot != *B.Slot
             : A.Slot         ? OutsideSlot(*A.Slot, B, Q)
-            : B.Slot ? OutsideSlot(*B.Slot, A, P)
-                     : restrictApart(A.Origin, B.Origin) ||
-                           (A.Origin != B.Origin && isVariable(A.Origin) &&
-                            isVariable(B.Origin));
+            : B.Slot         ? OutsideSlot(*B.Slot, A, P)
+                             : restrictApart(A.Origin, B.Origin) ||
+                                   (A.Origin != B.Origin &&
+                                    isGlobal(A.Origin, GlobalKind::Variable) &&
+                                    isGlobal(B.Origin, GlobalKind::Variable));
         if (!Differ)
           return false;
       }
     return true;
   }
-  bool isVariable(unsigned Origin) const {
+  bool isGlobal(unsigned Origin, GlobalKind Kind) const {
     auto It = GlobalNames.find(Origin);
-    return It != GlobalNames.end() && It->second == GlobalKind::Variable;
+    return It != GlobalNames.end() && It->second == Kind;
   }
   /// The effect of a store.
   Reach reachOf(const Store &I) const {
@@ -8953,6 +8997,20 @@ private:
     if (!llvm::is_contained(List, M))
       List.push_back(M);
   }
+  /// Name, which a join gives to what V is on one arm, is compared with what V
+  /// is.
+  void renameThresholds(unsigned V, unsigned Name) {
+    ComparedNames.insert(Name);
+    llvm::SmallVector<std::pair<uint64_t, llvm::APInt>, 8> Same;
+    for (const auto &[K, List] : Thresholds) {
+      const unsigned X = factLeft(K), Y = factRight(K);
+      if ((X == V && Y != Name) || (Y == V && X != Name))
+        for (const llvm::APInt &M : List)
+          Same.push_back({X == V ? factKey(Name, Y) : factKey(X, Name), M});
+    }
+    for (const auto &[K, M] : Same)
+      addThreshold(K, M);
+  }
   /// The bounds a comparison of X and Y states on its two edges, and one more
   /// than each (static-bounds.md, Loops); an equality states both orders.
   void addThresholds(Cmp K, const Term &X, const Term &Y,
@@ -9490,6 +9548,13 @@ private:
           Join(C, std::move(Held));
       }
     }
+    for (const Phi &P :
+         LoopHead[B] ? llvm::ArrayRef<Phi>(Phis) : llvm::ArrayRef<Phi>())
+      for (const Term &Held : P.Held)
+        if (const auto *V = std::get_if<unsigned>(&Held);
+            V && *V != P.Name && ComparedNames.count(*V) &&
+            Renamed.insert(factKey(P.Name, *V)).second)
+          renameThresholds(*V, P.Name);
     llvm::SmallDenseSet<unsigned, 2> Ends;
     for (const auto &[P, E] : J.Cells)
       if (const auto *V = std::get_if<unsigned>(&E);
@@ -9669,9 +9734,11 @@ private:
     };
     auto GuessKept = [&](const Phi &P, const Phi &Counter, unsigned T,
                          const std::optional<llvm::APInt> &Ahead) {
-      if (Sums.empty() || Sums.back().Name != T)
+      auto Found =
+          llvm::find_if(Sums, [&](const Phi &Is) { return Is.Name == T; });
+      if (Found == Sums.end())
         return;
-      const Phi &Sum = Sums.back();
+      const Phi &Sum = *Found;
       std::optional<Measured> Start;
       for (unsigned I = 0; I < Arms.size(); ++I) {
         if (Sum.Held[I] == Term(T))
@@ -9687,7 +9754,8 @@ private:
       const unsigned W = Of ? *Of : Zero;
       if (Lost(T, W)) {
         Unrelated[B].insert(factKey(P.Name, Counter.Name));
-        Sums.pop_back();
+        if (Found == std::prev(Sums.end()))
+          Sums.pop_back();
         return;
       }
       if (!llvm::is_contained(Balanced[P.Name], T))
@@ -10452,17 +10520,19 @@ private:
                     : llvm::ArrayRef(Was->OffsetTerms) == llvm::ArrayRef(Is));
     return Kept ? Of : std::nullopt;
   }
-  /// V, or what V is loaded, converted or moved by 0 from in St, that every arm
-  /// of block B's join holds.
+  /// V, or what V is loaded, converted, moved by 0 or computed from in St, that
+  /// every arm of block B's join holds.
   std::optional<unsigned>
   sourceOnEachArm(const State &St, unsigned V, unsigned B,
                   llvm::ArrayRef<std::pair<const State *, Term>> Arms) const {
     llvm::SmallVector<unsigned, 4> Chain{V};
     for (unsigned I = 0; I < Chain.size(); ++I) {
       const unsigned W = Chain[I];
-      if (W != Zero && !isNameOf(B, W) && !NumberedOperands.count(W) &&
-          llvm::all_of(Arms,
-                       [&](const auto &Arm) { return current(*Arm.first, W); }))
+      if (W != Zero && !boundToNameOf(B, W) &&
+          llvm::all_of(reached(W), [&](unsigned U) {
+            return llvm::all_of(
+                Arms, [&](const auto &Arm) { return current(*Arm.first, U); });
+          }))
         return W;
       if (W == Zero || isName(W))
         continue;
@@ -10475,6 +10545,8 @@ private:
           Follow(*From);
       if (Shifted[W - 1])
         Follow(Shifted[W - 1]->Source);
+      if (NumberedOf[W - 1])
+        Follow(*NumberedOf[W - 1]);
     }
     return std::nullopt;
   }
@@ -10567,9 +10639,10 @@ private:
                       return P.second.SizeTerm == First.SizeTerm &&
                              (First.SizeTerm || P.second.Size == First.Size);
                     });
+    const auto *SizeOf =
+        First.SizeTerm ? std::get_if<unsigned>(&First.SizeTerm->T) : nullptr;
     if (SameSize && !MeasureIds.count({N, Measure::Size}) &&
-        !(First.SizeTerm &&
-          isNameOf(NameBlock[N - NumRegs - 1], First.SizeTerm->T)))
+        !(SizeOf && boundToNameOf(NameBlock[N - NumRegs - 1], *SizeOf)))
       H->SizeTerm = First.SizeTerm;
     else if (Names(Measure::Size, Unit)) {
       const bool First = !MeasureIds.count({N, Measure::Size});
@@ -10582,10 +10655,11 @@ private:
             addThreshold(factKey(Zero, Size), -(*Least + Is.Shift));
       }
     }
-    if (MayBeNull && !H->SizeTerm)
-      if (std::optional<unsigned> Is =
-              heldOnEachArm(N, Measure::Size, Unit, Pointers, Arms))
-        H->SizeTerm = ScaledTerm{*Is, Unit};
+    for (const llvm::APInt &By : {Unit, llvm::APInt(ProofBits, 1)})
+      if (MayBeNull && !H->SizeTerm)
+        if (std::optional<unsigned> Is =
+                heldOnEachArm(N, Measure::Size, By, Pointers, Arms))
+          H->SizeTerm = ScaledTerm{*Is, By};
     if (H->SizeTerm)
       H->MayHoldMore = llvm::any_of(
           Pointers, [](const auto &P) { return P.second.MayHoldMore; });
@@ -11621,13 +11695,15 @@ private:
   }
   /// Whether L has a factor that is the source of the shifted V, or shifted
   /// from the same one: V expanded may then cancel.
-  bool meetsSource(const Polynomial &L, unsigned V) const {
+  bool meetsSource(const State &St, const Polynomial &L, unsigned V) const {
     const unsigned Source = Shifted[V - 1]->Source;
+    const unsigned Name = numberedAs(St, Term(Source));
     return llvm::any_of(L.T, [&](const auto &Of) {
       return llvm::any_of(Of.first.factors(), [&](unsigned W) {
         return W != V && W != Zero &&
-               (W == Source || (!isName(W) && Shifted[W - 1] &&
-                                Shifted[W - 1]->Source == Source));
+               (W == Source || W == Name ||
+                (!isName(W) && Shifted[W - 1] &&
+                 Shifted[W - 1]->Source == Source));
       });
     });
   }
@@ -11684,7 +11760,7 @@ private:
             return true;
         }
         if (M.degree() > 1 && !isName(V) && Shifted[V - 1] && current(St, V) &&
-            meetsSource(L, V) && keepsRange(St, *Shifted[V - 1])) {
+            meetsSource(St, L, V) && keepsRange(St, *Shifted[V - 1])) {
           const Shift &Sh = *Shifted[V - 1];
           const Numbered Sum{Arith::Add, Ctx.getPointerDiffType(), Term(Sh.K),
                              Sh.Source};

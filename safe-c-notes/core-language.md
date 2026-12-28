@@ -185,9 +185,13 @@ A state per block, joined where blocks meet and widened at loop heads. It holds:
 - facts that hold while a pointer is not null, or while a stored comparison is true;
 - for a buffer, the offset of a 0 stored in it.
 
-A sum, a difference or a product of two values is a numbered term, and `a + b` and `b + a` are the same one. A bounds
-check that the difference bounds do not settle is tried as a linear proof over those terms, at most 16384 steps per
-function; past that it is unproven. A value too large for a fact (67 bits) is dropped, never rounded. The numbers of a
+A sum, a difference or a product of two values is a numbered term, and `a + b` and `b + a` are the same one. So is a
+value plus a constant, or a value converted, where it may wrap: `(size_t)n` computed twice from one `n` is one term.
+Wrapping such a term again to as many bits or fewer is wrapping once, so `(int)(x - 1u)` is `x - 1` where `x >= 1`. A
+write leaves the terminator of a string literal in place, except with `-fwritable-strings`.
+
+A bounds check that the difference bounds do not settle is tried as a linear proof over those terms, at most 16384 steps
+per proof; past that it is unproven. A value too large for a fact (67 bits) is dropped, never rounded. The numbers of a
 linear proof grow as they need to, so no step of a proof wraps. A quotient by a constant `k` is related to what was
 divided where a comparison reads it: `k * (x / k) <= x` where `x >= 0` or `x / k >= 1`, and the two are at most `k - 1`
 apart.
