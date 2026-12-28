@@ -1224,6 +1224,52 @@ char *__indexable p = w, *__indexable q = w;""", {
                "if ({e#1} < n) w[{e#1}] = 1;", "if ({e#1} >= 0 && {e#1} < n) w[({to}){e#1}] = 1;"],
 })
 
+SHAPES["opposite"] = Shape("""struct B { __SIZE_TYPE__ size, used; };
+static void fill(char *__counted_by(n) p, __SIZE_TYPE__ n) {
+  if (n) p[n - 1] = 1;
+}""", """int n = {size}, c = {small}, r = 0;
+__SIZE_TYPE__ i = 0, left = 0, k = 1, m = {small};
+unsigned u = {small}, v = {small};
+char *w = resize(n);
+if (!w || n < 1) return;
+struct B b = {n, 0}, *g = &b;
+char *__indexable p = w, *__indexable q = w;""", {
+    "size": ["4", "8", "16", "64", "input() & 63"],
+    "small": ["0", "1", "2", "3", "4", "8", "input()", "input()"],
+    "o": ["i", "left", "k", "m", "u", "v", "g->used", "b.size"],
+    "body": ["{stmt}\n" * m for m in (3, 4, 5, 6)],
+    "cond": ["{o} < {o}", "{o} == {small}", "{o} == {o}", "go(0)", "c"],
+    "start": ["n", "n", "n", "n - i", "n - m", "m", "b.size", "n + 1", "n / 2"],
+    "at": ["0", "0", "0", "i", "m", "n - left", "1"],
+    "most": ["4", "2", "3", "m", "8", "1"],
+    "step": ["left < {most#1} ? left : {most#1}", "left < {most#1} ? left : {most#1}", "left > {most#1} ? {most#1} : left",
+             "{most}", "m", "left"],
+    "take": ["left -= k;", "left -= k;", "left -= k;", "left -= 1;", "left -= k / 2;", "left -= m;",
+             "if ({cond}) left -= k; else left -= 1;", "left = left - k;", "left -= k; left -= 1;"],
+    "add": ["p += k;", "p += k;", "p += k;", "p += k; p += 1;", "p += m;", "p = p + k;", "if ({cond}) p += k;"],
+    "move": ["i += k;", "i += k;", "i += k;", "i += k + 1;", "i += m;", "if ({cond}) i += k;"],
+    "use": ["fill(p, k);", "fill(p, k);", "if (k) p[k - 1] = 1;", "fill(p, left);", "fill(p, k + 1);", "p[0] = 1;"],
+    "used": ["fill(w + i, k);", "if (k) w[i + k - 1] = 1;", "fill(w + i, left);", "w[i] = 1;", "fill(w + i, k + 1);"],
+    "extra": ["", "", "", "{put}", "if ({cond}) continue;", "if ({cond}) {put}"],
+    "guard": ["if (m > 8) goto out;", "if (n < 4) goto out;", "if (m > n) goto out;", "if (n < 1) goto out;", "if (i > n) goto out;"],
+    "assign": ["{put}", "{guard}", "{guard}"],
+    "put": ["i = {o};", "m = {o};", "k = {o};", "u = {o};", "v = {o} & 7;", "g->used = {o};", "left = {o};", "p = w;", "m = {small};",
+            "c = input();"],
+    "compound": ["if ({cond}) {\n{stmt}\n} else {\n{stmt}\n}",
+                 "if ({start#1} <= n && {at#1} <= n) {\np = w + {at#1}; left = {start#1};\nwhile (left && ++fuel < 80) {\nk = {step};\n"
+                 "if (go(0) || 1) { {use} }\n{add}\n{extra}\n{take}\n}\n}",
+                 "{guard}\nleft = {start}; i = {at};\nwhile (left > 0 && ++fuel < 80) {\nk = {step};\n{used}\n{move}\n{extra}\n{take}\n}",
+                 "if (n <= 32) {\nfor (r = 0; r < n / 4 && ++fuel < 80; ++r) {\nq = w + {row}; left = 4;\nwhile (left && ++fuel < 80) {\n"
+                 "k = left < {most#1} ? left : {most#1};\nif (1) { fill(q, k); }\nq += k;\n{take}\n}\n}\n}",
+                 "{guard}\nif ({x#1} > n) goto out;\nif ({x#1} == n) {\n{x#1} = input();\nif ({x#1} != {small}) goto out;\n}\nw[{x#1}] = 1;",
+                 "{guard}\nif ({x#1} > g->size) goto out;\nif ({x#1} == g->size) {\n{x#1} = {o};\nif ({x#1} {not} {small}) goto out;\n}\n"
+                 "w[{x#1}] = 1;"],
+    "x": ["i", "m", "k", "g->used", "u"], "not": ["!=", "!=", ">"],
+    "row": ["r * 4", "(n / 4 - r - 1) * 4", "r * 4 + 1", "(n / 4 - r) * 4"],
+    "access": ["if ({o#1} < n) w[{o#1}] = 1;", "if (n >= 4 && {o#1} < 4) w[{o#1}] = 1;"],
+})
+
+
 
 def expand(text, rules, rng, depth=0):
     chosen = {}

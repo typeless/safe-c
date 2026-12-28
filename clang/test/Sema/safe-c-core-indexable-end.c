@@ -225,7 +225,7 @@ void chunks(void) {
   size_t left = 256;
   while (left) {
     size_t k = left > 64 ? 64 : left;
-    p += k; // expected-error {{below its start}}
+    p += k;
     left -= k;
   }
 }

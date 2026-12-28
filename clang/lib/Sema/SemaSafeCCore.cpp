@@ -5262,6 +5262,8 @@ class Prover {
   mutable std::set<size_t> FailedLinear;
   /// The numbered terms each block's balanced sums start from.
   llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> StartsFrom;
+  /// A balanced sum -> the numbered term it is at its loop's entry.
+  llvm::DenseMap<unsigned, unsigned> BalancedFrom;
   /// Block -> the differences P - N * I of a name P that the block's loop steps
   /// by a variable N and its counter I.
   llvm::DenseMap<unsigned, llvm::SmallSetVector<unsigned, 2>> VariableSteps;
@@ -6175,20 +6177,21 @@ private:
     }
     return std::nullopt;
   }
-  /// The variable whose sum with the name P is Is in St, where that sum does
-  /// not wrap.
-  std::optional<unsigned> addedTo(const State &St, const Measured &Is,
-                                  unsigned P) const {
+  /// The variable that Is is the name P plus, or minus, in St, where that sum
+  /// or difference does not wrap.
+  std::optional<unsigned> stepOf(const State &St, const Measured &Is,
+                                 unsigned P, Arith Kind) const {
     const auto *V = std::get_if<unsigned>(&Is.Base);
     if (!V || !Is.Shift.isZero())
       return std::nullopt;
     const auto Op = NumberedOperands.find(numberedAs(St, Term(*V)));
-    if (Op == NumberedOperands.end() || Op->second.Kind != Arith::Add)
+    if (Op == NumberedOperands.end() || Op->second.Kind != Kind)
       return std::nullopt;
     const auto *X = std::get_if<unsigned>(&Op->second.X);
     const unsigned Y = Op->second.Y;
     LinearSearch Search;
-    if (!X || (*X != P && Y != P) || !exact(St, Op->second, 1, Search))
+    if (!X || (*X != P && (Kind == Arith::Sub || Y != P)) ||
+        !exact(St, Op->second, SaidSteps, Search))
       return std::nullopt;
     return numberedAs(St, Term(*X == P ? Y : *X));
   }
@@ -9199,7 +9202,8 @@ private:
 
   /// The variables a block entered from Arms can still read: its live
   /// registers, what Arms' cells and conditional facts hold, each variable that
-  /// states one of these, and each product that is a lower bound of one. The
+  /// states one of these, the start of each balanced sum, and each product that
+  /// is a lower bound of one. The
   /// key of a set in Where is none by itself: no test can reach the set of a
   /// value that nothing else reads.
   llvm::DenseSet<unsigned> readable(unsigned B,
@@ -9285,6 +9289,8 @@ private:
         AddTerm(It->second.X);
         Add(It->second.Y);
       }
+      if (auto It = BalancedFrom.find(V); It != BalancedFrom.end())
+        Add(It->second);
       if (auto It = NumberedOver.find(V); It != NumberedOver.end())
         for (unsigned N : It->second) {
           const Numbered &Of = NumberedOperands.find(N)->second;
@@ -9764,8 +9770,10 @@ private:
           Of ? Start->Shift : std::get<llvm::APInt>(Start->Base) + Start->Shift;
       if (!fitsFact(By))
         return;
-      if (NumberedOperands.count(W))
+      if (NumberedOperands.count(W)) {
         StartsFrom[B].insert(W);
+        BalancedFrom[T] = W;
+      }
       addThreshold(factKey(T, W), By);
       addThreshold(factKey(W, T), -By);
       if (Ahead)
@@ -9915,7 +9923,7 @@ private:
         if (I == *Entry)
           continue;
         const std::optional<unsigned> Is =
-            addedTo(*Arms[I], {P.Held[I], P.Shift[I]}, P.Name);
+            stepOf(*Arms[I], {P.Held[I], P.Shift[I]}, P.Name, Arith::Add);
         const std::optional<llvm::APInt> One = StepOf(Counter, I);
         if (!Is || !One || !One->isOne() || (By && *By != *Is) ||
             !IsRead(*Is) || boundToNameOf(B, *Is))
@@ -9942,14 +9950,95 @@ private:
         VariableSteps[B].insert(T);
       return true;
     };
-    if (Entry)
+    std::optional<State> AtEntry;
+    auto BoundSum = [&](const Phi &P, const Phi &Rest, unsigned T,
+                        const Measured &Start) {
+      const auto *Of = std::get_if<unsigned>(&Start.Base);
+      if (!Of || !Start.Shift.isZero() || !NumberedOperands.count(*Of))
+        return;
+      const State &St = *Arms[*Entry];
+      llvm::SmallSetVector<unsigned, 4> Ends;
+      auto Add = [&](const Term &End) {
+        if (const auto *E = std::get_if<unsigned>(&End);
+            E && *E != Zero && IsRead(*E) && !boundToNameOf(B, *E) && *E != *Of)
+          Ends.insert(*E);
+      };
+      for (const auto &[At, Name] : J.Cells)
+        if (isNameOf(B, Name))
+          if (auto Held = NameValues.find(std::get<unsigned>(Name));
+              Held != NameValues.end())
+            if (const auto *Is = std::get_if<PointerValue>(&Held->second);
+                Is && Is->SizeTerm &&
+                llvm::any_of(Is->OffsetTerms, [&](const ScaledTerm &Offset) {
+                  return Offset.T == Term(P.Name);
+                }))
+              Add(Is->SizeTerm->T);
+      for (const Term &Held : {P.Held[*Entry], Rest.Held[*Entry]})
+        if (const auto *V = std::get_if<unsigned>(&Held))
+          for (const auto &[Key, C] : St.Bounds)
+            if (factLeft(Key) == *V && C.sle(FactBound()))
+              Add(Term(factRight(Key)));
+      for (unsigned End : Ends) {
+        if (!provesAtMost(St, Term(*Of), Term(End), NoShift))
+          continue;
+        if (!AtEntry)
+          AtEntry = St;
+        le(*AtEntry, Term(*Of), Term(End), NoShift);
+        addThreshold(factKey(T, End), NoShift);
+        if (Guessed[B].insert(factKey(T, End)).second)
+          Guesses.push_back({T, End, NoShift});
+      }
+    };
+    auto RelateOpposite = [&](const Phi &P, const Phi &Rest) {
+      if (Unrelated[B].count(factKey(P.Name, Rest.Name)))
+        return false;
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        if (I == *Entry)
+          continue;
+        const std::optional<unsigned> By =
+            stepOf(*Arms[I], {P.Held[I], P.Shift[I]}, P.Name, Arith::Add);
+        if (!By || By != stepOf(*Arms[I], {Rest.Held[I], Rest.Shift[I]},
+                                Rest.Name, Arith::Sub))
+          return false;
+      }
+      const QualType Ty = Ctx.getPointerDiffType();
+      if (const auto *X = std::get_if<unsigned>(&P.Held[*Entry]),
+          *Y = std::get_if<unsigned>(&Rest.Held[*Entry]);
+          X && Y)
+        numbered(Arith::Add, Ty, Term(*X), *Y);
+      const std::optional<Measured> Start = carried(
+          *Arms[*Entry], Arith::Add, Ty, {P.Held[*Entry], P.Shift[*Entry]},
+          {Rest.Held[*Entry], Rest.Shift[*Entry]});
+      const unsigned T = numbered(Arith::Add, Ty, Term(P.Name), Rest.Name);
+      if (!Start)
+        return false;
+      if (llvm::none_of(Sums, [&](const Phi &Is) { return Is.Name == T; })) {
+        Phi Sum{T, {}, {}};
+        for (unsigned I = 0; I < Arms.size(); ++I) {
+          Sum.Held.push_back(I == *Entry ? Start->Base : Term(T));
+          Sum.Shift.push_back(I == *Entry ? Start->Shift : NoShift);
+        }
+        Sums.push_back(std::move(Sum));
+      }
+      GuessKept(P, Rest, T, NoShift);
+      BoundSum(P, Rest, T, *Start);
+      return true;
+    };
+    if (Entry && Arms.size() > 1)
       for (const auto *Of : {&Measures, &Phis})
         for (const Phi &P : *Of)
           if (Of == &Measures ||
-              (IntegerNames.count(P.Name) && !UnusedNames.count(P.Name)))
+              (IntegerNames.count(P.Name) && !UnusedNames.count(P.Name))) {
             for (const auto &[By, Counter] : Smallest)
               if (P.Name != Counter->Name && RelateVariable(P, *Counter))
                 break;
+            for (const Phi &Rest : Phis)
+              if (P.Name != Rest.Name && IntegerNames.count(Rest.Name) &&
+                  RelateOpposite(P, Rest))
+                break;
+          }
+    if (AtEntry)
+      Arms[*Entry] = &*AtEntry;
     for (const auto &[Y, X] : Subtracted) {
       auto AtY = J.Cells.find(Y), AtX = J.Cells.find(X);
       if (AtY == J.Cells.end() || AtX == J.Cells.end())
@@ -10165,12 +10254,14 @@ private:
       if (PerArm.empty())
         return std::optional<Facts>();
       auto ConstantIn = [&](unsigned W, unsigned A) {
-        return Pinned[A].count(W) ||
-               (IntegerNames.count(W) &&
-                llvm::any_of(Joined, [&](const Phi &P) {
-                  return P.Name == W &&
-                         std::holds_alternative<llvm::APInt>(P.Held[ArmOf[A]]);
-                }));
+        if (Pinned[A].count(W))
+          return true;
+        if (!IntegerNames.count(W) ||
+            llvm::none_of(Joined, [&](const Phi &P) { return P.Name == W; }))
+          return false;
+        const std::optional<FactBound> Most = boundOf(PerArm[A], W, Zero),
+                                       Least = boundOf(PerArm[A], Zero, W);
+        return Most && Least && *Most + *Least == FactBound();
       };
       auto ThroughZero = [&](const Facts &M, unsigned X,
                              unsigned Y) -> std::optional<FactBound> {
@@ -11693,15 +11784,25 @@ private:
     }
     return Least > 0;
   }
-  /// Whether L has a factor that is the source of the shifted V, or shifted
-  /// from the same one: V expanded may then cancel.
+  /// Whether L has a factor that is the source of the shifted V, shifted from
+  /// the same one, or an operand of the difference V is shifted from: V
+  /// expanded may then cancel.
   bool meetsSource(const State &St, const Polynomial &L, unsigned V) const {
     const unsigned Source = Shifted[V - 1]->Source;
     const unsigned Name = numberedAs(St, Term(Source));
+    unsigned Root = Source;
+    while (Root != Zero && !isName(Root) && Shifted[Root - 1])
+      Root = Shifted[Root - 1]->Source;
+    const auto It = NumberedOperands.find(numberedAs(St, Term(Root)));
+    const Numbered *Less =
+        It != NumberedOperands.end() && It->second.Kind == Arith::Sub
+            ? &It->second
+            : nullptr;
     return llvm::any_of(L.T, [&](const auto &Of) {
       return llvm::any_of(Of.first.factors(), [&](unsigned W) {
         return W != V && W != Zero &&
                (W == Source || W == Name ||
+                (Less && (Less->X == Term(W) || Less->Y == W)) ||
                 (!isName(W) && Shifted[W - 1] &&
                  Shifted[W - 1]->Source == Source));
       });
@@ -12423,7 +12524,9 @@ private:
       std::optional<Linear> Is;
       if (auto Op = Of.NumberedOperands.find(V);
           Op != Of.NumberedOperands.end()) {
-        Is = keepsDifference(Op->second) ? linear(Term(V)) : result(Op->second);
+        Is = keepsDifference(Op->second) || keepsSum(Op->second)
+                 ? linear(Term(V))
+                 : result(Op->second);
       } else if (auto At = Of.PlaceOf.find(V); At != Of.PlaceOf.end()) {
         if (std::optional<Term> T = holds(V, At->second))
           Is = linear(*T);
@@ -12456,7 +12559,7 @@ private:
       const std::optional<Linear> Now = given(*P);
       const std::optional<Measured> Is = Now ? asMeasured(*Now) : std::nullopt;
       const std::optional<unsigned> S =
-          Is ? Of.addedTo(From, *Is, *P) : std::nullopt;
+          Is ? Of.stepOf(From, *Is, *P, Arith::Add) : std::nullopt;
       if (!S || (*S != *X && *S != Y) || changes(Term(*S)))
         return false;
       const unsigned I = *S == *X ? Y : *X;
@@ -12467,6 +12570,24 @@ private:
              llvm::any_of(Of.steps(From, *At), [&](const auto &Step) {
                return Step.first == I && Step.second.isOne();
              });
+    }
+    /// N is P + R, and this edge adds to P what it takes from R (Lean's
+    /// balanced_sum).
+    bool keepsSum(const Numbered &N) {
+      const auto *X = std::get_if<unsigned>(&N.X);
+      if (N.Kind != Arith::Add || !X)
+        return false;
+      auto Steps = [&](unsigned V, Arith Kind) -> std::optional<unsigned> {
+        const std::optional<Linear> Now = given(V);
+        const std::optional<Measured> Is =
+            Now ? asMeasured(*Now) : std::nullopt;
+        return Is ? Of.stepOf(From, *Is, V, Kind) : std::nullopt;
+      };
+      for (auto [P, R] : {std::pair(*X, N.Y), std::pair(N.Y, *X)})
+        if (const std::optional<unsigned> By = Steps(P, Arith::Add);
+            By && By == Steps(R, Arith::Sub))
+          return true;
+      return false;
     }
     /// The range of what this edge gives T.
     Interval range(const Term &T) {
