@@ -101,7 +101,7 @@ struct dist_codes _dist_code;
  * the 15 bit distances.
  */
 
-uch _length_code[MAX_MATCH-MIN_MATCH+1];
+struct length_codes _length_code;
 /* length code for each normalized match length (0 == MIN_MATCH) */
 
 local int base_length[LENGTH_CODES];
@@ -206,8 +206,9 @@ local void bi_windup(deflate_state *s) {
  * OUT assertion: the field code is set for all tree elements of non
  *     zero code length.
  */
-local void gen_codes(ct_data *__bidi_indexable tree, int max_code,
-                     ushf *__counted_by(MAX_BITS+1) bl_count) {
+local void gen_codes(ct_data *__counted_by(max_code + 1) tree, int max_code,
+                     ushf *__counted_by(MAX_BITS+1) bl_count)
+    _Pre(-1 <= max_code && max_code < HEAP_LAST) {
     ush next_code[MAX_BITS+1]; /* next code value for each bit length */
     unsigned code = 0;         /* running code value */
     int bits;                  /* bit index */
@@ -326,7 +327,7 @@ local void tr_static_init(void) {
     for (code = 0; code < LENGTH_CODES-1; code++) {
         base_length[code] = length;
         for (n = 0; n < (1 << extra_lbits[code]); n++) {
-            _length_code[length++] = (uch)code;
+            _length_code.code[length++] = (uch)code;
         }
     }
     Assert (length == 256, "tr_static_init: length != 256");
@@ -334,7 +335,7 @@ local void tr_static_init(void) {
      * in two different ways: code 284 + 5 bits or code 285, so we
      * overwrite length_code[255] to use the best encoding:
      */
-    _length_code[length - 1] = (uch)code;
+    _length_code.code[length - 1] = (uch)code;
 
     /* Initialize the mapping dist (0..32K) -> dist code (0..29) */
     dist = 0;
@@ -420,9 +421,10 @@ void gen_trees_header(void) {
     }
 
     fprintf(header,
-        "const uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1]= {\n");
+        "const struct length_codes ZLIB_INTERNAL _length_code = {{\n");
     for (i = 0; i < MAX_MATCH-MIN_MATCH+1; i++) {
-        fprintf(header, "%2u%s", _length_code[i],
+        fprintf(header, "%2u%s", _length_code.code[i],
+                i == MAX_MATCH-MIN_MATCH ? "\n}};\n\n" :
                 SEPARATOR(i, MAX_MATCH-MIN_MATCH, 20));
     }
 
@@ -634,11 +636,12 @@ local void gen_bitlen(deflate_state *s, tree_desc *desc) {
  *     and corresponding code. The length opt_len is updated; static_len is
  *     also updated if stree is not null. The field max_code is set.
  */
-local void build_tree(deflate_state *s, tree_desc *desc) {
-    ct_data *tree         = desc->dyn_tree;
+local int build_tree(deflate_state *s, tree_desc *desc,
+                     ct_data *__counted_by(2 * elems + 1) tree, int elems)
+    _Pre(3 <= elems && elems <= L_CODES)
+    _Post(-1 <= return && return < elems) {
     const static_tree_desc *stat_desc = desc->stat_desc;
     const ct_data *_Nullable stree  = stat_desc->static_tree;
-    int elems             = stat_desc->elems;
     int n, m;          /* iterate over heap elements */
     int max_code = -1; /* largest code with non zero frequency */
     int node;          /* new node being created */
@@ -651,6 +654,7 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
      */
 
     for (n = 0; n < elems; n++) {
+        _Invariant(-1 <= max_code && max_code < elems);
         if (tree[n].Freq != 0) {
             s->heap[++leaves] = max_code = n;
             s->depth[n] = 0;
@@ -666,7 +670,10 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
      * two codes of non zero frequency.
      */
     while (s->heap_len < 2) {
-        node = s->heap[++(s->heap_len)] = (max_code < 2 ? ++max_code : 0);
+        _Invariant(-1 <= max_code && max_code < elems);
+        /* Safe C: elems is above 2, so the second test always holds */
+        node = s->heap[++(s->heap_len)] =
+            (max_code < 2 && max_code < elems - 1 ? ++max_code : 0);
         tree[node].Freq = 1;
         s->depth[node] = 0;
         s->opt_len--; if (stree) s->static_len -= stree[node].Len;
@@ -687,7 +694,7 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
      * at most and each pass takes one from it, two from top and one more
      * node, so the other two conditions always hold.
      */
-    while (s->heap_len >= 2 && top > 2 && node <= HEAP_LAST) {
+    while (s->heap_len >= 2 && top > 2 && node <= 2 * elems) {
         _Invariant(0 <= node && 0 < top);
         pqremove(s, tree, n);  /* n = node of least frequency */
         m = s->heap[SMALLEST]; /* m = node of next least frequency */
@@ -722,14 +729,15 @@ local void build_tree(deflate_state *s, tree_desc *desc) {
 
     /* The field len is now set, we can generate the bit codes */
     gen_codes (tree, max_code, s->bl_count);
+    return max_code;
 }
 
 /* ===========================================================================
  * Scan a literal or distance tree to determine the frequencies of the codes
  * in the bit length tree.
  */
-local void scan_tree(deflate_state *s, ct_data *__bidi_indexable tree,
-                     int max_code) {
+local void scan_tree(deflate_state *s, ct_data *__counted_by(max_code + 2) tree,
+                     int max_code) _Pre(-1 <= max_code && max_code < HEAP_LAST) {
     int n;                     /* iterates over all tree elements */
     int prevlen = -1;          /* last emitted length */
     int curlen;                /* length of current code */
@@ -770,8 +778,8 @@ local void scan_tree(deflate_state *s, ct_data *__bidi_indexable tree,
  * Send a literal or distance tree in compressed form, using the codes in
  * bl_tree.
  */
-local void send_tree(deflate_state *s, ct_data *__bidi_indexable tree,
-                     int max_code) {
+local void send_tree(deflate_state *s, ct_data *__counted_by(max_code + 2) tree,
+                     int max_code) _Pre(-1 <= max_code && max_code < HEAP_LAST) {
     int n;                     /* iterates over all tree elements */
     int prevlen = -1;          /* last emitted length */
     int curlen;                /* length of current code */
@@ -818,15 +826,17 @@ local void send_tree(deflate_state *s, ct_data *__bidi_indexable tree,
  * Construct the Huffman tree for the bit lengths and return the index in
  * bl_order of the last bit length code to send.
  */
-local int build_bl_tree(deflate_state *s) {
+local int build_bl_tree(deflate_state *s, int l_max, int d_max)
+    _Pre(-1 <= l_max && l_max < L_CODES && -1 <= d_max && d_max < D_CODES)
+    _Post(2 <= return && return < BL_CODES) {
     int max_blindex;  /* index of last bit length code of non zero freq */
 
     /* Determine the bit length frequencies for literal and distance trees */
-    scan_tree(s, s->dyn_ltree, s->l_desc.max_code);
-    scan_tree(s, s->dyn_dtree, s->d_desc.max_code);
+    scan_tree(s, s->dyn_ltree, l_max);
+    scan_tree(s, s->dyn_dtree, d_max);
 
     /* Build the bit length tree: */
-    build_tree(s, (tree_desc *)(&(s->bl_desc)));
+    build_tree(s, (tree_desc *)(&(s->bl_desc)), s->bl_tree, BL_CODES);
     /* opt_len now includes the length of the tree representations, except the
      * lengths of the bit lengths codes and the 5 + 5 + 4 bits for the counts.
      */
@@ -852,7 +862,9 @@ local int build_bl_tree(deflate_state *s) {
  * IN assertion: lcodes >= 257, dcodes >= 1, blcodes >= 4.
  */
 local void send_all_trees(deflate_state *s, int lcodes, int dcodes,
-                          int blcodes) {
+                          int blcodes)
+    _Pre(0 <= lcodes && lcodes <= L_CODES && 0 <= dcodes && dcodes <= D_CODES
+         && blcodes <= BL_CODES) {
     int rank;                    /* index in bl_order */
 
     Assert (lcodes >= 257 && dcodes >= 1 && blcodes >= 4, "not enough codes");
@@ -923,8 +935,8 @@ void ZLIB_INTERNAL _tr_align(deflate_state *s) {
  * Send the block data compressed using the given Huffman trees
  */
 local void compress_block(deflate_state *s,
-                          const ct_data *__bidi_indexable ltree,
-                          const ct_data *__bidi_indexable dtree) {
+                          const ct_data *__counted_by(L_CODES+2) ltree,
+                          const ct_data *__counted_by(D_CODES) dtree) {
     unsigned dist;      /* distance of matched string */
     int lc;             /* match length or unmatched char (if dist == 0) */
     unsigned sx = 0;    /* running index in symbol buffers */
@@ -946,7 +958,7 @@ local void compress_block(deflate_state *s,
             Tracecv(isgraph(lc), (stderr," '%c' ", lc));
         } else {
             /* Here, lc is the match length - MIN_MATCH */
-            code = _length_code[lc];
+            code = _length_code.code[lc];
             send_code(s, code + LITERALS + 1, ltree);   /* send length code */
             extra = extra_lbits[code];
             if (extra != 0) {
@@ -1026,6 +1038,7 @@ void ZLIB_INTERNAL _tr_flush_block(deflate_state *s,
                                    ulg stored_len, int last) {
     ulg opt_lenb, static_lenb; /* opt_len and static_len in bytes */
     int max_blindex = 0;  /* index of last bit length code of non zero freq */
+    int l_max = 0, d_max = 0; /* (Safe C port: max_code of the two trees) */
 
     /* Build the Huffman trees unless a stored block is forced */
     if (s->level > 0) {
@@ -1035,11 +1048,13 @@ void ZLIB_INTERNAL _tr_flush_block(deflate_state *s,
             s->strm->data_type = detect_data_type(s);
 
         /* Construct the literal and distance trees */
-        build_tree(s, (tree_desc *)(&(s->l_desc)));
+        l_max = build_tree(s, (tree_desc *)(&(s->l_desc)), s->dyn_ltree,
+                           L_CODES);
         Tracev((stderr, "\nlit data: dyn %lu, stat %lu", s->opt_len,
                 s->static_len));
 
-        build_tree(s, (tree_desc *)(&(s->d_desc)));
+        d_max = build_tree(s, (tree_desc *)(&(s->d_desc)), s->dyn_dtree,
+                           D_CODES);
         Tracev((stderr, "\ndist data: dyn %lu, stat %lu", s->opt_len,
                 s->static_len));
         /* At this point, opt_len and static_len are the total bit lengths of
@@ -1049,7 +1064,7 @@ void ZLIB_INTERNAL _tr_flush_block(deflate_state *s,
         /* Build the bit length tree for the above two trees, and get the index
          * in bl_order of the last bit length code to send.
          */
-        max_blindex = build_bl_tree(s);
+        max_blindex = build_bl_tree(s, l_max, d_max);
 
         /* Determine the best encoding. Compute the block lengths in bytes. */
         opt_lenb = (s->opt_len + 3 + 7) >> 3;
@@ -1091,8 +1106,7 @@ void ZLIB_INTERNAL _tr_flush_block(deflate_state *s,
 #endif
     } else {
         send_bits(s, (DYN_TREES<<1) + last, 3);
-        send_all_trees(s, s->l_desc.max_code + 1, s->d_desc.max_code + 1,
-                       max_blindex + 1);
+        send_all_trees(s, l_max + 1, d_max + 1, max_blindex + 1);
         compress_block(s, s->dyn_ltree, s->dyn_dtree);
 #ifdef ZLIB_DEBUG
         s->compressed_len += 3 + s->opt_len;
@@ -1140,7 +1154,7 @@ int ZLIB_INTERNAL _tr_tally(deflate_state *s, unsigned dist, unsigned lc) {
                (ush)lc <= (ush)(MAX_MATCH-MIN_MATCH) &&
                (ush)d_code(dist) < (ush)D_CODES,  "_tr_tally: bad match");
 
-        s->dyn_ltree[_length_code[lc] + LITERALS + 1].Freq++;
+        s->dyn_ltree[_length_code.code[lc] + LITERALS + 1].Freq++;
         s->dyn_dtree[d_code(dist)].Freq++;
     }
     return (s->sym_next == s->sym_end);
