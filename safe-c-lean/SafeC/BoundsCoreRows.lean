@@ -227,4 +227,13 @@ theorem Row.thread_forgets : ∃ (P : Prog) (H : Nat → Int → Prop) (V : Int 
     (· = 0), ⟨fun _ => .int 0, fun _ => .int 0, 0⟩, ⟨fun _ => .int 0, fun y => if y = 0 then .int 1 else .int 0, 0⟩,
     (· = .int 0), ⟨fun y hv _ => by simp [hv], fun y hv _ => by simp [hv]⟩, rfl, rfl, by simp [CellHolds]⟩
 
+/-- A string literal is terminated for good: what no step changes keeps its 0, whatever the row says. -/
+theorem terminated_of_unchanged {st st' : St} {p : Opd} {x lo hi : Int}
+    (hp : p.eval st = .ptr x lo hi) (hp' : p.eval st' = p.eval st)
+    (hs : ∀ y, x ≤ y → y < hi → st'.mem y = st.mem y) (ht : (Cond.terminated p).eval st = true) :
+    (Cond.terminated p).eval st' = true := by
+  simp only [Cond.eval, hp', hp, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.mem_range] at ht ⊢
+  obtain ⟨hlo, i, hi_lt, h0⟩ := ht
+  exact ⟨hlo, i, hi_lt, (hs _ (by omega) (by omega)).trans h0⟩
+
 end SafeC.BoundsCore
