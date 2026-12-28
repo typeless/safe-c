@@ -971,6 +971,33 @@ theorem Cond.terminated_at {st : St} {p : Opd} {x lo hi y : Int} (hp : p.eval st
   simp only [Cond.eval, hp, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.mem_range]
   exact ⟨hlo, (y - x).toNat, by omega, by rw [show x + ((y - x).toNat : Int) = y by omega]; exact h0⟩
 
+/-- The length of a terminated string is where its first 0 is: that cell is inside the pointer's bounds and
+holds 0, so the bytes up to and with it are inside them too. -/
+theorem strLen_spec {st : St} {p : Opd} {x lo hi : Int} (hp : p.eval st = .ptr x lo hi)
+    (ht : (Cond.terminated p).eval st = true) :
+    0 ≤ strLen st.mem x lo hi ∧ x + strLen st.mem x lo hi < hi ∧ st.mem (x + strLen st.mem x lo hi) = .int 0 := by
+  simp only [Cond.eval, hp, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.mem_range] at ht
+  obtain ⟨hlo, i, hi_lt, h0⟩ := ht
+  unfold strLen
+  cases hf : (List.range (hi - x).toNat).find? fun i : Nat =>
+      decide (lo ≤ x + i) && decide (st.mem (x + i) = .int 0) with
+  | none =>
+    have := List.find?_eq_none.mp hf i (List.mem_range.mpr hi_lt)
+    simp [h0] at this; omega
+  | some n =>
+    have h1 := List.mem_range.mp (List.mem_of_find?_eq_some hf)
+    have h2 := List.find?_some hf
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h2
+    simp only [Option.map_some]
+    exact ⟨by omega, by omega, h2.2⟩
+
+/-- The pointer at a string's length, and any before it that is not below the string, is terminated. -/
+theorem Cond.terminated_length {st : St} {p q : Opd} {x lo hi k : Int} (hp : p.eval st = .ptr x lo hi)
+    (hq : q.eval st = .ptr (x + k) lo hi) (hlo : lo ≤ x) (h0 : 0 ≤ k) (hk : k ≤ strLen st.mem x lo hi)
+    (ht : (Cond.terminated p).eval st = true) : (Cond.terminated q).eval st = true :=
+  have h := strLen_spec hp ht
+  Cond.terminated_at hq (by omega) (by omega) h.2.1 h.2.2
+
 /-- A difference that does not wrap is at most the most its left operand is less the least its right one is. -/
 theorem difference_most {n x y h l : Int} (hn : n = x - y) (hx : x ≤ h) (hy : l ≤ y) : n ≤ h - l := by
   omega

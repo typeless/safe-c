@@ -35,6 +35,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/DynamicAPInt.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/CommandLine.h"
@@ -1982,15 +1983,22 @@ private:
     if (const auto *TIE = dyn_cast<TerminatedByToIndexableExpr>(E)) {
       QualType PT = TIE->getPointer()->getType();
       const auto *VTT = PT->getAs<ValueTerminatedType>();
-      if (Nullability && !TIE->includesTerminator() && VTT &&
-          VTT->getTerminatorValue(Ctx) == 0 &&
+      if (Nullability && VTT && VTT->getTerminatorValue(Ctx) == 0 &&
           Ctx.getTypeSize(PT->getPointeeType()) == Ctx.getCharWidth()) {
         Operand P = lower(TIE->getPointer());
         Reg L = length(P, E);
+        Operand Bytes = L;
+        if (TIE->includesTerminator())
+          Bytes = op(Arith::Add, Ctx.getSizeType(), L,
+                     constant(Ctx.getSizeType(), 1), src(E));
         Operand Q = op(Arith::Add, E->getType(), P,
                        constant(Ctx.getPointerDiffType(), 0), src(E));
-        emit(Assume{InBounds{Q, L}, AssumeSource::StringLength});
-        return Q;
+        emit(Assume{InBounds{Q, Bytes}, AssumeSource::StringLength});
+        if (!TIE->includesTerminator())
+          return Q;
+        Operand Whole = narrow(std::move(Q), std::move(Bytes), src(E));
+        emit(Assume{Terminated{Whole}, AssumeSource::StringLength});
+        return Whole;
       }
     }
     if (const auto *TFI = dyn_cast<TerminatedByFromIndexableExpr>(E)) {
@@ -5016,9 +5024,18 @@ struct ZeroUnless {
   }
 };
 
+/// The bounds that hold somewhere, and the registers and names that are not 0.
+struct Shown {
+  Facts Bounds;
+  std::set<unsigned> NotZero;
+  bool operator==(const Shown &O) const {
+    return Bounds == O.Bounds && NotZero == O.NotZero;
+  }
+};
+
 /// For a register or a name, the facts that hold wherever its value is not 0
 /// (Ne) or is 0 (Eq), or none where no state has it so.
-using WhereSets = std::map<std::pair<unsigned, Cmp>, std::optional<Facts>>;
+using WhereSets = std::map<std::pair<unsigned, Cmp>, std::optional<Shown>>;
 
 /// What the prover knows where a block is reached: the operand each held cell
 /// of a non-escaped slot holds, the facts, the registers a test against 0
@@ -6415,6 +6432,27 @@ private:
     Tracked.insert(VY);
     return addBound(St.Bounds, VX, VY, N);
   }
+  /// What V converts, where that is 0 only where V is.
+  std::optional<unsigned> convertedNotZero(const State &St, unsigned V) const {
+    if (V == Zero || isName(V) || !KeepsNotZero.test(V - 1) || !current(St, V))
+      return std::nullopt;
+    const auto *From = std::get_if<unsigned>(&*Converted[V - 1]);
+    return From ? std::optional(*From) : std::nullopt;
+  }
+  bool isNotZero(const State &St, unsigned V) const {
+    const llvm::APInt None(ProofBits, 0);
+    const std::optional<llvm::APInt> L = lo(St, V), H = hi(St, V);
+    return St.NotZero.count(V) || (L && L->sgt(None)) || (H && H->slt(None));
+  }
+  /// What a bound that keeps T from 0 says of the value T converts; false if it
+  /// contradicts St.
+  bool notZeroConverted(State &St, const Term &T) {
+    const auto *V = std::get_if<unsigned>(&T);
+    const std::optional<unsigned> From =
+        V ? convertedNotZero(St, *V) : std::nullopt;
+    return !From || St.NotZero.count(*From) || !isNotZero(St, *V) ||
+           notZero(St, *V);
+  }
   /// St with V tested not 0: V and, where V may be null or in bounds, its
   /// guards join NotZero, and the comparisons guarded by any of them hold
   /// (Cond.when_test, Test.nonnull_of_ne, Test.nonnull_of_bounds); false if
@@ -6423,8 +6461,11 @@ private:
     llvm::SmallVector<unsigned, 2> Shown{V};
     Value Before = valueOf(St, Term(V));
     if (const auto *M = std::get_if<MaybeNull>(&Before);
-        M && M->nullOrInBounds())
+        M && M->nullOrInBounds() && current(St, V))
       Shown.append(M->Guards.begin(), M->Guards.end());
+    for (std::optional<unsigned> From = convertedNotZero(St, V); From;
+         From = convertedNotZero(St, *From))
+      Shown.push_back(*From);
     St.NotZero.insert(Shown.begin(), Shown.end());
     for (const auto &[Guard, N] : St.GuardedFits)
       if (llvm::is_contained(Shown, Guard) && !fits(St, N))
@@ -6518,7 +6559,8 @@ private:
                                  (factor(St, Of->second.X) &&
                                   factor(St, Term(Of->second.Y)));
                         }) &&
-           factor(St, X) && factor(St, Y);
+           factor(St, X) && factor(St, Y) && notZeroConverted(St, X) &&
+           notZeroConverted(St, Y);
   }
   bool equal(const State &St, unsigned V, unsigned W) const {
     llvm::APInt Equal(ProofBits, 0);
@@ -6670,7 +6712,7 @@ private:
     llvm::SmallVector<Facts *, 4> Sets{&St.Bounds};
     for (auto &[Key, Set] : St.Where)
       if (Set)
-        Sets.push_back(&*Set);
+        Sets.push_back(&Set->Bounds);
     return Sets;
   }
   /// The register a comparison K of X and Y tests against 0, if it is one.
@@ -6699,8 +6741,11 @@ private:
       if (auto It = Sets.find({*Held, K}); It != Sets.end()) {
         if (!It->second)
           return false;
-        for (const auto &[Key, C] : *It->second)
+        for (const auto &[Key, C] : It->second->Bounds)
           if (!addBound(E.Bounds, factLeft(Key), factRight(Key), C))
+            return false;
+        for (unsigned V : It->second->NotZero)
+          if (!notZero(E, V))
             return false;
       }
       if (auto Of = Block == BlockComparisons::Followed ? CombinedOf.find(*Held)
@@ -6713,8 +6758,16 @@ private:
             return false;
       auto It = Block == BlockComparisons::Followed ? ComparedBy.find(*Held)
                                                     : ComparedBy.end();
-      if (It == ComparedBy.end())
-        return true;
+      if (It == ComparedBy.end()) {
+        const std::optional<unsigned> From = convertedNotZero(E, *Held);
+        if (!From)
+          return true;
+        X = Term(*From);
+        Y = Term(llvm::APInt(ProofBits, 0));
+        if (!compare(E, K, X, Y))
+          return false;
+        continue;
+      }
       K = K == Cmp::Ne ? It->second.Kind : negation(It->second.Kind);
       X = It->second.X;
       Y = It->second.Y;
@@ -6765,6 +6818,9 @@ private:
     EraseIf(S->Cells, [&](const auto &Held) { return Is(Held.second); });
     EraseIf(S->Where,
             [&](const auto &Set) { return Of.count(Set.first.first); });
+    for (auto &[Key, Set] : S->Where)
+      if (Set)
+        EraseIf(Set->NotZero, [&](unsigned V) { return Of.count(V); });
     llvm::SmallVector<unsigned, 16> Over(Defined);
     while (!Over.empty())
       if (auto It = NumberedOver.find(Over.pop_back_val());
@@ -6806,6 +6862,7 @@ private:
     DefinedIn[R.Id] = Cur;
     Reads[R.Id].reset();
     Converted[R.Id].reset();
+    KeepsNotZero.reset(R.Id);
     Products[R.Id].reset();
     Quotients[R.Id].reset();
     Shares[R.Id].reset();
@@ -7249,7 +7306,6 @@ private:
     define(I.Result, std::move(V));
     Address[I.Result.Id] = At;
     Converted[I.Result.Id] = Through;
-    KeepsNotZero.reset(I.Result.Id);
     const bool FromLeft =
         B && B->Lo && B->Hi && B->Lo->isZero() && B->Hi->isZero();
     if (const Interval *From = FromLeft ? A : B;
@@ -8118,6 +8174,12 @@ private:
     }
     S->Cells[At->Zero] = E;
   }
+  /// Whether the state has a 0 from where Pointer's bounds start.
+  bool holdsZero(const Operand &Pointer) const {
+    const std::optional<Term> P = term(Pointer);
+    const std::optional<Position> At = P ? positionOf(*S, *P) : std::nullopt;
+    return At && S->Cells.count(At->Zero);
+  }
   /// The cells from Pointer up to its end hold a 0. Its end is known where it
   /// is an object's or a narrow's; a pointer of unknown bounds is given the
   /// bytes up to and with the 0.
@@ -8143,6 +8205,8 @@ private:
       S->Cells[ZeroPlace{*Var}] = E;
       return;
     }
+    if (endsAtZero(Pointer))
+      return;
     const std::optional<Position> At = positionOf(*S, *P);
     if (!At)
       return;
@@ -8240,6 +8304,9 @@ private:
         Said.push_back({{Z.Origin, Cmp::Eq, V}, End});
     S->CallZeros.insert(Said.begin(), Said.end());
   }
+  static Shown shownIn(State E) {
+    return {std::move(E.Bounds), std::move(E.NotZero)};
+  }
   /// The state here where V K 0, or none where it cannot be.
   std::optional<State> stateWhere(Cmp K, const Term &V) {
     State E = *S;
@@ -8260,10 +8327,10 @@ private:
         addThresholds(ComparedBy.find(*Var)->second);
         for (Cmp K : {Cmp::Ne, Cmp::Eq}) {
           State E = S->facts();
-          std::optional<Facts> Set =
+          std::optional<Shown> Set =
               assume(E, S->Where, K, *V, Term(llvm::APInt(ProofBits, 0)),
                      BlockComparisons::Followed)
-                  ? std::optional(std::move(E.Bounds))
+                  ? std::optional(shownIn(std::move(E)))
                   : std::nullopt;
           S->Where[{*Var, K}] = std::move(Set);
         }
@@ -8370,9 +8437,12 @@ private:
       if (!Var || !X || !Y || !S)
         return;
       std::optional<State> E = stateWhere(Test.Kind, *Result);
-      const bool Holds = E && compare(*E, C->Kind, *X, *Y);
+      const std::optional<unsigned> Tested =
+          C->Kind == Cmp::Ne ? nullTested(*X, *Y) : std::nullopt;
+      const bool Holds = E && compare(*E, C->Kind, *X, *Y) &&
+                         (!Tested || notZero(*E, *Tested));
       S->Where[{*Var, Test.Kind}] =
-          Holds ? std::optional(std::move(E->Bounds)) : std::nullopt;
+          Holds ? std::optional(shownIn(std::move(*E))) : std::nullopt;
       return;
     }
     if (const Terminated *T = terminatedWhen(Fact)) {
@@ -8651,9 +8721,12 @@ private:
     } else {
       Assumed.insert(&I);
     }
-    if ((!Holds || (Repeating && Assumed.count(&I))) &&
-        !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()) &&
-        !Sem.getSourceManager().isInSystemHeader(I.E->getExprLoc()))
+    if (const auto *T = Holds ? std::get_if<Terminated>(&I.Fact) : nullptr;
+        T && !holdsZero(T->Pointer))
+      holds(I.Fact);
+    else if ((!Holds || (Repeating && Assumed.count(&I))) &&
+             !Sem.isInSafeCUnsafeRegion(I.E->getBeginLoc()) &&
+             !Sem.getSourceManager().isInSystemHeader(I.E->getExprLoc()))
       passed(I.Fact);
   }
   /// Fact asks for a 0 or a comparison unless a result says not, and it holds
@@ -10149,21 +10222,48 @@ private:
       });
     if (!closeFacts(J.Bounds))
       return std::nullopt;
+    auto ShownNotZero = [](const State &A, const Term &T) {
+      const auto *V = std::get_if<unsigned>(&T);
+      return V && A.NotZero.count(*V);
+    };
+    auto IsNotZero = [&](const State &A, const Term &T) {
+      const Term None(llvm::APInt(ProofBits, 0));
+      const llvm::APInt Less(ProofBits, -1, true);
+      return ShownNotZero(A, T) || provesLE(A, None, T, Less) ||
+             provesLE(A, T, None, Less);
+    };
     auto Keep = [&](const WhereSets::key_type &Key,
                     llvm::ArrayRef<std::pair<unsigned, const State *>> Which) {
       if (Which.size() == Arms.size() &&
           llvm::all_of(Which, [&](const auto &W) {
-            return W.second->Bounds == Arms[W.first]->Bounds;
+            return W.second->Bounds == Arms[W.first]->Bounds &&
+                   llvm::set_is_subset(W.second->NotZero,
+                                       Arms[W.first]->NotZero);
           })) {
-        J.Where[Key] = Facts();
+        J.Where[Key] = Shown();
         return;
       }
       std::optional<Facts> Set = Which.empty() ? std::nullopt : HullOf(Which);
-      if (Set && !closeFacts(*Set))
-        Set.reset();
-      if (Set)
-        impliedBy(*Set, J.Bounds);
-      J.Where[Key] = std::move(Set);
+      if (!Set || !closeFacts(*Set)) {
+        J.Where[Key] = std::nullopt;
+        return;
+      }
+      impliedBy(*Set, J.Bounds);
+      std::set<unsigned> NotZero;
+      for (unsigned V : Which.front().second->NotZero)
+        if (!isNameOf(B, V) && IsRead(V) &&
+            llvm::all_of(Which, [&](const auto &W) {
+              return IsNotZero(*W.second, V) || Arms[W.first]->NotZero.count(V);
+            }))
+          NotZero.insert(V);
+      for (const Phi &P : Phis)
+        if (llvm::all_of(Which, [&](const auto &W) {
+              const Term &Held = P.Held[W.first];
+              return IsNotZero(*W.second, Held) ||
+                     ShownNotZero(*Arms[W.first], Held);
+            }))
+          NotZero.insert(P.Name);
+      J.Where[Key] = Shown{std::move(*Set), std::move(NotZero)};
     };
     std::deque<State> Assumed;
     for (const auto &Entry : Arms[0]->Where) {
@@ -10222,16 +10322,6 @@ private:
               return stillFits(*A, V);
             }))
           J.Fits.insert(V);
-    auto ShownNotZero = [](const State &A, const Term &T) {
-      const auto *V = std::get_if<unsigned>(&T);
-      return V && A.NotZero.count(*V);
-    };
-    auto IsNotZero = [&](const State &A, const Term &T) {
-      const Term None(llvm::APInt(ProofBits, 0));
-      const llvm::APInt Less(ProofBits, -1, true);
-      return ShownNotZero(A, T) || provesLE(A, None, T, Less) ||
-             provesLE(A, T, None, Less);
-    };
     for (const Phi &P : Phis) {
       const auto All = llvm::seq<unsigned>(0, Arms.size());
       if (llvm::any_of(
@@ -10605,8 +10695,10 @@ private:
     Widen(New.Bounds, Before.Bounds);
     for (auto &[Key, Set] : New.Where)
       if (auto O = Old.Where.find(Key);
-          Set && O != Old.Where.end() && O->second)
-        Widen(*Set, *O->second);
+          Set && O != Old.Where.end() && O->second) {
+        Widen(Set->Bounds, O->second->Bounds);
+        llvm::set_intersect(Set->NotZero, O->second->NotZero);
+      }
     for (auto It = New.Fits.begin(); It != New.Fits.end();)
       It = Before.Fits.count(*It) ? std::next(It) : New.Fits.erase(It);
     for (auto It = New.NotZero.begin(); It != New.NotZero.end();)
@@ -11966,9 +12058,10 @@ private:
       return false;
     llvm::APInt Zero0(ProofBits, 0), MinusOne = -llvm::APInt(ProofBits, 1);
     llvm::APInt By = Zero0;
-    if (std::optional<unsigned> V = nullTested(*X, *Y);
-        V && Cm.Kind == Cmp::Ne && S->NotZero.count(*V))
-      return true;
+    if (std::optional<unsigned> V = nullTested(*X, *Y); V && Cm.Kind == Cmp::Ne)
+      for (; V; V = convertedNotZero(*S, *V))
+        if (S->NotZero.count(*V))
+          return true;
     Value LV = valueOf(*S, *X), RV = valueOf(*S, *Y);
     if (!std::holds_alternative<Interval>(LV) ||
         !std::holds_alternative<Interval>(RV)) {
@@ -12329,19 +12422,22 @@ private:
       if (!Of.compare(E, Kind, *T, None) ||
           !Of.assume(E, From.Where, Kind, *T, None, BlockComparisons::Ignored))
         return true;
-      auto Holds = [&] { return Entry.second && implies(E, *Entry.second); };
+      auto Holds = [&] {
+        return Entry.second && implies(E, Entry.second->Bounds) &&
+               llvm::all_of(Entry.second->NotZero,
+                            [&](unsigned W) { return impliesNotZero(E, W); });
+      };
       return Holds() || !Of.close(E) || Holds();
     }
-    bool impliesNotZero(unsigned V) {
+    bool impliesNotZero(const State &St, unsigned V) {
       const std::optional<Term> T = asTerm(given(V));
       if (!T)
         return false;
       const auto *Var = std::get_if<unsigned>(&*T);
       const Term None(llvm::APInt(ProofBits, 0));
       const llvm::APInt Less(ProofBits, -1, true);
-      return (Var && From.NotZero.count(*Var)) ||
-             Of.provesLE(From, None, *T, Less) ||
-             Of.provesLE(From, *T, None, Less);
+      return (Var && St.NotZero.count(*Var)) ||
+             Of.provesLE(St, None, *T, Less) || Of.provesLE(St, *T, None, Less);
     }
     bool impliesZero(const ZeroUnless &Z, const Term &End) {
       const std::optional<Term> Result = asTerm(given(Z.Result));
@@ -12388,8 +12484,9 @@ private:
                           [&](unsigned V) {
                             return !changes(Term(V)) && Of.stillFits(From, V);
                           }) &&
-             llvm::all_of(To->NotZero,
-                          [&](unsigned V) { return impliesNotZero(V); }) &&
+             llvm::all_of(
+                 To->NotZero,
+                 [&](unsigned V) { return impliesNotZero(From, V); }) &&
              llvm::all_of(To->CallZeros,
                           [&](const auto &Z) {
                             return impliesZero(Z.first, Z.second);

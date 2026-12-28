@@ -30,8 +30,10 @@
    names stdout and stderr as the globals glibc, musl, picolibc and Apple's
    libc declare), which the provers read as the call's row; a handler the
    library runs inside one (a printf handler, a funopen stream) is trusted to
-   keep the program's invariants. On a libc without a <stdio.h> this file
-   declares nothing. */
+   keep the program's invariants. fgets ends what it stores with a 0
+   wherever its result is not null, and its result is null for a size that is
+   not positive, so its _Post says so of its buffer. On a libc without a
+   <stdio.h> this file declares nothing. */
 #pragma once
 #if __has_include_next(<stdio.h>)
 #pragma clang diagnostic push
@@ -82,7 +84,8 @@ int (getchar)(void);
 int (getchar_unlocked)(void);
 int (ungetc)(int c, FILE *_Nonnull f);
 char *__null_terminated _Nullable (fgets)(char *__counted_by(n) _Nonnull s,
-                                          int n, FILE *_Nonnull f);
+                                          int n, FILE *_Nonnull f)
+    _Post(return == 0 || _Terminated(s));
 #if __has_include_next(<_stdio.h>)
 char *__counted_by(*len) (fgetln)(FILE *_Nonnull f, size_t *_Nonnull len);
 #else
