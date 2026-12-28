@@ -671,9 +671,8 @@ local int build_tree(deflate_state *s, tree_desc *desc,
      */
     while (s->heap_len < 2) {
         _Invariant(-1 <= max_code && max_code < elems);
-        /* Safe C: elems is above 2, so the second test always holds */
         node = s->heap[++(s->heap_len)] =
-            (max_code < 2 && max_code < elems - 1 ? ++max_code : 0);
+            (max_code < 2 ? ++max_code : 0);
         tree[node].Freq = 1;
         s->depth[node] = 0;
         s->opt_len--; if (stree) s->static_len -= stree[node].Len;
