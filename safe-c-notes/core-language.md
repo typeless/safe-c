@@ -260,6 +260,9 @@ an access to `n` bytes. Some things C programmers do not expect follow from what
   still allows an access below the raised end, down to where the pointer's bounds started: it is in the same object. A
   run-time check would stop there.
 
+Where `a | b` is 0, both are. A narrower type may hold 0 for an `a | b` that is not 0, and then says nothing of either.
+`a | b` is below each power of two that both are below.
+
 The proof of a function is a triple `{state} block {state} ! row` for each block. Finding the states, by joins, names and
 widening, is a search, and its result is checked: each block runs once more from its final state, and for each edge the
 state at its end must imply the state of the block it enters, with that block's names replaced by what the edge gives them
