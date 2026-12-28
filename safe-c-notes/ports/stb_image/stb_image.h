@@ -818,7 +818,7 @@ typedef struct _View
    const stbi_uc *__counted_by(buflen) buffer;
    int buflen;
    int pos;
-} _Invariant(img_x <= STBI_MAX_DIMENSIONS && img_y <= STBI_MAX_DIMENSIONS && 0 <= img_n && img_n <= 4) stbi__context;
+} _Invariant(img_x <= STBI_MAX_DIMENSIONS && img_y <= STBI_MAX_DIMENSIONS && 0 <= img_n && img_n <= 4 && 0 <= pos && pos <= buflen) stbi__context;
 
 
 // initialize a memory-decode context
@@ -1953,9 +1953,10 @@ typedef struct
    int            eob_run;
 
    int            dc_pred[4];  // (was img_comp[].dc_pred)
-} stbi__jpeg_scan;
+} _Invariant(0 <= spec_start && spec_start <= 63 && spec_end <= 63) stbi__jpeg_scan;
 
-typedef void stbi__idct_kernel(stbi_uc *__indexable out, int out_stride, short data[64]);
+typedef void (*stbi__idct_kernel)(stbi_uc *__counted_by(7*out_stride + 8) out, int out_stride, short data[64])
+   _Pre(0 <= out_stride && out_stride - 32 <= STBI_MAX_DIMENSIONS);
 // (Safe C port: the rows have their sizes; a pixel is written as 4 bytes, so
 // with step 3 the last one takes a byte more)
 typedef void (*stbi__ycbcr_kernel)(stbi_uc *__counted_by(count*step + 1) out, const stbi_uc *__counted_by(count) y, const stbi_uc *__counted_by(count) pcb, const stbi_uc *__counted_by(count) pcr, int count, int step)
@@ -1992,7 +1993,7 @@ typedef struct
       int line_n;
       short   *_Owned _Nullable __indexable coeff;   // progressive only
       int      coeff_w, coeff_h; // number of 8x8 coefficient blocks
-   } _Invariant(0 <= tq && tq <= 3 && 0 <= hd && hd <= 3 && 0 <= ha && ha <= 3) img_comp[4];
+   } _Invariant(0 <= w2 && w2 - 32 <= STBI_MAX_DIMENSIONS && 0 <= tq && tq <= 3 && 0 <= hd && hd <= 3 && 0 <= ha && ha <= 3) img_comp[4];
 
    stbi__jpeg_scan sc;
 
@@ -2006,7 +2007,7 @@ typedef struct
    int restart_interval, todo;
 
 // kernels
-   stbi__idct_kernel *idct_block_kernel;
+   stbi__idct_kernel idct_block_kernel;
    stbi__ycbcr_kernel YCbCr_to_RGB_kernel;
    stbi__resample_kernel resample_row_hv_2_kernel;
 } _Invariant(scan_n <= 4 && 0 <= order[] && order[] <= 3) stbi__jpeg;
@@ -2106,6 +2107,7 @@ static const stbi__uint32 stbi__bmask[17]={0,1,3,7,15,31,63,127,255,511,1023,204
 
 // decode a jpeg huffman value from the bitstream
 stbi_inline static int stbi__jpeg_huff_decode(stbi__context *ctx, stbi__jpeg_scan *j, const stbi__huffman *h)
+   _Post(-1 <= return && return <= 255)
 {
    unsigned int temp;
    int c,k;
@@ -2478,7 +2480,8 @@ stbi_inline static stbi_uc stbi__clamp(int x)
    t1 += p2+p4;                                \
    t0 += p1+p3;
 
-static void stbi__idct_block(stbi_uc *__indexable out, int out_stride, short data[64])
+static void stbi__idct_block(stbi_uc *__counted_by(7*out_stride + 8) out, int out_stride, short data[64])
+   _Pre(0 <= out_stride && out_stride - 32 <= STBI_MAX_DIMENSIONS)
 {
    int i,val[64],*v=val;
    stbi_uc *o;
@@ -3268,19 +3271,21 @@ static int stbi__process_scan_header(stbi__context *s, stbi__jpeg *z)
 
    {
       int aa;
-      z->sc.spec_start = stbi__get8(s);
-      z->sc.spec_end   = stbi__get8(s); // should be 63, but might be 0
+      int spec_start = stbi__get8(s); // (Safe C port: stored once checked)
+      int spec_end   = stbi__get8(s); // should be 63, but might be 0
       aa = stbi__get8(s);
       z->sc.succ_high = (aa >> 4);
       z->sc.succ_low  = (aa & 15);
       if (z->progressive) {
-         if (z->sc.spec_start > 63 || z->sc.spec_end > 63  || z->sc.spec_start > z->sc.spec_end || z->sc.succ_high > 13 || z->sc.succ_low > 13)
+         if (spec_start > 63 || spec_end > 63  || spec_start > spec_end || z->sc.succ_high > 13 || z->sc.succ_low > 13)
             return stbi__err("bad SOS", "Corrupt JPEG");
       } else {
-         if (z->sc.spec_start != 0) return stbi__err("bad SOS","Corrupt JPEG");
+         if (spec_start != 0) return stbi__err("bad SOS","Corrupt JPEG");
          if (z->sc.succ_high != 0 || z->sc.succ_low != 0) return stbi__err("bad SOS","Corrupt JPEG");
-         z->sc.spec_end = 63;
+         spec_end = 63;
       }
+      z->sc.spec_start = spec_start;
+      z->sc.spec_end   = spec_end;
    }
 
    return 1;
@@ -3360,6 +3365,7 @@ static int stbi__process_frame_header(stbi__context *s, stbi__jpeg *z, int scan)
    for (i=0; i < s->img_n; ++i) {
       struct stbi__jpeg_comp *c = &z->img_comp[i];
       stbi_uc *_Owned _Nullable __indexable plane;
+      int w2;
       // number of effective pixels (e.g. for non-interleaved MCU)
       c->x = (s->img_x * c->h + h_max-1) / h_max;
       c->y = (s->img_y * c->v + v_max-1) / v_max;
@@ -3370,7 +3376,11 @@ static int stbi__process_frame_header(stbi__context *s, stbi__jpeg *z, int scan)
       //
       // img_mcu_x, img_mcu_y: <=17 bits; comp[i].h and .v are <=4 (checked earlier)
       // so these muls can't overflow with 32-bit ints (which we require)
-      c->w2 = z->img_mcu_x * c->h * 8;
+      w2 = z->img_mcu_x * c->h * 8;
+      // (Safe C port: never; w2 is img_x rounded up to at most one MCU)
+      if (w2 < 0 || w2 - 32 > STBI_MAX_DIMENSIONS)
+         return stbi__free_jpeg_components(z, stbi__err("too large", "Image too large to decode"));
+      c->w2 = w2;
       c->h2 = z->img_mcu_y * c->v * 8;
       // (Safe C port: the planes are empty here; _Take says so to the checker)
       STBI_FREE(_Take(c->data));
@@ -4202,6 +4212,7 @@ typedef struct
 } stbi__zhuffman;
 
 stbi_inline static int stbi__bitreverse16(int n)
+   _Post(0 <= return && return <= 65535)
 {
   n = ((n & 0xAAAA) >>  1) | ((n & 0x5555) << 1);
   n = ((n & 0xCCCC) >>  2) | ((n & 0x3333) << 2);
@@ -4211,6 +4222,7 @@ stbi_inline static int stbi__bitreverse16(int n)
 }
 
 stbi_inline static int stbi__bit_reverse(int v, int bits)
+   _Pre(0 <= bits && bits <= 16) _Post(0 <= return)
 {
    STBI_ASSERT(bits <= 16);
    // to bit reverse n bits, reverse 16 and shift
@@ -4292,7 +4304,7 @@ typedef struct _View
    stbi__uint32 code_buffer;
 
    stbi__zhuffman z_length, z_distance;
-} stbi__zbuf;
+} _Invariant(0 <= zpos && zpos <= zbuffer_len) stbi__zbuf;
 
 typedef struct
 {
@@ -4309,7 +4321,7 @@ stbi_inline static int stbi__zeof(stbi__zbuf *z)
 
 stbi_inline static stbi_uc stbi__zget8(stbi__zbuf *z)
 {
-   return stbi__zeof(z) ? 0 : z->zbuffer[z->zpos++];
+   return z->zpos >= z->zbuffer_len ? 0 : z->zbuffer[z->zpos++]; // (Safe C port: stbi__zeof)
 }
 
 static void stbi__fill_bits(stbi__zbuf *z)
@@ -4546,6 +4558,7 @@ static int stbi__parse_uncompressed_block(stbi__zbuf *a, stbi__zout *o)
    stbi_uc header[4];
    int len,nlen,k,end;
    char *_Nullable out;
+   const stbi_uc *in; // (Safe C port: the block's bytes)
    if (a->num_bits & 7)
       stbi__zreceive(a, a->num_bits & 7); // discard
    // drain the bit-packed data into header
@@ -4563,15 +4576,16 @@ static int stbi__parse_uncompressed_block(stbi__zbuf *a, stbi__zout *o)
    nlen = header[3] * 256 + header[2];
    if (nlen != (len ^ 0xffff)) return stbi__err("zlib corrupt","Corrupt PNG");
    if (len > a->zbuffer_len - a->zpos) return stbi__err("read past buffer","Corrupt PNG");
+   in = a->zbuffer + a->zpos;
+   a->zpos += len;
    if (len > o->zout_len - o->zout)
       if (!stbi__zexpand(o, len)) return 0;
    out = o->zout_start;
    end = o->zout + len;
    if (len) {
       if (!out) return stbi__err("outofmem", "Out of memory");
-      memcpy(out + o->zout, a->zbuffer + a->zpos, len);
+      memcpy(out + o->zout, in, len);
    }
-   a->zpos += len;
    o->zout = end;
    return 1;
 }
@@ -6492,6 +6506,7 @@ static int stbi__gif_test(stbi__context *s)
 }
 
 static void stbi__gif_parse_colortable(stbi__context *s, stbi_uc pal[256][3], int num_entries)
+   _Pre(num_entries <= 256)
 {
    int i;
    for (i=0; i < num_entries; ++i) {
