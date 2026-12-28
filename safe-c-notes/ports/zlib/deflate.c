@@ -1865,24 +1865,16 @@ local void check_match(deflate_state *s, IPos start, IPos match, int length) {
 #  define check_match(s, start, match, length)
 #endif /* ZLIB_DEBUG */
 
-/* Safe C: the call of _tr_flush_block() in FLUSH_BLOCK_ONLY(), once, with the
-   window's part known to hold the block. A block that started before the window
-   has no pointer. */
-local void flush_window(deflate_state *s, int last) {
-    ulg stored_len = (ulg)((long)s->strstart - s->block_start);
-    if (s->block_start >= 0L)
-        _tr_flush_block(s, &s->window[(unsigned)s->block_start], stored_len,
-                        last);
-    else
-        _tr_flush_block(s, Z_NULL, stored_len, last);
-}
-
 /* ===========================================================================
  * Flush the current block, with given end-of-file flag.
  * IN assertion: strstart is set to the end of the current match.
  */
 #define FLUSH_BLOCK_ONLY(s, last) { \
-   flush_window(s, last); \
+   _tr_flush_block(s, (s->block_start >= 0L ? \
+               &s->window[(unsigned)s->block_start] : \
+               Z_NULL), \
+                (ulg)((long)s->strstart - s->block_start), \
+                (last)); \
    s->block_start = s->strstart; \
    flush_pending(s->strm); \
    Tracev((stderr,"[FLUSH]")); \
