@@ -70,10 +70,11 @@ struct Names {
 enum class Polarity { Check, Assume };
 
 /// A scalar object inside a larger one, at its byte offset; Type keeps the
-/// object's qualifiers.
+/// object's qualifiers. Of is the field whose address it is at, if any.
 struct Leaf {
   QualType Type;
   uint64_t Offset;
+  const FieldDecl *Of;
 };
 
 /// Whether a union's scalar objects are its first member's (as C zeroes it)
@@ -1299,7 +1300,7 @@ private:
   /// false if T holds a bit-field, a variable length array, a union that
   /// Unions refuses, or an array over MaxSpelledArrayBytes.
   bool leaves(QualType T, uint64_t Offset, UnionLeaves Unions,
-              llvm::SmallVectorImpl<Leaf> &Out) {
+              llvm::SmallVectorImpl<Leaf> &Out, const FieldDecl *Of = nullptr) {
     if (const ConstantArrayType *CAT = Ctx.getAsConstantArrayType(T)) {
       QualType ET = CAT->getElementType();
       uint64_t Size = sizeOfFixed(Ctx, ET);
@@ -1314,7 +1315,7 @@ private:
       return !Ctx.getAsVariableArrayType(T);
     const RecordDecl *RD = T->getAsRecordDecl();
     if (!RD) {
-      Out.push_back(Leaf{T, Offset});
+      Out.push_back(Leaf{T, Offset, Of});
       return true;
     }
     RD = RD->getDefinition();
@@ -1328,7 +1329,7 @@ private:
         return false;
       uint64_t At = Offset + Layout.getFieldOffset(FD->getFieldIndex()) /
                                  Ctx.getCharWidth();
-      if (!leaves(FD->getType(), At, Unions, Out))
+      if (!leaves(FD->getType(), At, Unions, Out, FD))
         return false;
       if (RD->isUnion())
         break;
@@ -1336,8 +1337,9 @@ private:
     return true;
   }
   Operand leafAddress(Operand Base, const Leaf &L, Source Src) {
-    return partAddress(std::move(Base), L.Offset, L.Type.getUnqualifiedType(),
-                       Src);
+    return atField(partAddress(std::move(Base), L.Offset,
+                               L.Type.getUnqualifiedType(), Src),
+                   L.Of);
   }
   /// The row of a construct that only writes the object at A.
   static EffectRow writesObject(Operand A, ObjectWrite When) {
@@ -1469,12 +1471,15 @@ private:
   }
   Operand fieldAddress(Operand Base, const ValueDecl *FD, Source Src) {
     uint64_t Off = Ctx.getFieldOffset(FD) / Ctx.getCharWidth();
-    Operand A = partAddress(std::move(Base), Off, FD->getType(), Src);
-    if (const auto *Field = dyn_cast<FieldDecl>(FD))
-      if (const auto *R = std::get_if<Reg>(&A)) {
-        F.Regs[R->Id].Parent = Field->getParent();
-        F.Regs[R->Id].Invariant = safeCIsInvariantField(Ctx, Field);
-      }
+    return atField(partAddress(std::move(Base), Off, FD->getType(), Src),
+                   dyn_cast<FieldDecl>(FD));
+  }
+  /// A, the address of Field where there is one.
+  Operand atField(Operand A, const FieldDecl *Field) {
+    if (const auto *R = Field ? std::get_if<Reg>(&A) : nullptr) {
+      F.Regs[R->Id].Parent = Field->getParent();
+      F.Regs[R->Id].Invariant = safeCIsInvariantField(Ctx, Field);
+    }
     return A;
   }
 
