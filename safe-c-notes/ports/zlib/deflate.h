@@ -294,7 +294,8 @@ typedef struct internal_state {
 } _Invariant(0 <= level && level <= 9 && 0 <= heap_len
              && heap_len <= HEAP_LAST && 0 <= heap_max
              && heap_max <= HEAP_LAST && 0 <= heap[] && heap[] <= HEAP_LAST
-             && pending <= pending_buf_size && sym_next <= sym_end
+             && pending <= pending_buf_size && 0 < pending_buf_size
+             && sym_next <= sym_end
              && strstart + lookahead <= window_size
              && window_size == 2 * w_size && w_size <= 32768
              && w_mask < w_size && 255 <= hash_mask && hash_mask < hash_size

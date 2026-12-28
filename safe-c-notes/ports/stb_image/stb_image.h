@@ -1205,18 +1205,20 @@ static stbi_uc *_Owned _Nullable __indexable stbi__load_main(stbi__context *s, i
    return stbi__errpuc("unknown image type", "Image not of any known type, or corrupt");
 }
 
-static stbi_uc *_Owned _Nullable __indexable stbi__convert_16_to_8(stbi_uc *_Owned __indexable orig, int w, int h, int channels)
+static stbi_uc *_Owned _Nullable __sized_by_or_null((size_t)w * h * channels) stbi__convert_16_to_8(stbi_uc *_Owned __sized_by((size_t)w * h * channels * 2) orig, int w, int h, int channels)
+   _Pre(0 <= w && w <= STBI_MAX_DIMENSIONS && 0 <= h && h <= STBI_MAX_DIMENSIONS && 0 <= channels && channels <= 4)
 {
    int i, img_len;
    stbi_uc *_Owned _Nullable __indexable reduced;
 
-   if (!stbi__mad3sizes_valid(w, h, channels, 0)) { STBI_FREE(orig); return stbi__errpuc("too large", "Image too large to convert"); }
+   if (!stbi__mad3sizes_valid(w, h, channels, 0)) { STBI_FREE(orig); stbi__err("too large", "Image too large to convert"); return NULL; }
 
    img_len = w * h * channels;
    reduced = stbi__malloc(img_len);
    if (reduced == NULL) {
        STBI_FREE(orig);
-       return stbi__errpuc("outofmem", "Out of memory");
+       stbi__err("outofmem", "Out of memory");
+       return NULL;
    }
 
    for (i = 0; i < img_len; ++i)
@@ -1226,7 +1228,8 @@ static stbi_uc *_Owned _Nullable __indexable stbi__convert_16_to_8(stbi_uc *_Own
    return reduced;
 }
 
-static stbi__uint16 *_Owned _Nullable __indexable stbi__convert_8_to_16(stbi_uc *_Owned __indexable orig, int w, int h, int channels)
+static stbi__uint16 *_Owned _Nullable __indexable stbi__convert_8_to_16(stbi_uc *_Owned __sized_by((size_t)w * h * channels) orig, int w, int h, int channels)
+   _Pre(0 <= w && w <= STBI_MAX_DIMENSIONS && 0 <= h && h <= STBI_MAX_DIMENSIONS && 0 <= channels && channels <= 4)
 {
    int i, img_len;
    stbi__uint16 *_Owned _Nullable __indexable enlarged;
@@ -1250,7 +1253,8 @@ static stbi__uint16 *_Owned _Nullable __indexable stbi__convert_8_to_16(stbi_uc 
 
 // Safe C port: a 16-bit image comes out of the loaders as bytes; the 16-bit
 // API returns it as an array of stbi__uint16, so it is copied into one.
-static stbi__uint16 *_Owned _Nullable __indexable stbi__bytes_to_16(stbi_uc *_Owned __indexable orig, int w, int h, int channels)
+static stbi__uint16 *_Owned _Nullable __indexable stbi__bytes_to_16(stbi_uc *_Owned __sized_by((size_t)w * h * channels * 2) orig, int w, int h, int channels)
+   _Pre(0 <= w && w <= STBI_MAX_DIMENSIONS && 0 <= h && h <= STBI_MAX_DIMENSIONS && 0 <= channels && channels <= 4)
 {
    int img_len;
    stbi__uint16 *_Owned _Nullable __indexable out;
@@ -1269,7 +1273,8 @@ static stbi__uint16 *_Owned _Nullable __indexable stbi__bytes_to_16(stbi_uc *_Ow
    return out;
 }
 
-static void stbi__vertical_flip(stbi_uc *__indexable bytes, int w, int h, int bytes_per_pixel)
+static void stbi__vertical_flip(stbi_uc *__counted_by((size_t)w * h * bytes_per_pixel) bytes, int w, int h, int bytes_per_pixel)
+   _Pre(0 <= w && w <= STBI_MAX_DIMENSIONS && 0 <= h && h <= STBI_MAX_DIMENSIONS && 0 <= bytes_per_pixel && bytes_per_pixel <= 16)
 {
    int row;
    size_t bytes_per_row = (size_t)w * bytes_per_pixel;
@@ -1292,10 +1297,27 @@ static void stbi__vertical_flip(stbi_uc *__indexable bytes, int w, int h, int by
    }
 }
 
+// Safe C port: a condition cannot say that a loader's result holds
+// *x * *y * channels samples, so it is tested once for an image. It never
+// fails, every loader makes an image of that size.
+#ifdef __SAFE_C__
+#define STBI__HOLDS(p, size) (__ptr_upper_bound(p) >= p && (size_t)(__ptr_upper_bound(p) - p) >= size)
+#else
+#define STBI__HOLDS(p, size) 1
+#endif
+#define STBI__CHECK_IMAGE(p, w, h, channels, bytes) \
+   if (w < 0 || w > STBI_MAX_DIMENSIONS || h < 0 || h > STBI_MAX_DIMENSIONS || channels < 0 || channels > 4 || \
+       !STBI__HOLDS(p, (size_t)w * h * channels * bytes)) { \
+      STBI_FREE(p); \
+      stbi__err("bad size", "Internal error"); \
+      return NULL; \
+   }
+
 // (Safe C port: comp is never null here; the public functions pass their own)
 static stbi_uc *_Owned _Nullable __indexable stbi__load_and_postprocess_8bit(stbi__context *s, int *x, int *y, int *comp, int req_comp)
 {
    stbi__result_info ri;
+   int w, h, channels, bytes;
    stbi_uc *_Owned _Nullable __indexable result = stbi__load_main(s, x, y, comp, req_comp, &ri, 8);
 
    if (result == NULL)
@@ -1304,18 +1326,19 @@ static stbi_uc *_Owned _Nullable __indexable stbi__load_and_postprocess_8bit(stb
    // it is the responsibility of the loaders to make sure we get either 8 or 16 bit.
    STBI_ASSERT(ri.bits_per_channel == 8 || ri.bits_per_channel == 16);
 
-   if (ri.bits_per_channel != 8) {
-      result = stbi__convert_16_to_8(result, *x, *y, req_comp == 0 ? *comp : req_comp);
-      ri.bits_per_channel = 8;
-      if (result == NULL) return NULL;
-   }
+   w = *x; h = *y;
+   channels = req_comp ? req_comp : *comp;
+   bytes = ri.bits_per_channel == 8 ? 1 : 2;
+   STBI__CHECK_IMAGE(result, w, h, channels, bytes);
+
+   // Safe C port: flipped before the conversion (the rows are the same)
+   if (stbi__vertically_flip_on_load)
+      stbi__vertical_flip(result, w, h, channels * bytes);
+
+   if (bytes != 1)
+      return stbi__convert_16_to_8(result, w, h, channels);
 
    // @TODO: move stbi__convert_format to here
-
-   if (stbi__vertically_flip_on_load) {
-      int channels = req_comp ? req_comp : *comp;
-      stbi__vertical_flip(result, *x, *y, channels * sizeof(stbi_uc));
-   }
 
    return result;
 }
@@ -1323,7 +1346,7 @@ static stbi_uc *_Owned _Nullable __indexable stbi__load_and_postprocess_8bit(stb
 static stbi__uint16 *_Owned _Nullable __indexable stbi__load_and_postprocess_16bit(stbi__context *s, int *x, int *y, int *comp, int req_comp)
 {
    stbi__result_info ri;
-   int channels;
+   int w, h, channels, bytes;
    stbi_uc *_Owned _Nullable __indexable result = stbi__load_main(s, x, y, comp, req_comp, &ri, 16);
 
    if (result == NULL)
@@ -1332,16 +1355,20 @@ static stbi__uint16 *_Owned _Nullable __indexable stbi__load_and_postprocess_16b
    // it is the responsibility of the loaders to make sure we get either 8 or 16 bit.
    STBI_ASSERT(ri.bits_per_channel == 8 || ri.bits_per_channel == 16);
 
-   // Safe C port: flipped before the conversion (the rows are the same)
+   w = *x; h = *y;
    channels = req_comp ? req_comp : *comp;
-   if (stbi__vertically_flip_on_load)
-      stbi__vertical_flip(result, *x, *y, channels * ri.bits_per_channel / 8);
+   bytes = ri.bits_per_channel == 16 ? 2 : 1;
+   STBI__CHECK_IMAGE(result, w, h, channels, bytes);
 
-   if (ri.bits_per_channel != 16)
-      return stbi__convert_8_to_16(result, *x, *y, channels);
+   // Safe C port: flipped before the conversion (the rows are the same)
+   if (stbi__vertically_flip_on_load)
+      stbi__vertical_flip(result, w, h, channels * bytes);
+
+   if (bytes != 2)
+      return stbi__convert_8_to_16(result, w, h, channels);
 
    // @TODO: special case RGB-to-Y (and RGBA-to-YA) for 8-bit-to-16-bit case to keep more precision
-   return stbi__bytes_to_16(result, *x, *y, channels);
+   return stbi__bytes_to_16(result, w, h, channels);
 }
 
 #if !defined(STBI_NO_HDR) && !defined(STBI_NO_LINEAR)
@@ -4664,7 +4691,7 @@ static int stbi__parse_zlib(stbi__zbuf *a, stbi__zout *o, int parse_header)
 
 // Safe C port: stbi__do_zlib, with the output always a buffer this owns
 // (initial_size bytes, grown as needed); returns it, and its length in *outlen
-static char *_Owned _Nullable __indexable stbi__zlib_decode_owned(const stbi_uc *__counted_by(len) buffer, int len, int initial_size, int *outlen, int parse_header)
+static char *_Owned _Nullable __sized_by_or_null(*outlen) stbi__zlib_decode_owned(const stbi_uc *__counted_by(len) buffer, int len, int initial_size, int *outlen, int parse_header)
 {
    stbi__zbuf a = { buffer, len, 0 };
    if (initial_size < 0) return NULL; // (Safe C port: malloc would refuse it)
@@ -4675,9 +4702,11 @@ static char *_Owned _Nullable __indexable stbi__zlib_decode_owned(const stbi_uc 
    o.zout_len = initial_size;
    o.zout = 0;
    o.z_expandable = 1;
-   if (stbi__parse_zlib(&a, &o, parse_header)) {
+   // (Safe C port: zout is never past zout_len)
+   if (stbi__parse_zlib(&a, &o, parse_header) && o.zout <= o.zout_len) {
+      p = _Take(o.zout_start);
       *outlen = o.zout;
-      return _Take(o.zout_start);
+      return p;
    } else {
       STBI_FREE(_Take(o.zout_start));
       return NULL;
@@ -5105,6 +5134,7 @@ static int stbi__compute_transparency16(stbi__context *s, stbi__png *z, const st
 }
 
 static int stbi__expand_png_palette(stbi__context *s, stbi__png *a, const stbi_uc *__counted_by(1024) palette, int len, int pal_img_n)
+   _Pre(3 <= pal_img_n && pal_img_n <= 4)
 {
    stbi__uint32 i, pixel_count = s->img_x * s->img_y;
    stbi_uc *_Owned _Nullable __indexable temp_out;
@@ -5232,6 +5262,7 @@ static void stbi__de_iphone(stbi__context *s, stbi__png *z)
 #define STBI__PNG_TYPE(a,b,c,d)  (((unsigned) (a) << 24) + ((unsigned) (b) << 16) + ((unsigned) (c) << 8) + (unsigned) (d))
 
 static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int req_comp)
+   _Pre(0 <= req_comp && req_comp <= 4)
 {
    stbi_uc palette[1024], pal_img_n=0;
    stbi_uc has_trans=0, tc[3]={0,0,0};
@@ -5395,8 +5426,7 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
             if (pal_img_n) {
                // pal_img_n == 3 or 4
                s->img_n = pal_img_n == 3 ? 3 : 4; // record the actual colors we had
-               s->img_out_n = pal_img_n;
-               if (req_comp >= 3) s->img_out_n = req_comp;
+               s->img_out_n = req_comp >= 3 ? req_comp : pal_img_n == 3 ? 3 : 4;
                if (!stbi__expand_png_palette(s, z, palette, pal_len, s->img_out_n)) {
                   STBI_FREE(expanded);
                   return 0;

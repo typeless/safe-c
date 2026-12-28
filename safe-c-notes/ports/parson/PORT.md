@@ -95,6 +95,7 @@ Forced, and a maintainer would probably take it:
    writes up to four bytes without a test: its `_Pre(*output_pos + 4 <= output_size)` asks
    its caller for the room, and `process_string` tests it once per `\u`. The test refuses
    only a string that ends before the four digits, which `parse_utf16` refused.
+   The allocators of `n` elements refuse an `n` whose size in bytes does not fit `size_t`.
 
 Forced, and a maintainer would ask why:
 

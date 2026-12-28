@@ -621,7 +621,7 @@ typedef struct printbuffer
 
 /* Reallocates bytes; like reallocf, the old block is freed if that fails.
    __unsafe: the hook keeps the old block when it fails, which no mark says. */
-__unsafe static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_bytes(const internal_hooks * const hooks, unsigned char *_Owned _Nullable pointer, size_t size)
+__unsafe static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_bytes(const internal_hooks * const hooks, unsigned char *_Owned _Nullable __counted_by_or_null(0) pointer, size_t size)
 {
     /* unsafe: a user-supplied hook is trusted to keep the bytes it moves */
     __unsafe
@@ -1425,6 +1425,8 @@ CJSON_PUBLIC(cJSON *_Owned _Nullable) cJSON_ParseWithLength(const char *_Nullabl
         goto fail;
     }
     update_offset(&buffer);
+    /* Safe C: never, as update_offset found the terminator in the buffer */
+    if (buffer.offset >= buffer.length) __builtin_trap();
     printed_length = buffer.offset;
 
     /* check if reallocate is available */
@@ -1508,6 +1510,8 @@ CJSON_PUBLIC(char *_Owned _Nullable __null_terminated) cJSON_PrintBuffered(const
     }
 
     update_offset(&p);
+    /* Safe C: never, as update_offset found the terminator in the buffer */
+    if (p.offset >= p.length) __builtin_trap();
     printed_length = p.offset;
     printed = _Take(p.buffer);
     if (printed == NULL)
