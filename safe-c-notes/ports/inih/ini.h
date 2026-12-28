@@ -86,7 +86,8 @@ typedef int (*ini_handler)(void* _Nullable user, const char* section _Noescape,
    bytes) with a NUL-terminated line and returns non-NULL, or returns NULL at
    end of input. */
 typedef char* _Nullable (*ini_reader)(char* __counted_by(num) str, int num,
-                                      void* stream);
+                                      void* stream)
+    _Post(return == 0 || _Terminated(str)) _Writes(str);
 
 /* Parse given INI-style file. May have [section]s, name=value pairs
    (whitespace stripped), and comments starting with ';' (semicolon). Section
