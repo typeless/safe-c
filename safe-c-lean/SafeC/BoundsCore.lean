@@ -43,6 +43,8 @@ inductive Op where
   | rem
   /-- C's `&` of two 32-bit integers, two's complement. -/
   | band
+  /-- C's `|` of two 32-bit integers, two's complement. -/
+  | bor
   /-- C's `/`: division rounded toward 0; a divisor of 0 is undefined. -/
   | div
   /-- C's `<<` of 32-bit integers: undefined for a negative operand or a count outside `[0, 32)`. -/
@@ -197,6 +199,7 @@ def Op.apply : Op → Val → Val → Option Val
   | .mul, .int x, .int y => some (.int (wrap (x * y)))
   | .rem, .int x, .int y => if y = 0 then none else some (.int (wrap (x.tmod y)))
   | .band, .int x, .int y => some (.int (BitVec.ofInt 32 x &&& BitVec.ofInt 32 y).toInt)
+  | .bor, .int x, .int y => some (.int (BitVec.ofInt 32 x ||| BitVec.ofInt 32 y).toInt)
   | .div, .int x, .int y => if y = 0 then none else some (.int (wrap (x.tdiv y)))
   | .shl, .int x, .int y => if 0 ≤ x ∧ 0 ≤ y ∧ y < 32 then some (.int (wrap (x * 2 ^ y.toNat))) else none
   | .shr, .int x, .int y => if 0 ≤ y ∧ y < 32 then some (.int (wrap (x.fdiv (2 ^ y.toNat)))) else none
@@ -686,6 +689,50 @@ theorem op_band_le {x y : Int} {v : Val} (hy : 0 ≤ y) (hyM : y < M)
 theorem op_band_comm {x y : Int} : Op.apply .band (.int x) (.int y) = Op.apply .band (.int y) (.int x) := by
   simp only [Op.apply, BitVec.and_comm]
 
+/-- `x | y` is not below the lesser of `x` and `y`, and it is below each power of two that both are below: the
+prover's facts on an `or`. -/
+theorem op_bor_range {x y lo : Int} {n : Nat} {v : Val} (hx : -M ≤ x ∧ x < M) (hy : -M ≤ y ∧ y < M)
+    (hlx : lo ≤ x) (hly : lo ≤ y) (hxn : x < 2 ^ n) (hyn : y < 2 ^ n)
+    (h : Op.apply .bor (.int x) (.int y) = some v) : ∃ r, v = .int r ∧ lo ≤ r ∧ r < 2 ^ n := by
+  simp only [Op.apply, Option.some.injEq] at h
+  subst h
+  refine ⟨_, rfl, ?_⟩
+  have hp : (0 : Int) < 2 ^ n := Int.pow_pos (by decide)
+  have hc : ((2 ^ n : Nat) : Int) = 2 ^ n := by simp
+  simp only [M] at hx hy
+  have ex : ((BitVec.ofInt 32 x).toNat : Int) = if 0 ≤ x then x else x + 2 ^ 32 := by
+    rw [BitVec.toNat_ofInt]; split <;> omega
+  have ey : ((BitVec.ofInt 32 y).toNat : Int) = if 0 ≤ y then y else y + 2 ^ 32 := by
+    rw [BitVec.toNat_ofInt]; split <;> omega
+  rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_or]
+  generalize (BitVec.ofInt 32 x).toNat = a at ex ⊢
+  generalize (BitVec.ofInt 32 y).toNat = b at ey ⊢
+  have ha : a ≤ a ||| b := Nat.left_le_or
+  have hb : b ≤ a ||| b := Nat.right_le_or
+  have hw : a ||| b < 2 ^ 32 := Nat.or_lt_two_pow (by split at ex <;> omega) (by split at ey <;> omega)
+  by_cases h0 : 0 ≤ x ∧ 0 ≤ y
+  · simp only [h0.1, h0.2, ↓reduceIte] at ex ey
+    have h31 : a ||| b < 2 ^ 31 := Nat.or_lt_two_pow (by omega) (by omega)
+    have hn : a ||| b < 2 ^ n := Nat.or_lt_two_pow (by omega) (by omega)
+    split <;> omega
+  · split at ex <;> split at ey <;> split <;> omega
+
+/-- `x | y` is 0 only where both are: the prover's facts where an `or` is 0. By `wrap_eq_zero` they hold where a
+conversion of it is 0, if its values are near enough to 0. -/
+theorem op_bor_eq_zero {x y : Int} (hx : -M ≤ x ∧ x < M) (hy : -M ≤ y ∧ y < M)
+    (h : Op.apply .bor (.int x) (.int y) = some (.int 0)) : x = 0 ∧ y = 0 := by
+  simp only [Op.apply, Option.some.injEq, Val.int.injEq] at h
+  have hz : BitVec.ofInt 32 x ||| BitVec.ofInt 32 y = 0#32 := BitVec.eq_of_toInt_eq (by simpa using h)
+  have hn := congrArg BitVec.toNat hz
+  rw [BitVec.toNat_or] at hn
+  have ha : (BitVec.ofInt 32 x).toNat ≤ _ := Nat.left_le_or (m := (BitVec.ofInt 32 y).toNat)
+  have hb : (BitVec.ofInt 32 y).toNat ≤ _ := Nat.right_le_or (n := (BitVec.ofInt 32 x).toNat)
+  rw [hn] at ha hb
+  rw [BitVec.toNat_ofInt] at ha hb
+  simp only [M] at hx hy
+  simp at ha hb
+  omega
+
 /-- A `div` of `x` in `[xl, xh]` by `y` in `[yl, yh]`, for `0 ≤ xl` and `1 ≤ yl`, is in `[xl / yh, xh / yl]`, and
 at most `x`. -/
 theorem op_div_range {x y xl xh yl yh : Int} {v : Val} (h0 : 0 ≤ xl) (hxl : xl ≤ x) (hxh : x ≤ xh) (hM : x < M)
@@ -778,6 +825,13 @@ theorem op_add_zero_ne_zero {z : Int} {w : Val} (hlo : -M ≤ z) (hhi : z < M)
   have hw := op_add_exact (by simpa using hlo) (by simpa using hhi) h
   subst hw
   simp [Val.toInt]
+
+/-- A conversion of a value nearer to 0 than what it wraps at is 0 only where the value is. The two bounds are
+needed: a value of 2 * M converts to 0. -/
+theorem wrap_eq_zero {z : Int} (hlo : -(2 * M) < z) (hhi : z < 2 * M) : wrap z = 0 ↔ z = 0 := by
+  simp only [wrap, M] at hlo hhi ⊢; omega
+
+example : wrap (2 * M) = 0 ∧ 2 * M ≠ 0 := by decide
 
 /-- At a join, a name `n` that an arm sets to `o`: the arm's facts `P`, with `o`'s set `G`, give the set `H` the
 join keeps, wherever `n` is not 0. -/
