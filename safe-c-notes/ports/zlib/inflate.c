@@ -110,7 +110,7 @@ local voidpf __single _Nullable zalloc_raw(z_streamp strm, unsigned items,
     return zalloc(strm->opaque, items, size);
 }
 
-local void zfree_bytes(z_streamp strm, unsigned char FAR *p) {
+local void zfree_bytes(z_streamp strm, unsigned char FAR *__bidi_indexable p) {
     free_func zfree = strm->zfree;
     if (zfree != (free_func)0) zfree(strm->opaque, p);
 }
@@ -365,11 +365,17 @@ local int updatewindow(z_streamp strm, const Bytef *__counted_by(n) buf,
             state->whave = state->wsize;
         }
         else {
-            state->wnext += dist;
+            /* Safe C: while the window fills, whave is wnext, so dist fits;
+               whave goes first, as it is never below wnext */
+            if (dist <= state->wsize - state->whave) {
+                state->whave += dist;
+                state->wnext += dist;
+            }
+            else {
+                state->whave = state->wsize;
+                state->wnext += dist;
+            }
             if (state->wnext == state->wsize) state->wnext = 0;
-            /* Safe C: while the window fills, whave is wnext, so dist fits */
-            if (dist <= state->wsize - state->whave) state->whave += dist;
-            else state->whave = state->wsize;
         }
     }
     return 0;

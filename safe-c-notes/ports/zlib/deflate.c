@@ -50,6 +50,7 @@
 /* @(#) $Id$ */
 
 #include "deflate.h"
+#include <limits.h>     /* Safe C: LONG_MIN */
 
 const char deflate_copyright[] =
    " deflate 1.3.2.1 Copyright 1995-2026 Jean-loup Gailly and Mark Adler ";
@@ -200,9 +201,9 @@ local void zfree_raw(z_streamp strm, voidpf _Nullable p) {
 
 /* Safe C: the allocations give zalloc's result its size, once, as the type it
    is used as. The window and pending_buf are bytes, prev and head are Pos. */
-local Bytef FAR *_Nullable __bidi_indexable zalloc_bytes(z_streamp strm,
-                                                        unsigned items,
-                                                        unsigned size) {
+local Bytef FAR *_Nullable __counted_by_or_null(items * size)
+    zalloc_bytes(z_streamp strm, unsigned items, unsigned size)
+    _Pre(items <= 32768 && size <= LIT_BUFS) {
     voidpf __single _Nullable p = zalloc_raw(strm, items, size);
     if (p == Z_NULL) return Z_NULL;
     __unsafe { /* vouches: zalloc returned items * size bytes */
@@ -211,8 +212,8 @@ local Bytef FAR *_Nullable __bidi_indexable zalloc_bytes(z_streamp strm,
     }
 }
 
-local Posf *_Nullable __bidi_indexable zalloc_pos(z_streamp strm,
-                                                 unsigned items) {
+local Posf *_Nullable __counted_by_or_null(items)
+    zalloc_pos(z_streamp strm, unsigned items) {
     voidpf __single _Nullable p = zalloc_raw(strm, items, sizeof(Pos));
     if (p == Z_NULL) return Z_NULL;
     __unsafe { /* vouches: zalloc returned items * sizeof(Pos) bytes */
@@ -221,16 +222,11 @@ local Posf *_Nullable __bidi_indexable zalloc_pos(z_streamp strm,
     }
 }
 
-local deflate_state *_Nullable zalloc_state(z_streamp strm) {
-    deflate_state *s;
-    voidpf __single _Nullable p = zalloc_raw(strm, 1, sizeof(deflate_state));
-    if (p == Z_NULL) return Z_NULL;
-    __unsafe { /* vouches: zalloc returned sizeof(deflate_state) bytes, zeroed
-                  below before any pointer in them is read */
-        s = __unsafe_forge_single(deflate_state *, p);
+local deflate_state *state_at(voidpf p) {
+    __unsafe { /* vouches: zalloc returned sizeof(deflate_state) bytes, set by
+                  the caller before any pointer in them is read */
+        return __unsafe_forge_single(deflate_state *, p);
     }
-    *s = (deflate_state){0};
-    return s;
 }
 
 /* Safe C: zfree takes the state as a void *, which Safe C allows only for
@@ -238,7 +234,7 @@ local deflate_state *_Nullable zalloc_state(z_streamp strm) {
 local void zfree_state(z_streamp strm, deflate_state *s) {
     free_func zfree = strm->zfree;
     if (zfree == (free_func)0) return;
-    __unsafe { /* vouches: s came from zalloc_state() and is not used after */
+    __unsafe { /* vouches: s came from zalloc_raw() and is not used after */
         zfree(strm->opaque, s);
     }
 }
@@ -247,14 +243,14 @@ local void zfree_state(z_streamp strm, deflate_state *s) {
    deflateEnd()'s order, as stock zlib does by calling deflateEnd(). The state's
    own pointers are never null, so they are set only once all four buffers are
    allocated. */
-local int alloc_failed(z_streamp strm, deflate_state *s, voidpf _Nullable window,
+local int alloc_failed(z_streamp strm, voidpf s, voidpf _Nullable window,
                        voidpf _Nullable prev, voidpf _Nullable head,
                        voidpf _Nullable pending) {
     zfree_raw(strm, pending);
     zfree_raw(strm, head);
     zfree_raw(strm, prev);
     zfree_raw(strm, window);
-    zfree_state(strm, s);
+    zfree_raw(strm, s);
     strm->state = Z_NULL;
     return Z_MEM_ERROR;
 }
@@ -263,22 +259,28 @@ local int alloc_failed(z_streamp strm, deflate_state *s, voidpf _Nullable window
    pointer with its count. pending_buf is given the 4 * lit_bufsize bytes zlib
    writes output to; the symbol buffers are carved from the same allocation. */
 local void set_buffers(deflate_state *s, uInt w_size, uInt hash_size,
-                       Bytef *__bidi_indexable window,
-                       Posf *__bidi_indexable prev, Posf *__bidi_indexable head,
-                       Bytef *__bidi_indexable pending) {
+                       Bytef *__counted_by(2 * w_size) window,
+                       Posf *__counted_by(w_size) prev,
+                       Posf *__counted_by(hash_size) head,
+                       Bytef *__counted_by(LIT_BUFS * lit_bufsize) pending,
+                       uInt lit_bufsize)
+    _Pre(0 < w_size && w_size <= 32768 && 256 <= hash_size && 0 < lit_bufsize
+         && lit_bufsize <= 32768) {
     s->pending = 0;
     s->sym_next = 0;
-    /* Safe C: never, the state is new or a copy of one with this w_size */
-    if (w_size > 32768 ||
+    /* Safe C: never, the state is new or a copy of one with these sizes */
+    if (w_size > 32768 || s->ins_h >= hash_size ||
         (ulg)s->strstart + s->lookahead > (ulg)2L*w_size) __builtin_trap();
     s->window = window;
     s->window_size = (ulg)2L*w_size;
     s->prev = prev;
     s->w_size = w_size;
+    s->w_mask = w_size - 1;
     s->head = head;
     s->hash_size = hash_size;
+    s->hash_mask = hash_size - 1;
     s->pending_buf = pending;
-    s->pending_buf_size = (ulg)s->lit_bufsize * 4;
+    s->pending_buf_size = (ulg)lit_bufsize * 4;
 #ifdef LIT_MEM
     {
         Bytef *__bidi_indexable at = pending + (s->lit_bufsize << 1);
@@ -469,8 +471,11 @@ local void fill_window(deflate_state *s) {
 
             zmemcpy(s->window, s->window + wsize, (unsigned)wsize - more);
             s->match_start -= wsize;
-            s->strstart    -= wsize; /* we now have strstart >= MAX_DIST */
+            /* Safe C: only where the subtraction would overflow a long */
+            if (s->block_start < LONG_MIN + 32768L)
+                s->block_start = LONG_MIN + 32768L;
             s->block_start -= (long) wsize;
+            s->strstart    -= wsize; /* we now have strstart >= MAX_DIST */
             if (s->insert > s->strstart)
                 s->insert = s->strstart;
             slide_hash(s->head, s->hash_size, s->prev, s->w_size);
@@ -575,8 +580,9 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
                           int windowBits, int memLevel, int strategy,
                           const char *version, int stream_size) {
     deflate_state *s;
+    voidpf __single _Nullable p;
     int wrap = 1;
-    uInt w_size, hash_size;
+    uInt w_size, hash_size, hash_bits, lit_bufsize;
     Bytef *_Nullable window, *_Nullable pending;
     Posf *_Nullable prev, *_Nullable head;
     static const char my_version[] = ZLIB_VERSION;
@@ -627,32 +633,18 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
         return Z_STREAM_ERROR;
     }
     if (windowBits == 8) windowBits = 9;  /* until 256-byte window bug fixed */
-    s = zalloc_state(strm);
-    if (s == Z_NULL) return Z_MEM_ERROR;
-    strm->state = s;
-    s->strm = strm;
-    s->status = INIT_STATE;     /* to pass state test in deflateReset() */
-
-    s->wrap = wrap;
-    s->gzhead = Z_NULL;
-    /* Safe C: w_size and hash_size are the counts of prev and head, so they
-       are stored with them, below */
-    s->w_bits = (uInt)windowBits;
-    w_size = 1 << s->w_bits;
-    s->w_mask = w_size - 1;
-
-    s->hash_bits = (uInt)memLevel + 7;
-    hash_size = 1 << s->hash_bits;
-    s->hash_mask = hash_size - 1;
-    s->hash_shift =  ((s->hash_bits + MIN_MATCH-1) / MIN_MATCH);
+    p = zalloc_raw(strm, 1, sizeof(deflate_state));
+    if (p == Z_NULL) return Z_MEM_ERROR;
+    /* Safe C: the state is set below, once all of its buffers are allocated */
+    w_size = 1U << windowBits;
+    hash_bits = (uInt)memLevel + 7;
+    hash_size = 1U << hash_bits;
 
     window = zalloc_bytes(strm, w_size, 2*sizeof(Byte));
     prev   = zalloc_pos(strm, w_size);
     head   = zalloc_pos(strm, hash_size);
 
-    s->high_water = 0;      /* nothing written to s->window yet */
-
-    s->lit_bufsize = 1 << (memLevel + 6); /* 16K elements by default */
+    lit_bufsize = 1U << (memLevel + 6); /* 16K elements by default */
 
     /* We overlay pending_buf and sym_buf. This works since the average size
      * for length/distance pairs over any compressed block is assured to be 31
@@ -693,15 +685,38 @@ int ZEXPORT deflateInit2_(z_streamp strm, int level, int method,
      * symbols from which it is being constructed.
      */
 
-    pending = zalloc_bytes(strm, s->lit_bufsize, LIT_BUFS);
+    pending = zalloc_bytes(strm, lit_bufsize, LIT_BUFS);
 
     if (window == Z_NULL || prev == Z_NULL || head == Z_NULL ||
         pending == Z_NULL) {
-        s->status = FINISH_STATE;
         strm->msg = ERR_MSG(Z_MEM_ERROR);
-        return alloc_failed(strm, s, window, prev, head, pending);
+        return alloc_failed(strm, p, window, prev, head, pending);
     }
-    set_buffers(s, w_size, hash_size, window, prev, head, pending);
+    s = state_at(p);
+    *s = (deflate_state){
+        .strm = strm,
+        .status = INIT_STATE,   /* to pass state test in deflateReset() */
+        .wrap = wrap,
+        .gzhead = Z_NULL,
+        .w_bits = (uInt)windowBits,
+        .w_size = w_size,
+        .w_mask = w_size - 1,
+        .window = window,
+        .window_size = 2 * w_size,
+        .prev = prev,
+        .head = head,
+        .hash_bits = hash_bits,
+        .hash_size = hash_size,
+        .hash_mask = hash_size - 1,
+        .hash_shift = (hash_bits + MIN_MATCH-1) / MIN_MATCH,
+        .high_water = 0,        /* nothing written to s->window yet */
+        .pending_buf = pending,
+        .pending_buf_size = 4 * lit_bufsize,
+        .lit_bufsize = lit_bufsize,
+    };
+    set_buffers(s, w_size, hash_size, window, prev, head, pending,
+                lit_bufsize);
+    strm->state = s;
 
     s->level = level;
     s->strategy = strategy;
@@ -1529,8 +1544,10 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
     (void)source;
     return Z_STREAM_ERROR;
 #else
-    deflate_state *_Nullable ds;
+    deflate_state *ds;
     deflate_state *ss;
+    voidpf __single _Nullable p;
+    uInt w_size, hash_size, lit_bufsize;
     Bytef *_Nullable window, *_Nullable pending;
     Posf *_Nullable prev, *_Nullable head;
 
@@ -1545,22 +1562,27 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
        bounds */
     *dest = *source;
 
-    ds = zalloc_state(dest);
-    if (ds == Z_NULL) return Z_MEM_ERROR;
-    dest->state = ds;
-    *ds = *ss;
-    ds->strm = dest;
+    p = zalloc_raw(dest, 1, sizeof(deflate_state));
+    if (p == Z_NULL) return Z_MEM_ERROR;
 
-    window  = zalloc_bytes(dest, ds->w_size, 2*sizeof(Byte));
-    prev    = zalloc_pos(dest, ds->w_size);
-    head    = zalloc_pos(dest, ds->hash_size);
-    pending = zalloc_bytes(dest, ds->lit_bufsize, LIT_BUFS);
+    w_size = ss->w_size;
+    hash_size = ss->hash_size;
+    lit_bufsize = ss->lit_bufsize;
+    window  = zalloc_bytes(dest, w_size, 2*sizeof(Byte));
+    prev    = zalloc_pos(dest, w_size);
+    head    = zalloc_pos(dest, hash_size);
+    pending = zalloc_bytes(dest, lit_bufsize, LIT_BUFS);
 
     if (window == Z_NULL || prev == Z_NULL || head == Z_NULL ||
         pending == Z_NULL) {
-        return alloc_failed(dest, ds, window, prev, head, pending);
+        return alloc_failed(dest, p, window, prev, head, pending);
     }
-    set_buffers(ds, ss->w_size, ss->hash_size, window, prev, head, pending);
+    ds = state_at(p);
+    *ds = *ss;
+    ds->strm = dest;
+    dest->state = ds;
+    set_buffers(ds, w_size, hash_size, window, prev, head, pending,
+                lit_bufsize);
     /* following zmemcpy's do not work for 16-bit MSDOS */
     zmemcpy(ds->window, ss->window, ss->high_water);
     zmemcpy(ds->prev, ss->prev,
@@ -1843,16 +1865,24 @@ local void check_match(deflate_state *s, IPos start, IPos match, int length) {
 #  define check_match(s, start, match, length)
 #endif /* ZLIB_DEBUG */
 
+/* Safe C: the call of _tr_flush_block() in FLUSH_BLOCK_ONLY(), once, with the
+   window's part known to hold the block. A block that started before the window
+   has no pointer. */
+local void flush_window(deflate_state *s, int last) {
+    ulg stored_len = (ulg)((long)s->strstart - s->block_start);
+    if (s->block_start >= 0L)
+        _tr_flush_block(s, &s->window[(unsigned)s->block_start], stored_len,
+                        last);
+    else
+        _tr_flush_block(s, Z_NULL, stored_len, last);
+}
+
 /* ===========================================================================
  * Flush the current block, with given end-of-file flag.
  * IN assertion: strstart is set to the end of the current match.
  */
 #define FLUSH_BLOCK_ONLY(s, last) { \
-   _tr_flush_block(s, (s->block_start >= 0L ? \
-                   &s->window[(unsigned)s->block_start] : \
-                   Z_NULL), \
-                (ulg)((long)s->strstart - s->block_start), \
-                (last)); \
+   flush_window(s, last); \
    s->block_start = s->strstart; \
    flush_pending(s->strm); \
    Tracev((stderr,"[FLUSH]")); \
@@ -1956,6 +1986,9 @@ local block_state deflate_stored(deflate_state *s, int flush) {
             if (left > len)
                 left = len;
             Bytef *out = next_out_of(s->strm);
+            /* Safe C: the block is in the window, or this reads outside it */
+            if (s->block_start < 0 || left > s->strstart - s->block_start)
+                __builtin_trap();
             zmemcpy(out, s->window + s->block_start, left);
             s->strm->next_out = out + left;
             s->strm->avail_out -= left;
@@ -1989,6 +2022,7 @@ local block_state deflate_stored(deflate_state *s, int flush) {
          */
         if (in == Z_NULL) __builtin_trap(); /* Safe C: never, input was read */
         s->lookahead = 0; /* Safe C: it is, but after deflateResetKeep() */
+        s->block_start = 0; /* Safe C: until it is set below */
         if (used >= s->w_size) {    /* supplant the previous history */
             s->matches = 2;         /* clear hash */
             zmemcpy(s->window, in + used - s->w_size, s->w_size);
@@ -2071,8 +2105,12 @@ local block_state deflate_stored(deflate_state *s, int flush) {
         len = MIN(left, have);
         last = flush == Z_FINISH && s->strm->avail_in == 0 &&
                len == left ? 1 : 0;
-        _tr_stored_block(s, s->window + s->block_start, len, last);
+        /* Safe C: as above */
+        if (s->block_start < 0 || len > s->strstart - s->block_start)
+            __builtin_trap();
+        Bytef *block = s->window + s->block_start;
         s->block_start += len;
+        _tr_stored_block(s, block, len, last);
         flush_pending(s->strm);
     }
 
