@@ -296,7 +296,11 @@ typedef struct internal_state {
              && heap_max <= HEAP_LAST && 0 <= heap[] && heap[] <= HEAP_LAST
              && pending <= pending_buf_size && sym_next <= sym_end
              && strstart + lookahead <= window_size
-             && window_size == 2 * w_size && w_size <= 32768)
+             && window_size == 2 * w_size && w_size <= 32768
+             && w_mask < w_size && 255 <= hash_mask && hash_mask < hash_size
+             && ins_h <= hash_mask && block_start <= strstart
+             && 0 < lit_bufsize
+             && lit_bufsize <= 32768)
 FAR deflate_state;
 
 /* Output a byte on the stream.
@@ -349,6 +353,11 @@ struct dist_codes {
     uch code[512];
 } _Invariant(code[] < D_CODES);
 
+/* Safe C: the length codes, with their limit */
+struct length_codes {
+    uch code[MAX_MATCH-MIN_MATCH+1];
+} _Invariant(code[] < LENGTH_CODES);
+
 #define d_code(dist) \
    ((dist) < 256 ? _dist_code.code[dist] : _dist_code.code[256+((dist)>>7)])
 /* Mapping from a distance to a distance code. dist is the distance - 1 and
@@ -360,11 +369,11 @@ struct dist_codes {
 /* Inline versions of _tr_tally for speed: */
 
 #if defined(GEN_TREES_H) || !defined(STDC)
-  extern uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1];
+  extern struct length_codes ZLIB_INTERNAL _length_code;
   extern struct dist_codes ZLIB_INTERNAL _dist_code;
 #else
   /* Safe C: with their sizes (trees.h), so that each use is checked */
-  extern const uch ZLIB_INTERNAL _length_code[MAX_MATCH-MIN_MATCH+1];
+  extern const struct length_codes ZLIB_INTERNAL _length_code;
   extern const struct dist_codes ZLIB_INTERNAL _dist_code;
 #endif
 
@@ -384,7 +393,7 @@ struct dist_codes {
     s->d_buf[s->sym_next] = dist; \
     s->l_buf[s->sym_next++] = len; \
     dist--; \
-    s->dyn_ltree[_length_code[len]+LITERALS+1].Freq++; \
+    s->dyn_ltree[_length_code.code[len]+LITERALS+1].Freq++; \
     s->dyn_dtree[d_code(dist)].Freq++; \
     flush = (s->sym_next == s->sym_end); \
   }
@@ -406,7 +415,7 @@ struct dist_codes {
     s->sym_buf[s->sym_next++] = (uch)(dist >> 8); \
     s->sym_buf[s->sym_next++] = len; \
     dist--; \
-    s->dyn_ltree[_length_code[len]+LITERALS+1].Freq++; \
+    s->dyn_ltree[_length_code.code[len]+LITERALS+1].Freq++; \
     s->dyn_dtree[d_code(dist)].Freq++; \
     flush = (s->sym_next == s->sym_end); \
   }
