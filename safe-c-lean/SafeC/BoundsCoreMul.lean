@@ -257,4 +257,15 @@ theorem use_condition {k l p : Int} (hk : 0 ≤ k) (hp : p ≤ 0) (hr : l - k * 
   have h := Int.mul_le_mul_of_nonneg_left hp hk
   omega
 
+/-- A value `y` that is `x` wrapped to `n` bits, signed or not, moved by `k` and wrapped to `m` bits, no more than
+`n`, is `x + k` wrapped to `m` bits: wrapping twice is wrapping once. -/
+theorem wrap_twice {x y k : Int} {m n : Nat} (h : m ≤ n) (hy : y % 2 ^ n = x % 2 ^ n) :
+    (y + k) % 2 ^ m = (x + k) % 2 ^ m := by
+  have hd : (2 : Int) ^ m ∣ 2 ^ n := by exact_mod_cast Nat.pow_dvd_pow 2 h
+  rw [Int.add_emod, ← Int.emod_emod_of_dvd y hd, hy, Int.emod_emod_of_dvd x hd, ← Int.add_emod]
+
+/-- With fewer bits in between it is not: 255 through a signed 8-bit value is 65535 in 16 bits, not 255. -/
+theorem wrap_twice_needs_bits : ∃ x y : Int, y % 2 ^ 8 = x % 2 ^ 8 ∧ y % 2 ^ 16 ≠ x % 2 ^ 16 :=
+  ⟨255, -1, by decide, by decide⟩
+
 end SafeC.BoundsCore

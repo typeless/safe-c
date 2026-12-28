@@ -336,14 +336,15 @@ static int length(const char *__null_terminated s _Noescape) _Writes() {
   return n;
 }""", """char a[4] = {1, 1, 1, {c}}, b[4] = {1, 1, 1, {c}};
 char *p = a, *q = {start};
-const char *v = {start}, *u = {start};
+const char *v = {start}, *u = {start}, *l = "abc";
 int x = 0;""", {
     "c": ["0", "0", "1"],
     "start": ["a", "b", "p"],
     "w": ["a", "b", "p", "q"],
-    "r": ["a", "b", "p", "q", "v", "u"],
+    "r": ["a", "b", "p", "q", "v", "u", "l"],
     "cond": ["go(0)", "go(0)", "text({r})", "{r} == {r}"],
-    "assign": ["v = view({r});", "u = view({r});", "v = other({r});", "v = {r};",
+    "assign": ["l = \"abc\";", "l = \"xyz\";", "l = go(0) ? {r} : l;",
+               "v = view({r});", "u = view({r});", "v = other({r});", "v = {r};",
                "u = {r};", "p = {w};", "q = back({w});", "p = go(0) ? {w} : {w};",
                "v = go(0) ? {r} : {r};", "{w}[3] = {c};", "{w}[3] = {c};",
                "{w}[0] = 1;", "put({w}, {c});", "put({w}, {c});", "wipe({w});",
@@ -352,7 +353,7 @@ int x = 0;""", {
     "access": ["if (text({r#1})) { {change} x += length({r#1}); }",
                "if (text({r#1})) { {change} {change} x += length({r#1}); }",
                "{w#1}[3] = 0; {change} if ({cond}) x += length({w#1});",
-               "x += length({r});"],
+               "x += length({r});", "x += length(l);"],
 })
 
 
@@ -1169,6 +1170,58 @@ char *_Nullable p = 0, *_Nullable q = 0;""", {
                "if ({p#1} && {v} < {e}) {p#1}[0] = 1;", "if ({p#1} && {v#1} < {e#1}) {p#1}[{e#1} - 1 - {v#1}] = 1;",
                "if ({p#1} && {v#1} > 0) {p#1}[{v#1} - 1] = 1;", "if ({p}) w[{v}] = 1;", "if (!{p}) w[{v}] = 1;",
                "if ({v#1} >= 0 && {v#1} < {e}) w[{v#1}] = 1;", "if ({v} >= 0) w[{v}] = 1;"],
+})
+
+SHAPES["wraps"] = Shape("""struct D { int w, h; };
+static void fill(char *__sized_by(n) p, __SIZE_TYPE__ n) {
+  if (n) p[n - 1] = 1;
+}
+__unsafe __attribute__((alloc_size(1))) static void *_Nullable any(__SIZE_TYPE__ n) {
+  return 0 < n && n <= 65536 ? resize(n) : 0;
+}""", """int x = {small}, y = {small}, k = {small}, i = {small};
+unsigned u = {small}, v = {small};
+struct D d = {x, y}, *g = &d;
+int c = {small};
+short *_Nullable m = 0;
+char *_Nullable s = 0;
+int n = {size};
+char *w = resize(n);
+if (!w) return;
+char *__indexable p = w, *__indexable q = w;""", {
+    "size": ["4", "8", "16", "64", "256"],
+    "small": ["1", "2", "3", "4", "8", "200", "255", "input()", "input()"],
+    "o": ["x", "y", "k", "i", "u", "v", "g->w", "d.h", "c"],
+    "s": ["x", "y", "k", "i", "c", "d.w", "g->h"],
+    "one": ["1", "1u", "2u", "255u", "4294967295u", "-1", "65535"],
+    "to": ["int", "unsigned", "unsigned char", "signed char", "short", "unsigned short", "long",
+           "__SIZE_TYPE__", "_Bool", "unsigned long long"],
+    "e": ["({to})({o} - {one})", "({to})({o} + {one})", "({to})(({to})({o} - {one}) + {one})",
+          "{o} * {o}", "({to})({o} * {o})", "{o} + {o}", "{o} - {one}", "{o}", "({to})(({to}){o} - {o})"],
+    "bytes": ["{o} * {o} * sizeof(short)", "{o} * {o} * 2", "4 * {o} * {o}", "{o} * sizeof(short)", "{e}"],
+    "body": ["{stmt}\n" * m for m in (4, 5, 6, 7)],
+    "cond": ["{s} < n", "{s} >= 1", "{s} < {o}", "{o} == {small}", "{e} < {o}", "go(0)", "{o} <= 8"],
+    "guard": ["if ({s#1} < 1 || {s#1} > 8) goto out;", "if ({o#1} > 8) goto out;", "if ({s#1} < 0 || {s#1} >= n) goto out;"],
+    "assign": ["{put}", "{put}", "{guard}", "{guard}"],
+    "put": ["x = {e};", "y = {e};", "k = {e};", "i = {e};", "u = {e};", "v = {e};", "g->w = {e};", "d.h = {e};",
+            "c = {e};", "p = w;", "q = w;"],
+    "compound": ["if ({cond}) {\n{stmt}\n} else {\n{stmt}\n}", "if ({cond}) {\n{stmt}\n}",
+                 "{guard}\nm = 0;\nif ({cond}) m = any({bytes#1});\n{change}\nif (m)\n{ fill((char *)m, {bytes#1}); }",
+                 "{guard}\ns = 0;\nif ({cond}) s = resize({bytes#1});\n{change}\nif (s)\n{ fill(s, {bytes#1}); }",
+                 "s = resize({bytes#1});\nif (!s) goto out;\n{change}\n{ fill(s, {bytes#1}); }",
+                 "if ({o#1} <= n && {o#1} <= 64)\nfor (i = {o#1} - 1{suffix}; i >= 0 && ++fuel < 80; --i, p += {a}) {\n"
+                 "if (go(0) || 1) p[0] = 1;\n}",
+                 "if ({o#1} <= 8 && n >= 16) {\np = w; q = w;\nfor (i = {o#1} - 1{suffix}; i >= 0 && ++fuel < 80; --i, p += {a}, q += {a}) {\n"
+                 "if (1) p[{a}] = 1;\nif (1) q[0] = 1;\n}\n}",
+                 "if (n == 16) {\nk = 1;\ndo {\nif ({cond}) {\nk += {o} & 7;\nif (1) w[k++] = 1;\n} else {\nk += {b};\n}\n"
+                 "} while (k < {b} && ++fuel < 80);\n}"],
+    "suffix": ["", "u"], "a": ["1", "1", "2", "0"], "b": ["4", "8", "9", "10"],
+    "change": [";", ";", "{put}", "if (go(0)) {put}"],
+    "access": ["if ({s#1} >= 0 && {s#1} < n) w[{s#1}] = 1;", "if ({o#1} < n) w[{e#1}] = 1;",
+               "if ({o#1} >= 1 && {o#1} <= n) w[({to})({o#1} - 1{suffix})] = 1;",
+               "if ({o#1} >= 1 && {o#1} <= n) w[({to})(({to})({o#1} - 2) + 1{suffix})] = 1;",
+               "if ({s#1} >= 0 && {s#1} < n) w[({to})({to}){s#1}] = 1;",
+               "if ({s#1} >= 0 && {s#1} < n) w[({to})({to}){s#1}] = 1;",
+               "if ({e#1} < n) w[{e#1}] = 1;", "if ({e#1} >= 0 && {e#1} < n) w[({to}){e#1}] = 1;"],
 })
 
 
