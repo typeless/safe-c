@@ -16,4 +16,13 @@ struct _View ini_source {
     size_t offset;
 } _Invariant(offset <= length);
 
-static char *__bidi_indexable ini_strncpy0(char *__counted_by(size) dest, const char *__bidi_indexable src, size_t size) _Pre(0 < size);
+static char *__bidi_indexable ini_rstrip(char *__bidi_indexable s, char *__bidi_indexable end)
+    _Writes(end);
+static char *__bidi_indexable ini_lskip(char *__bidi_indexable s)
+    _Writes();
+static char *__bidi_indexable ini_find_chars_or_comment(char *__bidi_indexable s, const char *_Nullable chars)
+    _Writes();
+static char *__bidi_indexable ini_strncpy0(char *__counted_by(size) dest, const char *__bidi_indexable src, size_t size)
+    _Pre(0 < size) _Post(_Terminated(return)) _Writes(dest);
+static int ini_read_line(struct ini_source *src, char *__counted_by(num) str _Noescape, int num)
+    _Post(return == 0 || _Terminated(str));
