@@ -295,8 +295,8 @@ local void set_buffers(deflate_state *s, uInt w_size, uInt hash_size,
     }
     s->sym_end = s->lit_bufsize - 1;
 #else
-    s->sym_buf = pending + s->lit_bufsize;
-    s->sym_end = (s->lit_bufsize - 1) * 3;
+    s->sym_buf = pending + lit_bufsize;
+    s->sym_end = (lit_bufsize - 1) * 3;
 #endif
     /* We avoid equality with lit_bufsize*3 because of wraparound at 64K
      * on 16 bit machines and because stored blocks are restricted to
@@ -2007,6 +2007,7 @@ local block_state deflate_stored(deflate_state *s, int flush) {
      * insert in the hash tables, in the event that deflateParams() switches to
      * a non-zero compression level.
      */
+    if (s->strm->avail_in > used) __builtin_trap(); /* Safe C: never */
     used -= s->strm->avail_in;      /* number of input bytes directly copied */
     if (used) {
         /* If any input was used, then no unused input remains in the window,

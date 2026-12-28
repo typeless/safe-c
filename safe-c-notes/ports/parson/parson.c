@@ -200,6 +200,9 @@ static void *_Owned _Nullable parson_malloc(size_t size) {
  * memory a type, after zeroing it, so that its owners start null. */
 #define PARSON_ALLOCATOR(name, type) \
     __unsafe static type *_Owned _Nullable __counted_by_or_null(n) name(size_t n) { \
+        if (n > (size_t)-1 / sizeof(type)) { \
+            return NULL; \
+        } \
         type *_Nullable _Owned p = (type *)parson_malloc(n * sizeof(type)); \
         if (p != NULL) { \
             memset(p, 0, n * sizeof(type)); \
@@ -209,6 +212,9 @@ static void *_Owned _Nullable parson_malloc(size_t size) {
 /* The same for a type that holds no owners, which the checker follows. */
 #define PARSON_PLAIN_ALLOCATOR(name, type) \
     static type *_Owned _Nullable __counted_by_or_null(n) name(size_t n) { \
+        if (n > (size_t)-1 / sizeof(type)) { \
+            return NULL; \
+        } \
         type *_Nullable _Owned p = (type *)parson_malloc(n * sizeof(type)); \
         if (p != NULL) { \
             memset(p, 0, n * sizeof(type)); \

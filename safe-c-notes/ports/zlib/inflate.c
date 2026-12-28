@@ -1339,8 +1339,12 @@ int ZEXPORT inflateSetDictionary(z_streamp strm,
     /* copy dictionary to window using updatewindow(), which will amend the
        existing dictionary if appropriate */
     /* Safe C: a null dictionary has length 0 (no_input stands in for it) */
-    ret = updatewindow(strm, dictionary != Z_NULL ? dictionary : no_input,
-                       dictLength);
+    if (dictionary != Z_NULL)
+        ret = updatewindow(strm, dictionary, dictLength);
+    else {
+        if (dictLength != 0) __builtin_trap();
+        ret = updatewindow(strm, no_input, 0);
+    }
     if (ret) {
         state->mode = MEM;
         return Z_MEM_ERROR;
