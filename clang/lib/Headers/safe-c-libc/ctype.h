@@ -21,7 +21,7 @@ int (isgraph)(int c) _Writes();
 int (islower)(int c) _Writes();
 int (isprint)(int c) _Writes();
 int (ispunct)(int c) _Writes();
-int (isspace)(int c) _Writes();
+int (isspace)(int c) _Writes() _Post(return == 0 || c != 0);
 int (isupper)(int c) _Writes();
 int (isxdigit)(int c) _Writes();
 int (tolower)(int c) _Writes();

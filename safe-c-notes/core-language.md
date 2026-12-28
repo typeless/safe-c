@@ -34,7 +34,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 | `_Post(cond)` | `return` names the result; each return proves it; a caller knows it after the call. `return == 0 \|\| cond` says it only of a result that is not 0 |
 | `_Invariant(cond)` after a struct | each write to a field it names keeps it, or a row of writes does, as below; every such struct satisfies it, however it is reached. `f[]` names every element of an array field |
 | `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
-| `_Terminated(p)` in a `_Post` | the bytes at `p` hold a 0 |
+| `_Terminated(p)` in a `_Pre` or `_Post` | the bytes at `p` hold a 0 |
 | `_Writes(p, q)` | the call writes only what `p` and `q` point to; `_Writes()` lists nothing. Each is a parameter, a global pointer or array, or the address of a global or of its field: `_Writes(&count, &state.pos)` |
 | `_WritesZero(p)` | as `_Writes`, and each byte written is 0 |
 | `_Thread_variable` | on a program's own `static _Thread_local` number or struct, or in a types file: checked code uses it only by name and makes no pointer to it. In a types file also a function that returns the address of a number like that, as errno's does |
@@ -260,8 +260,17 @@ an access to `n` bytes. Some things C programmers do not expect follow from what
   still allows an access below the raised end, down to where the pointer's bounds started: it is in the same object. A
   run-time check would stop there.
 
+A value tested not 0 stays so through what it came from: a call's guarded `_Post`, a flag (`int s = *p == '-'`), and a
+conversion that is 0 only where its operand is. `(unsigned char)*p` is one. `(char)c` of an `int c` is not, as
+`(char)256` is 0, unless `c` is known to be nearer to 0 than 256. So `while (isspace((unsigned char)*p)) p++` steps
+over no terminator.
+
 Where `a | b` is 0, both are. A narrower type may hold 0 for an `a | b` that is not 0, and then says nothing of either.
 `a | b` is below each power of two that both are below.
+
+`strlen(p)` is the distance to the first 0 of the string at `p`. Until a store or a call that may write the string,
+`_Terminated(p + n)` holds for `n = strlen(p)`, and `__unsafe_null_terminated_to_indexable(p)` gives `n + 1` bytes, the
+last of them the 0.
 
 The proof of a function is a triple `{state} block {state} ! row` for each block. Finding the states, by joins, names and
 widening, is a search, and its result is checked: each block runs once more from its final state, and for each edge the
@@ -290,6 +299,10 @@ slot was made later, so that value does not lead to it (`Row.bytes_apart`).
 6. Each `assume` no check proves: a types file's declarations, `__unsafe` code, C library results, the count of a
    `__counted_by` parameter, a `__single` pointer at a whole object, and no object above 2^56 bytes, which is all the
    address space a 64-bit processor gives a program.
+   One of the declarations says that `isspace(0)` is 0. The C standard leaves that to the locale. It is so in the C
+   locale and in every locale Apple's libc, glibc, musl, bionic and picolibc ship. `localedef` accepts a locale that
+   says otherwise. Another says that `fgets` ends its buffer with a 0 where its result is not null, which includes that
+   its result is null for a size that is not positive. Those five C libraries and FreeBSD's do so.
 7. A function a library calls back (a `qsort` comparison, a stream's handler) keeps the program's invariants.
 
 ## Lean
@@ -340,7 +353,9 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
 - A pointer with bounds but no stated size (`__indexable`) holds nothing the prover can use until it is compared with
   `__ptr_upper_bound(p) - p`. A parameter can be declared `__counted_by(n)` instead.
 - Writing a flexible array member's count is rarely proven.
-- A string's terminator is known only from a string literal, a stored 0, `snprintf`, or `_Terminated`.
+- A string's terminator is known only from a string literal, a stored 0, `snprintf`, `fgets`, `strlen`, `_Terminated`,
+  or `__unsafe_null_terminated_to_indexable`.
+- `strlen(p) > 0` does not prove that `p++` is allowed. Test the byte: `*p != 0`.
 - Only bounds and contracts: null, overflow, division and shift traps stay.
 - Nothing is known of an integer wider than 128 bits: convert it to a narrower type, then test it.
 - C only, and only for 64-bit addresses: on a 32-bit target a step of an `__indexable` pointer may wrap.

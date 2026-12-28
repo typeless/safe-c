@@ -29,7 +29,7 @@ CLANG = os.environ.get("CLANG", str(HERE / "../../build.noindex/bin/clang"))
 FUNCTIONS = 40
 INPUTS = 40
 CONTRACTS = 8
-ACCESS = re.compile(r"^(if|_Invariant|for|\{|\*|x \+?=|s =|set|[pqtbeahzuv]\[|[epqt]->).*;$")
+ACCESS = re.compile(r"^(if|while|_Invariant|for|\{|\*|x \+?=|s =|set|[pqtbeahzuv]\[|[epqt]->).*;$")
 
 Shape = collections.namedtuple(
     "Shape", "declarations setup rules parameters arguments",
@@ -356,6 +356,43 @@ int x = 0;""", {
 })
 
 
+SHAPES["tested"] = Shape("""#include <string.h>
+typedef __SIZE_TYPE__ size;
+static int some(int c) _Writes() _Post(return == 0 || c != 0) { return c != 0; }
+static int large(int c) _Writes() _Post(return == 0 || c > 0) { return c > 32; }
+static void poke(char *__counted_by(4) p _Noescape, char c) _Writes(p) { p[1] = c; }
+static int end(char *__counted_by(4) p _Noescape, char c) _Writes(p)
+    _Post(return == 0 || _Terminated(p)) { p[1] = c; if (c < 0) return 0; p[2] = 0; return 1; }""", """char a[4] = {{v}, {v}, {v}, 0};
+const char *__null_terminated s = go(0) ? {text} : {text};
+const char *__null_terminated t = s;
+char *__bidi_indexable p = a;
+const char *__bidi_indexable z = __unsafe_null_terminated_to_indexable(s);
+int c = *s, x = 0, y = 0;
+unsigned char u = *s;
+size n = 0;""", {
+    "v": ["1", "0", "-1", "input()"],
+    "text": ['""', '"a"', '"a\\377c"', '"-1"'],
+    "s": ["s", "s", "t"],
+    "to": ["unsigned char", "char", "signed char", "_Bool", "short", "unsigned", "size"],
+    "byte": ["*{s}", "({to})*{s}", "c", "u", "({to})c", "({to})x", "{s}[0]"],
+    "flag": ["{byte} == 45", "{byte} != 0", "{byte}", "some({byte})", "large({byte})",
+             "{byte} == 45 || {byte} == 97", "{byte} > 32", "({to})x",
+             "{byte} == ({to})x", "{byte} == 0", "!{byte}",
+             "{wide#1} && *{s} == (char){wide#1}", "{wide#1} && {byte} == ({to}){wide#1}"],
+    "wide": ["c", "x", "y", "u"],
+    "cond": ["go(0)", "x", "y", "u", "c", "n", "({flag})", "x && y", "(x || y)", "({to})y"],
+    "assign": ["x = {flag};", "y = {flag};", "x = {flag};", "c = {byte};", "u = {byte};",
+               "x = {k};", "y = x;", "n = {flag};", "t = s;", "s = t;", "c = 256;", "x = 512;", "c = input() * 256;",
+               "u = c | x;", "n = (char)(c | y);",
+               "n = strlen({s});", "if (end(a, {v})) n = strlen(a);", "z = __unsafe_null_terminated_to_indexable({s});",
+               "a[{k}] = {v};", "a[3] = 0;", "poke(a, {v});", "end(a, {v});", "p = a;"],
+    "k": ["0", "1", "2", "3"],
+    "access": ["if ({flag}) {s#1}++;", "if ({cond}) {s#1}++;", "if (x) {s#1}++;",
+               "while (({flag}) && ++fuel < 40) {s#1}++;", "x = z[n];", "x = z[{k}];",
+               "if (n > 0) x = z[n - 1];", "if (n < 4) x = a[n];", "x = a[n];",
+               "if (n) x = a[n - 1];", "x = p[n];",
+               "u = c | x; if (!u) y = a[c];", "if (!(unsigned char)(c | y)) x = a[c];"],
+})
 SHAPES["carried"] = Shape("""struct W { char *__indexable up; char *__bidi_indexable any; };
 static char *__indexable from(char *__indexable p) { return p; }
 static char *__bidi_indexable around(char *__bidi_indexable p) { return p; }

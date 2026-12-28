@@ -32,7 +32,8 @@ __safec_ctype_inline int (isgraph)(int c) _Writes();
 __safec_ctype_inline int (islower)(int c) _Writes();
 __safec_ctype_inline int (isprint)(int c) _Writes();
 __safec_ctype_inline int (ispunct)(int c) _Writes();
-__safec_ctype_inline int (isspace)(int c) _Writes();
+__safec_ctype_inline int (isspace)(int c) _Writes()
+    _Post(return == 0 || c != 0);
 __safec_ctype_inline int (isupper)(int c) _Writes();
 __safec_ctype_inline int (isxdigit)(int c) _Writes();
 __safec_ctype_inline int (tolower)(int c) _Writes();
