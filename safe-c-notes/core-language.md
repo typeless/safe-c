@@ -253,6 +253,11 @@ Here the counter must start at 0, rise by 1 and be compared by a test, and `p + 
 from the range of that value and of `n * i`, so `n` and the counter's limit need known bounds (`n >= 1 && n <= 4`). A
 counter that falls, or that starts elsewhere, is related to a constant step only.
 
+A loop may add a variable step to a pointer or an index and take the same step from what is left, as in `while (left) {
+k = left < 64 ? left : 64; use(p, k); p += k; left -= k; }`. The prover then keeps `p + left`, whatever `k` is each time,
+so `p` stays inside a buffer that held `left` at the start. Both steps must be the same value on every way round the
+loop, and neither may wrap.
+
 A pointer that carries its bounds (`__indexable`, `__bidi_indexable`) and comes from a parameter, a load or a call gets
 names for its offset and its size, where the function reads a pointer's bounds. So `__ptr_upper_bound(p) - p >= n` proves
 an access to `n` bytes. Some things C programmers do not expect follow from what those pointers are:
