@@ -499,7 +499,7 @@ void ZLIB_INTERNAL _tr_init(deflate_state *s) {
 {\
     top = s->heap[SMALLEST]; \
     s->heap[SMALLEST] = s->heap[s->heap_len--]; \
-    pqdownheap(s, tree, SMALLEST); \
+    pqdownheap(s, tree, 2 * elems + 1, SMALLEST); \
 }
 
 /* ===========================================================================
@@ -516,11 +516,16 @@ void ZLIB_INTERNAL _tr_init(deflate_state *s) {
  * when the heap property is re-established (each father smaller than its
  * two sons).
  */
-local void pqdownheap(deflate_state *s, ct_data *__bidi_indexable tree, int k)
-    _Pre(0 < k && k <= HEAP_LAST) {
+local void pqdownheap(deflate_state *s, ct_data *__counted_by(nodes) tree,
+                      int nodes, int k)
+    _Pre(0 < k && k <= s->heap_len && s->heap[1 ... s->heap_len] < nodes)
+    _Post(s->heap[1 ... s->heap_len] < nodes)
+    _Writes(s->heap[1 ... s->heap_len]) {
     int v = s->heap[k];
     int j = k << 1;  /* left son of k */
     while (j <= s->heap_len) {
+        _Invariant(1 <= k && k <= s->heap_len && 1 <= j
+                   && s->heap[1 ... s->heap_len] < nodes);
         /* Set j to the smallest of the two sons: */
         if (j < s->heap_len &&
             smaller(tree, s->heap[j + 1], s->heap[j], s->depth)) {
@@ -548,9 +553,10 @@ local void pqdownheap(deflate_state *s, ct_data *__bidi_indexable tree, int k)
  *     The length opt_len is updated; static_len is also updated if stree is
  *     not null.
  */
-local void gen_bitlen(deflate_state *s, tree_desc *desc) {
-    ct_data *tree        = desc->dyn_tree;
-    int max_code         = desc->max_code;
+local void gen_bitlen(deflate_state *s, tree_desc *desc,
+                      ct_data *__counted_by(nodes) tree, int nodes,
+                      int max_code)
+    _Pre(max_code < nodes && s->heap[s->heap_max ... HEAP_LAST] < nodes) {
     const static_tree_desc *stat_desc = desc->stat_desc;
     const ct_data *_Nullable stree = stat_desc->static_tree;
     const intf *extra    = stat_desc->extra_bits;
@@ -654,7 +660,8 @@ local int build_tree(deflate_state *s, tree_desc *desc,
      */
 
     for (n = 0; n < elems; n++) {
-        _Invariant(-1 <= max_code && max_code < elems);
+        _Invariant(-1 <= max_code && max_code < elems && 0 <= leaves
+                   && leaves <= n && s->heap[1 ... leaves] < 2 * elems + 1);
         if (tree[n].Freq != 0) {
             s->heap[++leaves] = max_code = n;
             s->depth[n] = 0;
@@ -670,7 +677,8 @@ local int build_tree(deflate_state *s, tree_desc *desc,
      * two codes of non zero frequency.
      */
     while (s->heap_len < 2) {
-        _Invariant(-1 <= max_code && max_code < elems);
+        _Invariant(-1 <= max_code && max_code < elems
+                   && s->heap[1 ... s->heap_len] < 2 * elems + 1);
         node = s->heap[++(s->heap_len)] =
             (max_code < 2 ? ++max_code : 0);
         tree[node].Freq = 1;
@@ -683,7 +691,10 @@ local int build_tree(deflate_state *s, tree_desc *desc,
     /* The elements heap[heap_len/2 + 1 .. heap_len] are leaves of the tree,
      * establish sub-heaps of increasing lengths:
      */
-    for (n = s->heap_len/2; n >= 1; n--) pqdownheap(s, tree, n);
+    for (n = s->heap_len/2; n >= 1; n--) {
+        _Invariant(s->heap[1 ... s->heap_len] < 2 * elems + 1);
+        pqdownheap(s, tree, 2 * elems + 1, n);
+    }
 
     /* Construct the Huffman tree by repeatedly combining the least two
      * frequent nodes.
@@ -694,7 +705,9 @@ local int build_tree(deflate_state *s, tree_desc *desc,
      * node, so the other two conditions always hold.
      */
     while (s->heap_len >= 2 && top > 2 && node <= 2 * elems) {
-        _Invariant(0 <= node && 0 < top);
+        _Invariant(0 <= node && 0 < top && 1 <= s->heap_len
+                   && s->heap[1 ... s->heap_len] < 2 * elems + 1
+                   && s->heap[top ... HEAP_LAST] < 2 * elems + 1);
         pqremove(s, tree, n);  /* n = node of least frequency */
         m = s->heap[SMALLEST]; /* m = node of next least frequency */
 
@@ -714,7 +727,7 @@ local int build_tree(deflate_state *s, tree_desc *desc,
 #endif
         /* and insert the new node in the heap */
         s->heap[SMALLEST] = node++;
-        pqdownheap(s, tree, SMALLEST);
+        pqdownheap(s, tree, 2 * elems + 1, SMALLEST);
 
     }
 
@@ -724,7 +737,7 @@ local int build_tree(deflate_state *s, tree_desc *desc,
     /* At this point, the fields freq and dad are set. We can now
      * generate the bit lengths.
      */
-    gen_bitlen(s, (tree_desc *)desc);
+    gen_bitlen(s, (tree_desc *)desc, tree, 2 * elems + 1, max_code);
 
     /* The field len is now set, we can generate the bit codes */
     gen_codes (tree, max_code, s->bl_count);
