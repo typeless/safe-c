@@ -29,7 +29,7 @@ CLANG = os.environ.get("CLANG", str(HERE / "../../build.noindex/bin/clang"))
 FUNCTIONS = 40
 INPUTS = 40
 CONTRACTS = 8
-ACCESS = re.compile(r"^(if|while|_Invariant|for|\{|\*|x \+?=|s =|set|clear|lift|spoil|turn|[pqtbeahzuv]\[|[epqst]->).*;$")
+ACCESS = re.compile(r"^(if|while|do|_Invariant|for|slide|eat|\{|\*|x \+?=|s =|set|clear|lift|spoil|turn|[pqtbeahzuv]\[|[epqst]->).*;$")
 
 Shape = collections.namedtuple(
     "Shape", "declarations setup rules parameters arguments",
@@ -1338,6 +1338,62 @@ struct S c = {3, 3, {9, 1, 1, 1, 9, 9}, {0}};""", {
                "if ({x#1} >= 1 && {x#1} <= {end}) if ({x#1} <= 5 && {o#1}->a[{x#1}] - h < m) t[{o#1}->a[{x#1}] - h] = 1;",
                "if ({x#1} >= 1 && {x#1} <= 5 && s->a[{x#1}] - h < m) { {put} t[s->a[{x#1}] - h] = 1; }"],
 }, "struct S *s, struct S *q", "&one, go(0) ? &one : &two")
+
+SHAPES["apart"] = Shape("", """int z = 0, j = input(), c = {k};
+unsigned n = (unsigned)(input() & 3);
+char *t = resize({size});
+char *u = resize((int)n + {size});
+if (!t || !u) return;
+char *__bidi_indexable p = t{start}, *__bidi_indexable e = t + {end}, *__bidi_indexable f = e;
+{other}
+{begin}""", {
+    "size": ["8", "9", "9", "10", "11", "12", "13", "16"],
+    "other": ["", "", "", "if ({cond}) { p = u + n; e = u + n + {end}; f = e; }", "p = u + n; e = p + {end}; f = e;"],
+    "start": ["", "", " + 1", " + 2", " + n"],
+    "end": ["8", "8", "8", "7", "9", "12", "n"],
+    "k": ["1", "2", "2", "3", "4", "4", "6", "8"],
+    "begin": ["", "", "p += {k};", "if ({cond}) p += {k};", "p += c;", "p += n;"],
+    "body": ["{stmt}\n", "{stmt}\n{stmt}\n", "{stmt}\n{stmt}\n{stmt}\n"],
+    "assign": ["p += {k};", "p = e - {end};", "p = f;", "e = p + {end};", "c = {k};", "n++;", "p = t{start};", "touch(&z);", "e--;"],
+    "cond": ["go(0)", "j & 1", "(j & 2) == 0", "n > 1", "p < e", "z == 0"],
+    "step": ["p += {k};", "p += {k};", "p += c;", "if ({cond}) p += {k};", "if ({cond}) p += {k}; else p += {k};",
+             "p += j & {k};", "p++; p++;", "p -= {k};", "{assign} p += {k};", "p += {k}; {assign}", "if ({cond}) continue; p += {k};",
+             "p += 2; if ({cond}) break; p += 2;"],
+    "test": ["p < e", "p < e", "p < e", "p != e", "p + 1 < e", "p <= e", "e > p"],
+    "at": ["0", "1", "1", "2", "3", "3", "4", "7"],
+    "access": ["while ({test} && ++fuel < 40) { p[{at}] = 1; {step} }",
+               "while ({test} && ++fuel < 40) { p[0] = p[{at}]; {step} }",
+               "do { {assign} } while (*++p >= 0 && *++p >= 0 && {test} && ++fuel < 40);",
+               "do { } while (*++p >= 0 && *++p >= 0 && *++p >= 0 && *++p >= 0 && {test} && ++fuel < 40);",
+               "for (int i = 0; i < 3 && ++fuel < 40; i++) { {begin} while ({test} && ++fuel < 40) { p[{at}] = 1; {step} } {assign} }",
+               "for (int i = 0; i < 3 && ++fuel < 40; i++) { if ({cond}) continue; p += 2; do { } while (*++p >= 0 && *++p >= 0 && {test}); p = e - {end}; }",
+               "for (unsigned char i = 0; ++fuel < 90; i += 3) if (i < {end}) t[i + 1] = 1;"],
+})
+SHAPES["kept"] = Shape("""struct F { unsigned w, size, at, look; } _Invariant(size == 2 * w && w <= 16 && 4 <= w && at + look <= size);
+static struct F one = {4, 8, 7, 1}, two = {8, 16, 3, 9};
+static void slide(struct F *s) _Post(s->at + 4 <= s->size) {
+  unsigned w = s->w;
+  if (s->at >= w + (w - 4)) { s->look = 0; s->at -= w; }
+  for (int i = 0; i < 2; i++) s->look = 0;
+}
+static void eat(struct F *s, unsigned n) _Pre(n <= s->look) _Writes(s) { s->look -= n; s->at += n; }""", """int k = 0, left = input(), z = 0, j = input();
+char *t = resize((int)s->size), *u = resize({size});
+if (!t || !u) return;""", {
+    "size": ["3", "4", "4", "5"],
+    "most": ["8", "12", "16", "16", "20"],
+    "body": ["{stmt}\n", "{stmt}\n{stmt}\n", "{stmt}\n{stmt}\n{stmt}\n"],
+    "assign": ["slide(s);", "slide(s);", "if (s->look >= {n#1}) eat(s, {n#1});", "touch(&z);", "left = {most};", "k = {n};", "s->look = 0;", "s->look = 0;\ns->at = {n};"],
+    "n": ["0", "1", "2", "3"],
+    "cond": ["go(0)", "j & 1", "k > 0", "left > 4", "s->at > 2"],
+    "by": ["4", "4", "4", "3", "5"],
+    "inv": ["0 <= k && 4 * k + left <= {most}", "0 <= k && 4 * k + left <= {most}", "0 <= k", "0 <= k && k + left <= {most}", "0 <= k && k <= {size}"],
+    "access": ["slide(s);\nt[s->at + {n}] = 1;", "slide(s);\n{assign}\nt[s->at + {n}] = 1;",
+               "k = 0;\nif (left <= {most}) while (left > 0) { _Invariant({inv}); u[k++] = 1; left -= {by}; }",
+               "k = 0;\nif (left <= {most}) while (left > 0) { _Invariant({inv}); if ({cond}) { u[k++] = 1; left -= {by}; } else left -= {by}; }",
+               "k = 0;\nif (left <= {most}) while (left > 0 && ++fuel < 40) { _Invariant({inv}); u[k++] = 1; left -= {by}; {assign} }",
+               "for (k = 0; k < 4 && ++fuel < 40; k++) { slide(s); if ({cond}) t[s->at + {n}] = 1; else {assign} }",
+               "do { slide(s); if ({cond}) break; {assign} } while (go(0) && ++fuel < 40);\nt[s->at + {n}] = 1;"],
+}, "struct F *s", "go(0) ? &one : &two")
 
 
 def expand(text, rules, rng, depth=0):
