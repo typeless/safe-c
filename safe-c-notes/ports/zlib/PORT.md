@@ -143,7 +143,7 @@ where zlib's API hands over memory with no size (the gzip header strings when no
 | `_length_code.code`, `_dist_code.code` | 256 and 512, their sizes in `trees.h` | `deflate.h` (were `[]`) |
 | the tree arguments of `gen_codes()`, `scan_tree()`, `send_tree()` | `max_code + 1`, and one more for the guard | `trees.c` |
 | the trees of `build_tree()`, `compress_block()` | `2 * elems + 1`; `L_CODES + 2` and `D_CODES` | `trees.c` |
-| the tree argument of `pqdownheap()` | the bounds of the tree passed | `trees.c`, `__bidi_indexable` |
+| the tree arguments of `pqdownheap()`, `gen_bitlen()` | `nodes`, passed as `2 * elems + 1` | `trees.c` |
 | `gen_codes()`'s `bl_count` | `MAX_BITS + 1` | `trees.c` |
 | `_tr_flush_block()`, `_tr_stored_block()`'s `buf` | `stored_len` | `deflate.h` |
 | `read_buf()`'s `buf` | `size` | `deflate.c` |
@@ -173,6 +173,7 @@ sizes are taken on trust. One that sets them (a Safe C caller, or one that reuse
 | `deflate_state`'s invariant also says `w_mask < w_size`, `255 <= hash_mask < hash_size`, `ins_h <= hash_mask`, `block_start <= strstart` and `lit_bufsize` is 1 to 32768. `fill_window()` stops `block_start` where a `long` would overflow. `deflate_stored()` tests, once per block, that the block is in the window; it stops where a bounds check did, without the "Bounds check failed" message | deflate.c needs 66 checks instead of 123: every access to `head` and `prev` by a masked index, and every block handed to `_tr_flush_block()`, is proven |
 | `deflate_state`'s invariant also says `0 < pending_buf_size`; `deflate_stored()` tests once per call that `avail_in` did not grow, which `read_buf()` never does; `_tr_tally()` indexes its two tables with `(uch)lc` | deflate.c needs 62 checks instead of 66 and trees.c 39 instead of 41. `lc` is a byte or a length code already, so the casts change nothing |
 | Trees have their sizes: `build_tree()` takes the tree and `elems` (it holds `2 * elems + 1`) and returns `max_code`, which `build_bl_tree()`, `scan_tree()`, `send_tree()` and `send_all_trees()` take with its range; `compress_block()` takes trees of `L_CODES + 2` and `D_CODES`. `_length_code` is a struct whose codes are below `LENGTH_CODES`, as `_dist_code` is | trees.c needs 41 checks instead of 66. |
+| `pqdownheap()` and `gen_bitlen()` take the tree with the number of its nodes, and state which elements of `heap[]` are nodes of that tree: `_Pre(s->heap[1 ... s->heap_len] < nodes)`, and from `heap_max` on for `gen_bitlen()`, which takes `max_code` from `build_tree()`. The loops of `build_tree()` state the same in their `_Invariant`s, and `pqdownheap()`'s `_Writes` says that it changes only these elements | trees.c needs 19 checks instead of 39. No test is added, and the state's layout is as before: the two functions gain arguments, and no longer carry a tree's bounds |
 | `deflateCopy()` copies `z_stream` and the state with struct assignments, not `zmemcpy` | a struct assignment keeps each pointer with its bounds |
 | `read_buf()` moves `next_in` and `avail_in` together, after the copy | a counted pointer is stored with its count |
 | `flush_pending()`, `deflate_stored()`: `next_out` and `avail_out` move together; `next_out_of()` returns `next_out`, trapping if null | `deflate()` returns `Z_STREAM_ERROR` for a null `next_out` before compressing, so it never traps |
