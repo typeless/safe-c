@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (206; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (208; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -201,6 +201,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `contract-post-param` | %0 is named in the _Post of %1, a promise about the value the caller passed, so the body may not %select{assign it\|take its address}2 |
 | `contract-pre-convert` | this function has a _Pre, which a call through the converted pointer would not prove; call it directly, or declare the pointer with the same _Pre and _Post |
 | `contract-pre-unnamed` | Safe C cannot prove '%0', which the type of the called pointer requires of every caller |
+| `contract-range` | '%0' %select{must take its elements from 'p->f' for a parameter 'p', where 'f' is an array of integers that the '_Invariant' of the struct bounds with 'f[]'\|cannot be in a struct's '_Invariant': write 'f[]', which bounds every element\|is one side of a comparison by itself, or an argument of _Writes\|is the second range of that array in this _Writes: list one range that covers both}1 |
 | `contract-return-type` | 'return' in a _Post names the result of %0, which is not an integer |
 | `contract-target` | _Pre and _Post apply to a function or a pointer to a function |
 | `contract-terminated` | _Terminated takes a parameter or 'return' that points to bytes |
@@ -208,6 +209,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `contract-unused` | this comparison names no %select{parameter\|parameter or 'return'\|field\|local or parameter}0, so it says nothing about %select{a call\|a call\|the struct\|the loop}0 |
 | `contract-writes` | %select{_Writes takes a pointer: a parameter, a global pointer or array, or '&' of a global variable or its field\|_WritesZero takes pointer parameters}0 |
 | `contract-writes-body` | %0 may store through memory its _Writes does not list |
+| `contract-writes-range` | Safe C cannot prove that each element this %select{store\|call}0 may change is in '%1', which the _Writes of %2 lists |
 | `contract-writes-thread` | any call may change a '_Thread_variable', so _Writes does not list one |
 | `contract-writes-zero` | %0 stores a value other than 0 through '%1', which _WritesZero lists |
 | `count-address` | %0 is the count of another field, and a write through its address would not be checked; use a local variable and assign '%0' from it |

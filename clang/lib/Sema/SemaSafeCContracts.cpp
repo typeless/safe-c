@@ -72,6 +72,10 @@ enum class CErr {
   Unused,       ///< a comparison with no parameter, 'return' or field
   Flexible,
   EachNotConst,
+  RangeOf,       ///< elements of something other than a bounded field
+  RangeInStruct, ///< a range of elements in a struct's _Invariant
+  RangePlace,    ///< a range of elements in a sum or an index
+  RangeAgain,    ///< a second range of one array in one _Writes
 };
 
 /// What a _Post says besides comparisons and _Terminated: the atoms that
@@ -82,8 +86,22 @@ struct CExtra {
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
+  llvm::SmallVector<ElementRange, 1> WritesRanges;
+  llvm::SmallVector<CLeaf, 2> RangeUses;
 };
 } // namespace
+
+std::optional<CRange> safec::comparedRange(const Expr *E) {
+  const auto *BO = dyn_cast<BinaryOperator>(E->IgnoreParenImpCasts());
+  if (!BO || !BO->isComparisonOp())
+    return std::nullopt;
+  if (const auto Of = elementRange(BO->getLHS()))
+    return CRange{BO, *Of, BO->getOpcode(), BO->getRHS()};
+  if (const auto Of = elementRange(BO->getRHS()))
+    return CRange{BO, *Of, BinaryOperator::reverseComparisonOp(BO->getOpcode()),
+                  BO->getLHS()};
+  return std::nullopt;
+}
 
 static std::optional<Proto> protoOf(ContractOwner O) {
   if (const auto *T = dyn_cast_if_present<const FunctionProtoType *>(O))
@@ -129,6 +147,9 @@ public:
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
+  llvm::SmallVector<ElementRange, 1> WritesRanges;
+  llvm::SmallVector<CLeaf, 2> RangeUses;
+  llvm::SmallVector<CRange, 1> Ranges;
   CondReader(const ASTContext &Ctx, SafeCContractKind K, ContractOwner Owner)
       : Ctx(Ctx), K(K), Owner(Owner) {}
 
@@ -148,16 +169,22 @@ public:
         CE && CE->getBuiltinCallee() == Builtin::BI__builtin_safec_terminated)
       return readTerminated(CE);
     if (!BO || !BO->isComparisonOp())
-      return fail(E, CErr::Form);
+      return fail(E, elementRange(E) ? CErr::RangePlace : CErr::Form);
+    if (const std::optional<CRange> R = comparedRange(BO)) {
+      if (Guarded)
+        return fail(R->Of.At, CErr::RangePlace);
+      if (!elements(R->Of) || !sum(R->Bound))
+        return false;
+      Ranges.push_back(*R);
+      return true;
+    }
     Lin A;
     int64_t KA = 0;
     EachUses.clear();
     if (!lin(BO->getLHS(), 1, A, KA) || !lin(BO->getRHS(), -1, A, KA))
       return false;
-    int64_t Factors = 0;
-    for (const auto &[L, Times] : A)
-      if ((Factors += std::abs(Times)) > MostFactors)
-        return fail(BO, CErr::Big);
+    if (!fewFactors(BO, A))
+      return false;
     if (A.empty())
       return fail(BO, CErr::Unused);
     CCmp C;
@@ -239,6 +266,16 @@ public:
     bool Zero =
         CE->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
     for (const Expr *Arg : CE->arguments()) {
+      if (const auto Of = Zero ? std::nullopt : elementRange(Arg)) {
+        if (!elements(*Of))
+          return false;
+        if (llvm::any_of(WritesRanges, [&](const ElementRange &R) {
+              return elementOfParam(R.At) == elementOfParam(Of->At);
+            }))
+          return fail(Of->At, CErr::RangeAgain);
+        WritesRanges.push_back(*Of);
+        continue;
+      }
       const auto *DRE = dyn_cast<DeclRefExpr>(Arg->IgnoreParenImpCasts());
       const auto *Global = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
       if (Global && Global->hasGlobalStorage() && !Zero &&
@@ -362,6 +399,57 @@ private:
   static constexpr int64_t MostFactors = int64_t(1) << 32;
   using Lin = llvm::SmallVector<std::pair<CLeaf, int64_t>, 4>;
   llvm::SmallVector<std::pair<CLeaf, const Expr *>, 2> EachUses;
+
+  bool fewFactors(const Expr *E, const Lin &L) {
+    int64_t Factors = 0;
+    for (const auto &[Of, Times] : L)
+      if ((Factors += std::abs(Times)) >= MostFactors)
+        return fail(E, CErr::Big);
+    return true;
+  }
+  /// E is a sum a comparison may have.
+  bool sum(const Expr *E) {
+    Lin L;
+    int64_t KA = 0;
+    if (!lin(E, 1, L, KA) || !fewFactors(E, L))
+      return false;
+    for (const auto &Part : L)
+      RangeUses.push_back(Part.first);
+    return true;
+  }
+  /// R is a range of the elements an _Invariant bounds in an array field of
+  /// what a parameter points to.
+  bool elements(const ElementRange &R) {
+    if (K == SafeCContractKind::Invariant)
+      return fail(R.At, CErr::RangeInStruct);
+    const std::optional<ParamField> Of = elementOfParam(R.At);
+    if (!Of || !safeCIsInvariantEachField(Ctx, Of->Field) ||
+        !Ctx.getAsConstantArrayType(Of->Field->getType()) ||
+        !R.At->getType()->isIntegralOrEnumerationType())
+      return fail(R.At, CErr::RangeOf);
+    const Expr *Base = cast<MemberExpr>(R.Array)->getBase();
+    std::optional<CLeaf> L;
+    if (K == SafeCContractKind::Loop) {
+      if (Of->Param->getType().isVolatileQualified())
+        return fail(R.At, CErr::Volatile);
+      L = CLeaf{CLeaf::Param, Of->Param->getFunctionScopeIndex(), nullptr};
+    } else {
+      L = name(Base);
+    }
+    if (!L)
+      return false;
+    if (R.At->getType().isVolatileQualified())
+      return fail(R.At, CErr::Volatile);
+    if (Of->Field->hasAttr<GuardedByAttr>() ||
+        Of->Param->hasAttr<PtGuardedByAttr>())
+      return fail(R.At, CErr::Guarded);
+    if (auto N = Of->Param->getType()->getNullability();
+        N && (*N == NullabilityKind::Nullable ||
+              *N == NullabilityKind::NullableResult))
+      return fail(R.At, CErr::MayBeNull);
+    RangeUses.push_back(*L);
+    return sum(R.Lo) && sum(R.Hi);
+  }
 
   /// '*p' or 'p->f' for a parameter p, Base, of a function.
   std::optional<CLeaf> pointee(const Expr *E, const Expr *Base,
@@ -525,7 +613,7 @@ private:
         EachUses.push_back({*Lf, E});
       return true;
     }
-    return fail(E, CErr::Form);
+    return fail(E, elementRange(E) ? CErr::RangePlace : CErr::Form);
   }
   /// The value of E, which names nothing, with its sums and products as
   /// mathematical integers: '0u - 1' is -1.
@@ -595,6 +683,8 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
       Extra->Writes.append(R.Writes);
       Extra->WritesZero.append(R.WritesZero);
       Extra->WritesGlobals.append(R.WritesGlobals);
+      Extra->WritesRanges.append(R.WritesRanges);
+      Extra->RangeUses.append(R.RangeUses);
     }
   }
   if (Extra) {
@@ -649,6 +739,8 @@ FnContracts safec::readFnContracts(const ASTContext &Ctx, ContractOwner Owner) {
     C.Writes = X.Writes;
     C.WritesZero = X.WritesZero;
     C.WritesGlobals = X.WritesGlobals;
+    C.WritesRanges = X.WritesRanges;
+    C.PostRangeUses = X.RangeUses;
   } else {
     C.Post.clear();
     C.PostTerminated.clear();
@@ -936,6 +1028,12 @@ safec::renderCond(const ASTContext &Ctx, const Expr *E, ContractOwner Owner,
                                                           bool Top) {
     if (const auto *PE = dyn_cast<ParenExpr>(E))
       return "(" + Go(PE->getSubExpr(), false) + ")";
+    if (const auto Range = elementRange(E))
+      if (const auto Of = elementOfParam(E))
+        return Leaf({CLeaf::Pointee, Of->Param->getFunctionScopeIndex(),
+                     Of->Field}) +
+               "[" + Go(Range->Lo, false) + " ... " + Go(Range->Hi, false) +
+               "]";
     if (const auto *ICE = dyn_cast<ImplicitCastExpr>(E))
       return Go(ICE->getSubExpr(), Top);
     if (const auto *BO = dyn_cast<BinaryOperator>(E)) {
@@ -1045,6 +1143,43 @@ static std::string srcText(Sema &S, const Expr *E) {
   return Out;
 }
 
+/// What the struct's _Invariant says of each element of the array makes Range
+/// true.
+static bool invariantImplies(const ASTContext &Ctx, const CRange &Range) {
+  const std::optional<llvm::APSInt> Bound =
+      Range.Bound->getIntegerConstantExpr(Ctx);
+  if (!Bound || Bound->getSignificantBits() > 63)
+    return false;
+  const auto *Array =
+      cast<FieldDecl>(cast<MemberExpr>(Range.Of.Array)->getMemberDecl());
+  std::optional<int64_t> Lo, Hi;
+  for (const CCmp &Cmp : invariantOf(Ctx, Array->getParent()))
+    for (const CAtom &A : Cmp.Atoms) {
+      if (A.NE || A.Terms.size() != 1 || A.Terms[0].Of.K != CLeaf::Each ||
+          A.Terms[0].Of.FD->getCanonicalDecl() != Array->getCanonicalDecl())
+        continue;
+      if (A.Terms[0].Times == 1)
+        Hi = Hi ? std::min(*Hi, A.C) : A.C;
+      else if (A.Terms[0].Times == -1)
+        Lo = Lo ? std::max(*Lo, -A.C) : -A.C;
+    }
+  const int64_t With = Bound->getExtValue();
+  switch (Range.Kind) {
+  case BO_LT:
+    return Hi && *Hi < With;
+  case BO_LE:
+    return Hi && *Hi <= With;
+  case BO_GT:
+    return Lo && *Lo > With;
+  case BO_GE:
+    return Lo && *Lo >= With;
+  case BO_NE:
+    return (Hi && *Hi < With) || (Lo && *Lo > With);
+  default:
+    return Lo && Hi && *Lo == With && *Hi == With;
+  }
+}
+
 bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
                                    Expr *Cond) {
   if (K != SafeCContractKind::Invariant && K != SafeCContractKind::Loop &&
@@ -1083,6 +1218,13 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
                  ->getDecl()
                  ->getName();
       break;
+    case CErr::RangeOf:
+    case CErr::RangeInStruct:
+    case CErr::RangePlace:
+    case CErr::RangeAgain:
+      S.SafeCDiag(Bad->getExprLoc(), "contract-range")
+          << srcText(S, Bad) << int(R.Err) - int(CErr::RangeOf);
+      break;
     case CErr::Big:
       S.SafeCDiag(Bad->getExprLoc(), "contract-big") << srcText(S, Bad);
       break;
@@ -1120,6 +1262,10 @@ bool clang::checkSafeCContractAttr(Sema &S, Decl *D, SafeCContractKind K,
       return false;
     }
   }
+  for (const CRange &Range : R.Ranges)
+    if (invariantImplies(S.getASTContext(), Range))
+      S.Diag(Range.Src->getExprLoc(), diag::warn_safe_c_redundant_range)
+          << srcText(S, Range.Src);
   return true;
 }
 
@@ -1521,6 +1667,12 @@ static void checkWrites(Sema &S, const FunctionDecl *FD) {
     return;
   const Stmt *Bad = nullptr;
   const ParmVarDecl *NonZero = nullptr;
+  auto InRange = [&](const ParmVarDecl *P) {
+    return llvm::any_of(C.WritesRanges, [&](const ElementRange &R) {
+      return elementOfParam(R.At)->Param->getFunctionScopeIndex() ==
+             P->getFunctionScopeIndex();
+    });
+  };
   auto Unlisted = [&](const Stmt *At) {
     if (S.isInSafeCUnsafeRegion(At->getBeginLoc()))
       S.SafeCDiag(At->getBeginLoc(), "contract-writes-body") << FD;
@@ -1554,7 +1706,8 @@ static void checkWrites(Sema &S, const FunctionDecl *FD) {
     } else if (W->Root->getDeclContext() != FD) {
       Unlisted(At);
     } else if (!W->Pointee) {
-      if (P && !StepsPointer && W->Path.empty() && Listed(P, true))
+      if (P && W->Path.empty() &&
+          ((!StepsPointer && Listed(P, true)) || InRange(P)))
         Unlisted(At);
     } else if (P && !Listed(P, Zero) && Listed(P, true) &&
                !S.isInSafeCUnsafeRegion(At->getBeginLoc())) {
@@ -1569,6 +1722,9 @@ static void checkWrites(Sema &S, const FunctionDecl *FD) {
            R->EvaluateAsInt(Value, Ctx) && Value.Val.getInt() == 0;
   };
   auto Store = [&](const Expr *L, const Expr *R, bool Plain) {
+    if (const auto Of = elementOfParam(L);
+        Of && Of->Param->getDeclContext() == FD && C.writesElementsOf(*Of))
+      return;
     if (!safeCThreadVariable(L))
       Write(L, writtenAsLValue(L), Plain && IsZero(R), /*StepsPointer=*/!Plain);
   };
@@ -1625,6 +1781,19 @@ static void checkWrites(Sema &S, const FunctionDecl *FD) {
             Write(CE, Arg ? writtenThrough(Arg) : std::nullopt, Zero || Zeros,
                   /*StepsPointer=*/false);
           }
+        for (const ElementRange &R : CC.WritesRanges) {
+          const ParamField Of = *elementOfParam(R.At);
+          const unsigned I = Of.Param->getFunctionScopeIndex();
+          const Expr *Arg = I < CE->getNumArgs() ? CE->getArg(I) : nullptr;
+          const auto *DRE =
+              Arg ? dyn_cast<DeclRefExpr>(safeCAsWritten(Arg)) : nullptr;
+          const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+          if (P && P->getDeclContext() == FD &&
+              C.writesElementsOf({P, Of.Field}))
+            continue;
+          Write(CE, Arg ? writtenThrough(Arg) : std::nullopt, /*Zero=*/false,
+                /*StepsPointer=*/false);
+        }
         for (const WrittenPlace &G : CC.WritesGlobals)
           Write(CE, G, /*Zero=*/false,
                 /*StepsPointer=*/false);
@@ -1656,6 +1825,8 @@ clang::safeCPostParamWrites(const ASTContext &Ctx, const FunctionDecl *FD) {
   for (const CLeaf &L : C.PostTerminated)
     Name(L);
   for (const CLeaf &L : C.PostTerminatedIfNonZero)
+    Name(L);
+  for (const CLeaf &L : C.PostRangeUses)
     Name(L);
   for (const CCond *Said : {&C.Post, &C.PostIfNonZero})
     for (const CCmp &Cmp : *Said)

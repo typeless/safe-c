@@ -824,6 +824,16 @@ const SafeCDiagInfo SafeCDiagTable[] = {
     {"contract-each", SafeCRule::ContractNotReadable,
      "'%0' bounds every element of '%1', so it may be compared only with "
      "integer constants"},
+    {"contract-range", SafeCRule::ContractNotReadable,
+     "'%0' %select{must take its elements from 'p->f' for a parameter 'p', "
+     "where 'f' is an array of integers that the '_Invariant' of the struct "
+     "bounds with 'f[]'|cannot be in a struct's '_Invariant': write 'f[]', "
+     "which bounds every element|is one side of a comparison by itself, or "
+     "an argument of _Writes|is the second range of that array in this "
+     "_Writes: list one range that covers both}1"},
+    {"contract-writes-range", SafeCRule::ContractNotProven,
+     "Safe C cannot prove that each element this %select{store|call}0 may "
+     "change is in '%1', which the _Writes of %2 lists"},
     {"contract-big", SafeCRule::ContractNotReadable,
      "'%0' is too large for a contract"},
     {"contract-unused", SafeCRule::ContractNotReadable,
@@ -4461,6 +4471,24 @@ bool clang::checkSafeCWritesBuiltin(Sema &S, CallExpr *TheCall) {
     ExprResult Arg = S.DefaultFunctionArrayLvalueConversion(TheCall->getArg(I));
     if (Arg.isInvalid())
       return true;
+    TheCall->setArg(I, Arg.get());
+  }
+  TheCall->setType(S.Context.IntTy);
+  return false;
+}
+
+bool clang::checkSafeCRangeBuiltin(Sema &S, CallExpr *TheCall) {
+  if (S.checkArgCount(TheCall, 2))
+    return true;
+  for (unsigned I = 0; I < 2; ++I) {
+    ExprResult Arg = S.DefaultLvalueConversion(TheCall->getArg(I));
+    if (Arg.isInvalid())
+      return true;
+    if (!Arg.get()->getType()->isIntegralOrEnumerationType()) {
+      S.Diag(Arg.get()->getExprLoc(), diag::err_typecheck_subscript_not_integer)
+          << Arg.get()->getSourceRange();
+      return true;
+    }
     TheCall->setArg(I, Arg.get());
   }
   TheCall->setType(S.Context.IntTy);

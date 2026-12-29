@@ -3811,6 +3811,10 @@ Sema::CheckBuiltinFunctionCall(FunctionDecl *FDecl, unsigned BuiltinID,
     if (checkSafeCWritesBuiltin(*this, TheCall))
       return ExprError();
     break;
+  case Builtin::BI__builtin_safec_range:
+    if (checkSafeCRangeBuiltin(*this, TheCall))
+      return ExprError();
+    break;
   case Builtin::BI__builtin_is_aligned:
   case Builtin::BI__builtin_align_up:
   case Builtin::BI__builtin_align_down:

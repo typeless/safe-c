@@ -36,6 +36,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 | `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
 | `_Terminated(p)` in a `_Pre` or `_Post` | the bytes at `p` hold a 0 |
 | `_Writes(p, q)` | the call writes only what `p` and `q` point to; `_Writes()` lists nothing. Each is a parameter, a global pointer or array, or the address of a global or of its field: `_Writes(&count, &state.pos)` |
+| `p->f[lo ... hi]` | each element of the array field `f` from index `lo` to index `hi`: one side of a comparison in a `_Pre`, a `_Post` or a loop's `_Invariant`, or what a `_Writes` lists, as below |
 | `_WritesZero(p)` | as `_Writes`, and each byte written is 0 |
 | `_Thread_variable` | on a program's own `static _Thread_local` number or struct, or in a types file: checked code uses it only by name and makes no pointer to it. In a types file also a function that returns the address of a number like that, as errno's does |
 
@@ -49,6 +50,21 @@ value at the return, through the pointer the caller passed, so the body may not 
 address, so nothing is claimed of the pointer itself. After a call its effects end facts first, then its `_Post` holds. A
 pointer that may be null, a bit-field, a member of a union, a volatile or atomic integer and one held under a lock cannot
 be named, and neither can what a second pointer leads to (`p->q->n`).
+
+`_Pre(s->heap[1 ... s->heap_len] < n)` says that each element from index 1 to index `s->heap_len` is below `n`. Both
+ends are included, as in GNU C's `case 1 ... 9`, and a number before the dots needs a space. `lo`, `hi` and the other
+side are sums as above, and the other side has no range of its own. Where `lo` is above `hi` there is no element, and
+the condition holds. An index the array does not have names no element, so the condition proves no index in bounds. `p`
+is a parameter and `f` an array of integers that the `_Invariant` of the struct bounds with `f[]`: no pointer to an
+element of such an array exists, so only a store through the struct changes one. The struct's own `_Invariant` keeps
+`f[]`, since a range there would have to hold again after each change of its ends. A comparison that the struct's
+`_Invariant` already gives is a warning (`-Wredundant-range`).
+
+`_Writes(s->heap[1 ... s->heap_len])` lists only these elements, with `lo` and `hi` as they are at the call. In the body,
+each store to an element of `s->heap` proves that its index is one of them, and so do both ends of what a call there
+lists. Where the core cannot read an end, or the parameter carries bounds (`struct heap s[1]`), every such store
+and call is an error. As for any `_Writes`, what `__unsafe` code writes is its author's promise, and so is a parameter it
+assigns. A `_Writes` lists one range of an array.
 
 Writes in a row to one struct are checked against its `_Invariant` once, after the last: `r->pos++; r->len--;` keeps
 `pos + len <= 63`, though the first write alone may not. A row is made of whole statements that follow each other in a
@@ -86,6 +102,7 @@ The effects of a call are its row, and a store has one too:
 row ::= { eff, ... }                  only these effects
       | any | any except p, ...       any memory a pointer can reach, with no store through these arguments
 eff ::= target p : T [zeros]          what p points to, written as a T, or as nothing but zeros
+      | segment p, lo ... hi          the elements lo to hi of the array at p
       | object p | escaped-object p   the whole object at p: a union member's store, an array too large to list; or
                                       only if some memory may hold its address
       | ends x | changes p            ownership's, below
@@ -162,7 +179,7 @@ while its address is taken. The write is repeated after a label, a jump and an e
 come from outside the initializer.
 
 Conditions are comparisons, `bounds(p, n)`, `room(p, n)`, `not_below(p)`, `terminated(p)`, `apart(p, q)`,
-`no_wrap(a op b)` and `when t: c`, which says that `c` holds wherever the test `t` does. The test is a comparison or `nonnull(p)`.
+`no_wrap(a op b)`, `segment(p, lo ... hi) < n` and `when t: c`, which says that `c` holds wherever the test `t` does. The test is a comparison or `nonnull(p)`.
 
 A count's `*` and `+` must not wrap: `if (h * w > n) return; f(q, h, w);` with `f`'s parameter counted by `rows * cols`
 is refused, since `h * w` is 0 for two factors of 65536. The run-time check traps there too. An argument may wrap: it is
@@ -293,6 +310,15 @@ state at its end must imply the state of the block it enters, with that block's 
 So a fault in the search loses proofs and makes no wrong one. A fault in what the search and the check
 share, such as the linear prover, is not caught. The check runs in every build.
 
+A fact on a range of elements gives the value of an element loaded from inside it. A store to an element keeps the
+fact where the value satisfies it or the index is outside it. Any other store leaves the parts before and after the
+index, and adds the stored element as a range of its own; the index and the ends may be variables. A call that lists a
+range leaves the parts outside it, and its `_Post` gives back what it says of the inside. A store to another field ends
+none of these facts, and neither does a write of a type that cannot hold the struct. To prove a range, the prover joins
+facts that each start where the last ended or before. A loop keeps a fact that holds on entry and after each pass, also
+where an end moves with a counter; where it finds none, state the range in an `_Invariant`. The bounds that a loop's
+`_Invariant` states are also ones that widening stops at, as those of a comparison are.
+
 A slot whose address escapes loses its facts at each call or store that may reach it. A callee that only reads an argument,
 or that keeps no copy of it, does not make the slot escape.
 A store to a slot keeps every fact on memory that is reached through the value a pointer parameter had at the call: the
@@ -329,6 +355,7 @@ safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
 | BoundsCoreSound.lean | `bounds_sound`: an accepted program reaches no failing check |
 | BoundsCoreHoles.lean | for each switch, a program that goes wrong with it off |
 | BoundsCoreRows.lean | effect rows, the frame rule, and the triple `{A} code {B} ! row` |
+| BoundsCoreSegment.lean | ranges of elements: read, shrink, join, grow, store, a call that lists a range, and an edge, with a program state that breaks a wrong read, store, grow, call and alias rule |
 | WriteRow.lean | `row_sound`: a row of writes checked after the last, with a program that goes wrong for each rule of a row, and for a handler that reads such a struct |
 | CoreRow.lean | `holds_after`: after a row, exactly the ownership facts hold that no effect of it ends; and what a `free`, a move, a store, a `_Take` and a call end in Core.lean's checker, whose accepted programs reach no use after free (`core_sound`), is what their rows end. The preconditions, new borrows, joins, and a call that takes an owner only if it succeeds are not stated as rows |
 | BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
@@ -366,6 +393,8 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
 - An index that rises while the counter falls is related to it only if it is a pointer's offset.
 - A pointer with bounds but no stated size (`__indexable`) holds nothing the prover can use until it is compared with
   `__ptr_upper_bound(p) - p`. A parameter can be declared `__counted_by(n)` instead.
+- A range of elements is stated only of an array field that `f[]` bounds, and compares each element with one value: an
+  order between elements, or a bound that differs by index, cannot be stated.
 - Writing a flexible array member's count is rarely proven.
 - A string's terminator is known only from a string literal, a stored 0, `snprintf`, `fgets`, `strlen`, `_Terminated`,
   or `__unsafe_null_terminated_to_indexable`.
