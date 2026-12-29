@@ -297,7 +297,8 @@ typedef struct internal_state {
              && pending <= pending_buf_size && 0 < pending_buf_size
              && sym_next <= sym_end
              && strstart + lookahead <= window_size
-             && window_size == 2 * w_size && w_size <= 32768
+             && window_size == 2 * w_size && 512 <= w_size && w_size <= 32768
+             && prev_length <= 258 && match_length <= 258
              && w_mask < w_size && 255 <= hash_mask && hash_mask < hash_size
              && ins_h <= hash_mask && block_start <= strstart
              && 0 < lit_bufsize
