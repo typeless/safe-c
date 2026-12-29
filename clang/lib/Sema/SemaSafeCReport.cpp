@@ -657,6 +657,10 @@ void Reporter::report(const Verdict &V) {
   case CheckKind::LoopInv:
     reportContract(V);
     return;
+  case CheckKind::Writes:
+    S.SafeCDiag(Loc, "contract-writes-range")
+        << isa<CallExpr>(E) << text(V.Atom) << cast<NamedDecl>(D);
+    return;
   case CheckKind::Restrict:
     S.SafeCDiag(V.Atom->getExprLoc(), "restrict-overlap")
         << text(V.Atom->IgnoreImpCasts()) << text(V.Element->IgnoreImpCasts())
@@ -687,6 +691,19 @@ void Reporter::reportConjunct(const Verdict &V) {
              CE && Param && Param->getFunctionScopeIndex() < CE->getNumArgs())
       Of = text(CE->getArg(Param->getFunctionScopeIndex())->IgnoreImpCasts());
     Cond = "_Terminated(" + Of + ")";
+  } else if (safec::comparedRange(V.Atom)) {
+    if (const auto *CE = dyn_cast<CallExpr>(V.E);
+        CE && V.Kind == CheckKind::Pre)
+      Cond = renderCond(
+          Ctx, V.Atom, contractType(CE), SafeCContractKind::Pre,
+          [&](const CLeaf &L) -> std::string {
+            if (L.Idx >= CE->getNumArgs())
+              return "?";
+            return L.K == CLeaf::Pointee
+                       ? pointeeText(CE->getArg(L.Idx), L.FD)
+                       : text(CE->getArg(L.Idx)->IgnoreImpCasts());
+          },
+          false);
   } else if (Conjunct == V.Atom && S.getDiagnostics().hasErrorOccurred()) {
     return;
   }

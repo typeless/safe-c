@@ -17,6 +17,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -215,6 +216,17 @@ struct CCmp {
 
 using CCond = llvm::SmallVector<CCmp, 2>;
 
+/// The comparison Src of the elements Of, on its left once Kind is read that
+/// way, with the sum Bound.
+struct CRange {
+  const BinaryOperator *Src;
+  ElementRange Of;
+  BinaryOperatorKind Kind;
+  const Expr *Bound;
+};
+/// E as a comparison of a range of elements, if it is one.
+std::optional<CRange> comparedRange(const Expr *E);
+
 /// Every comparison of C is true of the values ValueOf gives its operands; one
 /// with an operand of no known value is not.
 bool satisfies(
@@ -249,6 +261,16 @@ struct FnContracts {
   bool HasWrites = false;
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
+  /// The ranges of elements _Writes names.
+  llvm::SmallVector<ElementRange, 1> WritesRanges;
+  /// The operands of the comparisons of ranges in _Post.
+  llvm::SmallVector<CLeaf, 2> PostRangeUses;
+  /// _Writes names elements of the array Of.
+  bool writesElementsOf(const ParamField &Of) const {
+    return llvm::any_of(WritesRanges, [&](const ElementRange &R) {
+      return elementOfParam(R.At) == Of;
+    });
+  }
 };
 
 /// The _Pre and _Post written on Owner, read; the parts that do not read are

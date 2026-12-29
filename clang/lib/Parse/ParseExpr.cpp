@@ -1825,6 +1825,16 @@ Parser::ParsePostfixExpressionSuffix(ExprResult LHS) {
             EachElement = true;
           } else {
             Idx = ParseExpression(); // May be a comma expression
+            if (SafeCCondition && !Idx.isInvalid() && Tok.is(tok::ellipsis)) {
+              SourceLocation RangeLoc = ConsumeToken();
+              ExprResult Last = ParseExpression();
+              Expr *Ends[] = {Idx.get(), Last.get()};
+              Idx = Last.isInvalid()
+                        ? ExprError()
+                        : ExprResult(Actions.BuildBuiltinCallExpr(
+                              RangeLoc, Builtin::BI__builtin_safec_range,
+                              Ends));
+            }
           }
           if (Idx.isInvalid()) {
             HasError = true;

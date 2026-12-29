@@ -119,12 +119,21 @@ struct WriteRow {
   llvm::SmallVector<const Expr *, 4> Writes;
 };
 
+/// Elements of Array the function's _Writes lists as At, with what the operands
+/// held at the call where that is known.
+struct ListedElements {
+  const Expr *At;
+  safec::ParamField Array;
+  std::optional<ElementSpan> Of;
+};
+
 class Lowering {
   Sema &S;
   ASTContext &Ctx;
   CFG &G;
   ParentMap &PM;
   Function F;
+  llvm::SmallVector<ListedElements, 1> MayWrite;
   unsigned Cur = 0;
   std::optional<unsigned> Halt;
   std::optional<unsigned> Leave;
@@ -665,6 +674,13 @@ private:
                Names{Args, std::nullopt, std::nullopt, false, std::nullopt},
                Polarity::Assume))
         emit(Assume{std::move(C.Fact), AssumeSource::PreAtEntry});
+    if (const FunctionProtoType *FPT = FD ? safec::contractType(FD) : nullptr)
+      for (const safec::ElementRange &R :
+           safec::readFnContracts(Ctx, FPT).WritesRanges)
+        MayWrite.push_back(
+            {R.At, *safec::elementOfParam(R.At),
+             lowerElements(R, Names{Args, std::nullopt, std::nullopt, false,
+                                    std::nullopt})});
     if (FD && Nullability)
       for (unsigned I = 0; I < Params.size(); ++I)
         assumeSingle(Reg{I}, Params[I]->getType(),
@@ -1478,6 +1494,7 @@ private:
   Operand atField(Operand A, const FieldDecl *Field) {
     if (const auto *R = Field ? std::get_if<Reg>(&A) : nullptr) {
       F.Regs[R->Id].Parent = Field->getParent();
+      F.Regs[R->Id].Field = Field->getCanonicalDecl();
       F.Regs[R->Id].Invariant = safeCIsInvariantField(Ctx, Field);
     }
     return A;
@@ -2601,6 +2618,15 @@ private:
                        std::optional<Operand> Stored = std::nullopt) {
     if (const MemberExpr *ME = invariantArray(L)) {
       const auto *FD = cast<FieldDecl>(ME->getMemberDecl());
+      if (const auto To = safec::elementOfParam(L); To && !MayWrite.empty()) {
+        const Operand At = lower(L);
+        const auto *R = std::get_if<Reg>(&At);
+        const std::optional<ElementOf> Of =
+            R ? F.Regs[R->Id].Element : std::nullopt;
+        checkWrites(L, *To,
+                    Of ? std::optional(std::pair(Of->Index, Of->Index))
+                       : std::nullopt);
+      }
       Operand New = Stored ? *Stored : load(L->getType(), lower(L), src(Write));
       for (Conjunct &C : conjuncts(atomsNaming(FD, true),
                                    Names{{},
@@ -2840,6 +2866,20 @@ private:
           All.push_back({Terminated{uncomputed(Named->getType(), src(A))}, A});
         continue;
       }
+      if (const std::optional<safec::CRange> R = safec::comparedRange(A)) {
+        std::optional<ElementSpan> Of = lowerElements(R->Of, N);
+        std::optional<Operand> Bound =
+            Of ? lowerExact(R->Bound, N) : std::nullopt;
+        if (Bound)
+          All.push_back(
+              {Segment{std::move(*Of), std::get<Cmp>(*opKind(R->Kind)), *Bound},
+               A});
+        else if (P == Polarity::Check)
+          All.push_back({Compare{Cmp::Ne, Ctx.IntTy, havoc(Ctx.IntTy, src(A)),
+                                 constant(Ctx.IntTy, 0)},
+                         A});
+        continue;
+      }
       const auto *BO = dyn_cast<BinaryOperator>(A);
       if (BO && BO->getOpcode() == BO_LOr && N.Result) {
         const llvm::SmallVector<const Expr *, 4> Said = atomsOf({BO->getRHS()});
@@ -2875,6 +2915,24 @@ private:
                        A});
     }
     return All;
+  }
+
+  /// The elements a contract writes as R.
+  std::optional<ElementSpan> lowerElements(const safec::ElementRange &R,
+                                           const Names &N) {
+    const auto *ME = dyn_cast<MemberExpr>(R.Array);
+    const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+    if (!FD || !ME->isArrow())
+      return std::nullopt;
+    const std::optional<Operand> P =
+        N.Locals ? pureAddress(ME->getBase(), /*Arrow=*/true, N)
+                 : lowerPure(ME->getBase(), N);
+    const std::optional<Operand> Lo = P ? lowerExact(R.Lo, N) : std::nullopt;
+    const std::optional<Operand> Hi = Lo ? lowerExact(R.Hi, N) : std::nullopt;
+    if (!Hi)
+      return std::nullopt;
+    return ElementSpan{FD->getCanonicalDecl(), fieldAddress(*P, FD, src(R.At)),
+                       *Lo, *Hi};
   }
 
   /// E where it compares integers, as mathematical integers.
@@ -3336,6 +3394,10 @@ private:
     Operand Bytes = op(Arith::Mul, Ctx.getPointerDiffType(), Count,
                        byteSize(ET, src(ASE)), src(ASE));
     Operand A = op(Arith::Add, Base->getType(), P, Bytes, src(ASE));
+    if (const MemberExpr *Array = invariantArray(ASE))
+      F.Regs[std::get<Reg>(A).Id].Element =
+          ElementOf{cast<FieldDecl>(Array->getMemberDecl())->getCanonicalDecl(),
+                    lower(Array), Count};
     if (Base->getType()->isPointerTypeWithBounds()) {
       const auto *Parent =
           dyn_cast_or_null<UnaryOperator>(PM.getParentIgnoreParens(ASE));
@@ -3452,6 +3514,50 @@ private:
     const auto *FD = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
     if (FD && safeCIsInvariantValueField(Ctx, FD))
       assumeInvariantAt(lower(ME->getBase()), FD);
+  }
+
+  /// Where the function's _Writes lists elements of the array To, those E may
+  /// change, at the indexes from the first of Changed to the second, are among
+  /// them. Never proven where either is not known.
+  void checkWrites(const Expr *E, const safec::ParamField &To,
+                   const std::optional<std::pair<Operand, Operand>> &Changed) {
+    for (const ListedElements &Listed : MayWrite) {
+      if (!(To == Listed.Array))
+        continue;
+      if (!Changed || !Listed.Of) {
+        check(Compare{Cmp::Ne, Ctx.IntTy, havoc(Ctx.IntTy, src(E)),
+                      constant(Ctx.IntTy, 0)},
+              CheckKind::Writes, E, Listed.At);
+        continue;
+      }
+      check(Compare{Cmp::Le, Ctx.Int128Ty, Listed.Of->Lo, Changed->first},
+            CheckKind::Writes, E, Listed.At);
+      check(Compare{Cmp::Le, Ctx.Int128Ty, Changed->second, Listed.Of->Hi},
+            CheckKind::Writes, E, Listed.At);
+    }
+  }
+
+  /// The elements that the _Writes of CE's callee lists are among those that
+  /// this function's lists.
+  void checkCallWrites(const CallExpr *CE, const FunctionProtoType *FPT,
+                       llvm::ArrayRef<Operand> Args) {
+    for (const safec::ElementRange &R :
+         safec::readFnContracts(Ctx, FPT).WritesRanges) {
+      const safec::ParamField Of = *safec::elementOfParam(R.At);
+      const unsigned I = Of.Param->getFunctionScopeIndex();
+      const auto *DRE =
+          I < CE->getNumArgs()
+              ? dyn_cast<DeclRefExpr>(safeCAsWritten(CE->getArg(I)))
+              : nullptr;
+      const auto *P = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+      if (!P)
+        continue;
+      const std::optional<ElementSpan> Changed = lowerElements(
+          R, Names{Args, std::nullopt, std::nullopt, false, std::nullopt});
+      checkWrites(CE, {P, Of.Field},
+                  Changed ? std::optional(std::pair(Changed->Lo, Changed->Hi))
+                          : std::nullopt);
+    }
   }
 
   /// The element Value of FD satisfies the _Invariant atoms over 'FD[]'.
@@ -3693,6 +3799,8 @@ private:
   EffectRow effectRow(const CallExpr *CE, const FunctionProtoType *FPT,
                       llvm::ArrayRef<Operand> Args) {
     const bool Unsafe = S.isInSafeCUnsafeRegion(CE->getBeginLoc());
+    if (FPT && !Unsafe && !MayWrite.empty())
+      checkCallWrites(CE, FPT, Args);
     const std::optional<llvm::SmallVector<safec::CallEffect, 2>> Named =
         safec::callEffects(CE, FPT, Ctx);
     if (Named && (!Unsafe || Named->empty())) {
@@ -3702,6 +3810,16 @@ private:
                           ? AssumeSource::LibraryFact
                           : AssumeSource::PostAfterCall};
       for (const safec::CallEffect &E : *Named) {
+        if (E.Range) {
+          std::optional<ElementSpan> Of =
+              lowerElements(*E.Range, Names{Args, std::nullopt, std::nullopt,
+                                            false, std::nullopt});
+          if (!Of)
+            return AnyEffect{};
+          Row.Effects.push_back(
+              WritesElements{Args[*E.Argument], std::move(*Of)});
+          continue;
+        }
         const QualType Pointee =
             safec::writtenPointee(safeCAsWritten(E.Pointer));
         const QualType T = Pointee.isNull() ? Ctx.VoidTy : Pointee;
@@ -4243,7 +4361,22 @@ private:
       OS << ")";
       return;
     }
+    if (const auto *All = std::get_if<Segment>(&C)) {
+      OS << "segment(";
+      elements(All->Of);
+      OS << ") " << kind(std::variant<Arith, Cmp>(All->Kind)) << " ";
+      operand(All->Bound);
+      return;
+    }
     compare(std::get<Compare>(C));
+  }
+  void elements(const ElementSpan &Of) {
+    OS << Of.Field->getType().getAsString() << " ";
+    operand(Of.Array);
+    OS << ", ";
+    operand(Of.Lo);
+    OS << " ... ";
+    operand(Of.Hi);
   }
   void compare(const Compare &C) {
     OS << kind(C.Kind) << " " << C.Type.getAsString() << " ";
@@ -4329,6 +4462,11 @@ private:
       if (const auto *O = std::get_if<WritesObject>(&E)) {
         OS << (O->When == ObjectWrite::Always ? "object " : "escaped-object ");
         operand(O->Address);
+        continue;
+      }
+      if (const auto *Only = std::get_if<WritesElements>(&E)) {
+        OS << "segment ";
+        elements(Only->Of);
         continue;
       }
       const WritesTarget &T = std::get<WritesTarget>(E);
@@ -4537,6 +4675,12 @@ constexpr unsigned MaxSweeps = 64;
 /// left then state again with a greater bound; dropped once more, it stays
 /// dropped.
 constexpr unsigned MaxRestated = 4;
+
+/// The most facts on elements that a state holds, that one proof joins, and
+/// that one join tries or one loop head takes and loses.
+constexpr unsigned MostSegments = 12;
+constexpr unsigned MostSegmentsJoined = 4;
+constexpr unsigned MostSegmentsTried = 64;
 
 /// The most nested steps of a linear proof (an expansion, a
 /// question whether a numbered term wraps, a substitution of a bound) before
@@ -4812,6 +4956,8 @@ struct Reach {
   QualType Within;
   bool Zeros = false;
   std::optional<unsigned> Origin;
+  /// A call writes only these elements of what it is passed.
+  const ElementSpan *Only = nullptr;
 };
 
 /// Where an address register points, as a constant offset in bytes from a
@@ -5012,6 +5158,41 @@ struct GuardedLE {
   }
 };
 
+/// Base + Shift, as an integer.
+struct Measured {
+  Term Base;
+  llvm::APInt Shift;
+  bool operator==(const Measured &O) const {
+    return Base == O.Base && Shift == O.Shift;
+  }
+};
+
+/// An array that is a field: Offset bytes past the pointer variable Base, or,
+/// InSlot, past the start of the slot Base.
+struct ArrayPlace {
+  const FieldDecl *Field;
+  bool InSlot;
+  unsigned Base;
+  int64_t Offset;
+  bool operator==(const ArrayPlace &O) const {
+    return Field == O.Field && InSlot == O.InSlot && Base == O.Base &&
+           Offset == O.Offset;
+  }
+};
+
+/// Each element of Array from the index Lo to the index Hi compares as Kind
+/// with Bound, which are values, not places.
+struct SegmentFact {
+  ArrayPlace Array;
+  Measured Lo, Hi;
+  Cmp Kind;
+  Measured Bound;
+  bool operator==(const SegmentFact &O) const {
+    return Array == O.Array && Lo == O.Lo && Hi == O.Hi && Kind == O.Kind &&
+           Bound == O.Bound;
+  }
+};
+
 /// Where the object at Origin holds a 0 that a call wrote: unless Result, the
 /// call's result or a value that is 0 where that one says there is none, is
 /// below 0 (Lt) or is 0 (Eq).
@@ -5061,6 +5242,8 @@ struct State {
   std::set<std::pair<unsigned, unsigned>> GuardedFits;
   std::map<unsigned, Term> Bytes;
   WhereSets Where;
+  /// What is known of the elements of arrays, in no order.
+  std::vector<SegmentFact> Segments;
   /// The registers computed on each way here.
   llvm::BitVector Computed;
   /// The facts alone, at the same place.
@@ -5074,7 +5257,13 @@ struct State {
     return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
            Fits == O.Fits && CallZeros == O.CallZeros && SizedBy == O.SizedBy &&
            Guarded == O.Guarded && GuardedFits == O.GuardedFits &&
-           Bytes == O.Bytes && Where == O.Where && Computed == O.Computed;
+           Bytes == O.Bytes && Where == O.Where &&
+           Segments.size() == O.Segments.size() &&
+           llvm::all_of(Segments,
+                        [&](const SegmentFact &F) {
+                          return llvm::is_contained(O.Segments, F);
+                        }) &&
+           Computed == O.Computed;
   }
   bool operator!=(const State &O) const { return !(*this == O); }
 };
@@ -5242,6 +5431,14 @@ class Prover {
   /// where they start.
   llvm::DenseMap<unsigned, unsigned> CarriedSizes;
   bool ReadsBounds = false;
+  /// In the block being run, facts from before the last call that hold again
+  /// where the call's _Post shows Written, the same of what the call wrote.
+  struct KeptByPost {
+    SegmentFact Fact, Written;
+  };
+  llvm::SmallVector<KeptByPost, 2> ByPost;
+  /// The function states or checks something of the elements of an array.
+  bool ReadsElements = false;
   /// The size of the object or the `narrow` each register starts, which is
   /// where its bytes end.
   llvm::DenseMap<unsigned, Term> EndOf;
@@ -5270,6 +5467,9 @@ class Prover {
   /// For each loop head, how often a pair's bound its widening dropped was
   /// stated again in the visit.
   std::vector<llvm::DenseMap<uint64_t, unsigned>> Dropped;
+  /// For each loop head, how often each fact on elements was lost there.
+  std::vector<llvm::SmallVector<std::pair<SegmentFact, unsigned>, 0>>
+      LostSegments;
   /// In the block being run, the comparison X Kind Y + By each
   /// register holds the value of, 1 where it holds and 0 where not, while its
   /// operands are unchanged.
@@ -5314,8 +5514,8 @@ public:
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
         SlotsUsed(F.Slots.size()), OneAddress(NumRegs), Shifted(NumRegs),
         Entered(F.Blocks.size()), Dropped(F.Blocks.size()),
-        Guessed(F.Blocks.size()), Unrelated(F.Blocks.size()), Sem(Sem),
-        RangeOnly(std::move(RangeOnly)) {
+        LostSegments(F.Blocks.size()), Guessed(F.Blocks.size()),
+        Unrelated(F.Blocks.size()), Sem(Sem), RangeOnly(std::move(RangeOnly)) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
   }
@@ -5353,6 +5553,14 @@ public:
     State St;
     St.Computed.resize(NumRegs + 1);
     St.Computed.set(1, F.NumParams + 1);
+    ReadsElements = llvm::any_of(F.Blocks, [](const Block &B) {
+      return llvm::any_of(B.Insts, [](const Instruction &I) {
+        const auto *A = std::get_if<Assume>(&I);
+        const auto *C = std::get_if<Check>(&I);
+        return (A && std::holds_alternative<Segment>(A->Fact)) ||
+               (C && std::holds_alternative<Segment>(C->Fact));
+      });
+    });
     ReadsBounds = llvm::any_of(F.Blocks, [](const Block &B) {
       return llvm::any_of(B.Insts, [](const Instruction &I) {
         const auto *C = std::get_if<Check>(&I);
@@ -5482,6 +5690,9 @@ private:
 
   static llvm::SmallVector<const Operand *, 4> uses(const Instruction &I) {
     llvm::SmallVector<const Operand *, 4> U;
+    auto ElementUses = [&](const ElementSpan &Of) {
+      U.append({&Of.Array, &Of.Lo, &Of.Hi});
+    };
     auto CondUses = [&](auto &Self, const Cond &C) -> void {
       if (const auto *Cm = std::get_if<Compare>(&C)) {
         U.push_back(&Cm->LHS);
@@ -5506,6 +5717,9 @@ private:
       } else if (const auto *Two = std::get_if<Apart>(&C)) {
         U.push_back(&Two->P);
         U.push_back(&Two->Q);
+      } else if (const auto *All = std::get_if<Segment>(&C)) {
+        ElementUses(All->Of);
+        U.push_back(&All->Bound);
       } else {
         U.push_back(&std::get<Terminated>(C).Pointer);
       }
@@ -5529,9 +5743,12 @@ private:
       for (const Operand &A : X->Args)
         U.push_back(&A);
       if (const auto *Only = std::get_if<OnlyEffects>(&X->Row))
-        for (const Effect &E : Only->Effects)
+        for (const Effect &E : Only->Effects) {
           if (const auto *O = std::get_if<WritesObject>(&E))
             U.push_back(&O->Address);
+          if (const auto *Some = std::get_if<WritesElements>(&E))
+            ElementUses(Some->Of);
+        }
     } else if (const auto *X = std::get_if<Assume>(&I)) {
       CondUses(CondUses, X->Fact);
     } else if (const auto *X = std::get_if<Check>(&I)) {
@@ -5783,6 +6000,7 @@ private:
         if (Rank[P] < Rank[B])
           Entry.push_back(P);
       Dropped[B].clear();
+      LostSegments[B].clear();
       Guessed[B].clear();
       Unrelated[B].clear();
       VariableSteps.erase(B);
@@ -6065,11 +6283,6 @@ private:
     }
     return std::nullopt;
   }
-  /// Base + Shift, as an integer.
-  struct Measured {
-    Term Base;
-    llvm::APInt Shift;
-  };
   /// P's offset or size as Measured units of Unit bytes, where its terms state
   /// it: at most one variable, whose bytes are Unit times a term.
   std::optional<Measured> measured(const State &St, const PointerValue &P,
@@ -6844,6 +7057,10 @@ private:
     EraseIf(S->Cells, [&](const auto &Held) {
       std::optional<unsigned> Base = baseOf(Held.first);
       return Base && Of.count(*Base);
+    });
+    llvm::erase_if(S->Segments, [&](const SegmentFact &G) {
+      return (!G.Array.InSlot && Of.count(G.Array.Base)) || Is(G.Lo.Base) ||
+             Is(G.Hi.Base) || Is(G.Bound.Base);
     });
     for (Facts *M : factSets(*S)) {
       llvm::SmallVector<uint64_t, 8> Gone;
@@ -7939,6 +8156,7 @@ private:
       S->Cells[*P] = I.Result.Id + 1;
     }
     holdsByte(I.Address, I.Type, I.Result);
+    holdsAsElement(I);
   }
   /// The byte at Address is V until a store or a call.
   void holdsByte(const Operand &Address, QualType T, const Operand &V) {
@@ -8163,6 +8381,31 @@ private:
                          std::nullopt});
         continue;
       }
+      if (const auto *Only = std::get_if<WritesElements>(&E)) {
+        const auto *R = std::get_if<Reg>(&Only->Pointer);
+        const auto At = arrayAt(Only->Of.Array, Only->Of.Field);
+        const int64_t End =
+            At ? At->Offset +
+                     int64_t(sizeOfFixed(Ctx, Only->Of.Field->getType()))
+               : 0;
+        decltype(Reach::Where) Where = Target{R ? SlotIn[R->Id] : std::nullopt,
+                                              R ? llvm::ArrayRef(SlotsOf[R->Id])
+                                                : llvm::ArrayRef<unsigned>()};
+        if (At && At->InSlot)
+          Where = CellBytes{Cell{At->Base, Zero, At->Offset, nullptr}, End};
+        else if (At)
+          Where = FieldBytes{
+              FieldPlace{At->Base, At->Offset, nullptr, nullptr, false}, End};
+        Out.push_back(
+            {std::move(Where),
+             {},
+             QualType(
+                 Only->Of.Field->getType()->getArrayElementTypeNoTypeQual(), 0),
+             /*Zeros=*/false,
+             std::nullopt,
+             &Only->Of});
+        continue;
+      }
       const WritesObject &O = std::get<WritesObject>(E);
       const auto *R = std::get_if<Reg>(&O.Address);
       const std::optional<unsigned> Sl = R ? SlotIn[R->Id] : std::nullopt;
@@ -8328,6 +8571,7 @@ private:
   void inst(const Store &I) {
     const Reach E = reachOf(I);
     storedByComparison(I);
+    storesElement(I, E);
     apply(E);
     holdsByte(I.Address, I.Type, I.Value);
     const uint64_t Bytes = sizeOfFixed(Ctx, I.Type);
@@ -8429,8 +8673,15 @@ private:
       S.reset();
   }
   void inst(const Call &I) {
-    for (const Reach &E : reachesOf(I))
+    const llvm::SmallVector<Reach, 2> Reaches = reachesOf(I);
+    ByPost.clear();
+    for (const Reach &E : Reaches)
+      if (E.Only)
+        keepByPost(E, Reaches);
+    for (const Reach &E : Reaches) {
+      writesElements(E);
       apply(E);
+    }
     define(I.Result, {});
     if (const auto *Of =
             dyn_cast_if_present<const Stmt *>(F.Regs[I.Result.Id].Of))
@@ -8481,8 +8732,313 @@ private:
     if (!llvm::is_contained(S->Guarded, Record))
       S->Guarded.push_back(Record);
   }
+  /// The array Field at the address A, where it is a constant way from a slot's
+  /// start or from a pointer variable.
+  std::optional<ArrayPlace> arrayAt(const Operand &A,
+                                    const FieldDecl *Field) const {
+    const auto *R = std::get_if<Reg>(&A);
+    if (!R)
+      return std::nullopt;
+    if (!SlotsOf[R->Id].empty()) {
+      const auto *At = std::get_if<SlotAt>(&Address[R->Id]);
+      if (!At || At->Index != Zero || SlotsOf[R->Id].size() != 1)
+        return std::nullopt;
+      return ArrayPlace{Field, true, SlotsOf[R->Id].front(), At->Offset};
+    }
+    if (const auto *At = std::get_if<FieldAt>(&Address[R->Id]))
+      return ArrayPlace{Field, false, At->Base, At->Offset};
+    const std::optional<Term> Base = term(*R);
+    const auto *Var = Base ? std::get_if<unsigned>(&*Base) : nullptr;
+    if (!Var || *Var == Zero)
+      return std::nullopt;
+    return ArrayPlace{Field, false, *Var, 0};
+  }
+  /// T as a variable that T is a constant step from in St, by the numbered
+  /// terms, conversions and constant steps that made it.
+  Measured rooted(const State &St, const Term &T) const {
+    const llvm::APInt None(ProofBits, 0);
+    Measured At{T, None};
+    for (unsigned Steps = 0; Steps < 8; ++Steps) {
+      const auto *V = std::get_if<unsigned>(&At.Base);
+      if (!V)
+        return {Term(std::get<llvm::APInt>(At.Base) + At.Shift), None};
+      if (*V == Zero)
+        return {Term(At.Shift), None};
+      const unsigned N = numberedAs(St, Term(*V));
+      if (N != *V) {
+        At.Base = N;
+        continue;
+      }
+      if (isName(*V) || !Shifted[*V - 1])
+        break;
+      const llvm::APInt &By = Shifted[*V - 1]->K;
+      const Term From = Shifted[*V - 1]->Source;
+      if (!provesLE(St, Term(*V), From, By) ||
+          !provesLE(St, From, Term(*V), -By))
+        break;
+      At = {From, At.Shift + By};
+    }
+    return At;
+  }
+  std::optional<Measured> rooted(const Operand &O) const {
+    const std::optional<Term> T = term(O);
+    return T ? std::optional(rooted(*S, *T)) : std::nullopt;
+  }
+  /// X - Y <= C in St.
+  bool atMost(const State &St, const Measured &X, const Measured &Y,
+              int64_t C) const {
+    return provesAtMost(St, X.Base, Y.Base,
+                        llvm::APInt(ProofBits, C, /*isSigned=*/true) - X.Shift +
+                            Y.Shift);
+  }
+  static Measured after(const Measured &X, int64_t By) {
+    return {X.Base, X.Shift + llvm::APInt(ProofBits, By, /*isSigned=*/true)};
+  }
+  /// A value that compares as Is with X compares as K with Y in St.
+  bool comparesToo(const State &St, Cmp Is, const Measured &X, Cmp K,
+                   const Measured &Y) const {
+    auto Below = [&](int64_t C) {
+      return Is == Cmp::Lt                    ? atMost(St, X, Y, C + 1)
+             : Is == Cmp::Le || Is == Cmp::Eq ? atMost(St, X, Y, C)
+                                              : false;
+    };
+    auto Above = [&](int64_t C) {
+      return Is == Cmp::Gt                    ? atMost(St, Y, X, C + 1)
+             : Is == Cmp::Ge || Is == Cmp::Eq ? atMost(St, Y, X, C)
+                                              : false;
+    };
+    switch (K) {
+    case Cmp::Lt:
+      return Below(-1);
+    case Cmp::Le:
+      return Below(0);
+    case Cmp::Gt:
+      return Above(-1);
+    case Cmp::Ge:
+      return Above(0);
+    case Cmp::Eq:
+      return Is == Cmp::Eq && Below(0) && Above(0);
+    case Cmp::Ne:
+      return Below(-1) || Above(-1) ||
+             (Is == Cmp::Ne && atMost(St, X, Y, 0) && atMost(St, Y, X, 0));
+    }
+    llvm_unreachable("every comparison is handled");
+  }
+  /// The facts of St show G: its elements are none, or lie in the elements of
+  /// facts that each end where the next one starts or later (Lean's
+  /// SegHolds.join, shrink and empty).
+  bool provesSegment(const State &St, const SegmentFact &G) const {
+    if (atMost(St, G.Hi, G.Lo, -1))
+      return true;
+    llvm::SmallVector<const SegmentFact *, 4> Of;
+    for (const SegmentFact &F : St.Segments)
+      if (F.Array == G.Array &&
+          comparesToo(St, F.Kind, F.Bound, G.Kind, G.Bound))
+        Of.push_back(&F);
+    llvm::SmallVector<bool, 4> Used(Of.size());
+    auto CoversFrom = [&](auto &Self, const Measured &Lo,
+                          unsigned Depth) -> bool {
+      for (unsigned I = 0; I < Of.size(); ++I) {
+        if (Used[I] || !atMost(St, Of[I]->Lo, Lo, 0))
+          continue;
+        if (atMost(St, G.Hi, Of[I]->Hi, 0))
+          return true;
+        if (Depth == MostSegmentsJoined)
+          continue;
+        Used[I] = true;
+        const bool Rest = Self(Self, after(Of[I]->Hi, 1), Depth + 1);
+        Used[I] = false;
+        if (Rest)
+          return true;
+      }
+      return false;
+    };
+    return CoversFrom(CoversFrom, G.Lo, 1);
+  }
+  /// One fact alone shows G.
+  bool showsSegment(const State &St, const SegmentFact &F,
+                    const SegmentFact &G) const {
+    return F.Array == G.Array && atMost(St, F.Lo, G.Lo, 0) &&
+           atMost(St, G.Hi, F.Hi, 0) &&
+           comparesToo(St, F.Kind, F.Bound, G.Kind, G.Bound);
+  }
+  void addSegment(State &St, const SegmentFact &G) {
+    if (atMost(St, G.Hi, G.Lo, -1) ||
+        llvm::any_of(St.Segments, [&](const SegmentFact &F) {
+          return showsSegment(St, F, G);
+        }))
+      return;
+    llvm::erase_if(St.Segments, [&](const SegmentFact &F) {
+      return showsSegment(St, G, F);
+    });
+    if (St.Segments.size() == MostSegments)
+      St.Segments.erase(St.Segments.begin());
+    St.Segments.push_back(G);
+    for (const Measured *M : {&G.Lo, &G.Hi, &G.Bound})
+      if (const auto *V = std::get_if<unsigned>(&M->Base); V && *V != Zero)
+        Tracked.insert(*V);
+  }
+  std::optional<SegmentFact> segmentFact(const Segment &All) const {
+    const std::optional<ArrayPlace> Array = arrayAt(All.Of.Array, All.Of.Field);
+    const std::optional<Measured> Lo = rooted(All.Of.Lo),
+                                  Hi = rooted(All.Of.Hi),
+                                  Bound = rooted(All.Bound);
+    if (!Array || !Lo || !Hi || !Bound)
+      return std::nullopt;
+    return SegmentFact{*Array, *Lo, *Hi, All.Kind, *Bound};
+  }
+  /// What is left of F where the elements from Lo to Hi may change (Lean's
+  /// SegHolds.outside).
+  llvm::SmallVector<SegmentFact, 2> apartFrom(const SegmentFact &F,
+                                              const Measured &Lo,
+                                              const Measured &Hi) const {
+    if (atMost(*S, F.Hi, Lo, -1) || atMost(*S, Hi, F.Lo, -1))
+      return {F};
+    llvm::SmallVector<SegmentFact, 2> Left;
+    if (atMost(*S, Lo, F.Hi, 1)) {
+      Left.push_back(F);
+      Left.back().Hi = after(Lo, -1);
+    }
+    if (atMost(*S, F.Lo, Hi, 1)) {
+      Left.push_back(F);
+      Left.back().Lo = after(Hi, 1);
+    }
+    return Left;
+  }
+  /// G with the element at Index, which has G's property, where that is next to
+  /// G's (Lean's SegHolds.grow_up and grow_down).
+  SegmentFact grownBy(SegmentFact G, const Measured &Index) const {
+    if (atMost(*S, Index, G.Lo, 0) && atMost(*S, G.Lo, Index, 1))
+      G.Lo = Index;
+    else if (atMost(*S, G.Hi, Index, 0) && atMost(*S, Index, G.Hi, 1))
+      G.Hi = Index;
+    return G;
+  }
+  /// E changes no element of the array At (the typed write premise): an element
+  /// has no address of its own, so only a write to the struct reaches one.
+  bool keepsElements(const Reach &E, const ArrayPlace &At) const {
+    if (At.InSlot) {
+      if (!reaches(E, At.Base))
+        return true;
+    } else {
+      const auto *Bytes = std::get_if<CellBytes>(&E.Where);
+      const auto *Whole = std::get_if<WholeSlot>(&E.Where);
+      if ((Bytes || Whole) && (!Escaped[Bytes ? Bytes->At.Slot : Whole->Slot] ||
+                               isParameter(At.Base)))
+        return true;
+    }
+    return !E.Within.isNull() &&
+           !safec::mayHold(Ctx, E.Within, At.Field->getParent());
+  }
+  /// The facts that hold after the call of Reaches where its _Post says of each
+  /// element E lists what the fact does (Lean's SegHolds.call_post).
+  void keepByPost(const Reach &E, llvm::ArrayRef<Reach> Reaches) {
+    const std::optional<ArrayPlace> Array =
+        arrayAt(E.Only->Array, E.Only->Field);
+    const std::optional<Measured> Lo = rooted(E.Only->Lo),
+                                  Hi = rooted(E.Only->Hi);
+    if (!Array || !Lo || !Hi)
+      return;
+    for (const SegmentFact &G : S->Segments)
+      if (G.Array.Field == E.Only->Field &&
+          llvm::all_of(Reaches, [&](const Reach &Other) {
+            return &Other == &E ||
+                   (Other.Only ? Other.Only->Field != E.Only->Field
+                               : keepsElements(Other, G.Array));
+          }))
+        ByPost.push_back({G, {*Array, *Lo, *Hi, G.Kind, G.Bound}});
+  }
+  void writesElements(const Reach &E) {
+    std::vector<SegmentFact> Kept;
+    for (const SegmentFact &F : S->Segments) {
+      if (!E.Only) {
+        if (keepsElements(E, F.Array))
+          Kept.push_back(F);
+        continue;
+      }
+      const std::optional<Measured> Lo = rooted(E.Only->Lo),
+                                    Hi = rooted(E.Only->Hi);
+      if (F.Array.Field != E.Only->Field)
+        Kept.push_back(F);
+      else if (Lo && Hi)
+        llvm::append_range(Kept, apartFrom(F, *Lo, *Hi));
+    }
+    S->Segments = std::move(Kept);
+  }
+  /// The element or field a store writes, and what the store leaves of the
+  /// facts on elements: of an array that may be the one written, those whose
+  /// comparison the value satisfies, or that do not hold the element.
+  void storesElement(const Store &I, const Reach &E) {
+    if (!ReadsElements)
+      return;
+    ByPost.clear();
+    const auto *A = std::get_if<Reg>(&I.Address);
+    const RegInfo *At = A ? &F.Regs[A->Id] : nullptr;
+    if (At && At->Element && !I.Within.isNull() && !I.Within->isVoidType()) {
+      const ElementOf &Of = *At->Element;
+      const std::optional<Measured> Index = rooted(Of.Index),
+                                    V = rooted(I.Value);
+      std::vector<SegmentFact> Kept;
+      for (const SegmentFact &G : S->Segments)
+        if (G.Array.Field != Of.Field ||
+            (V && comparesToo(*S, Cmp::Eq, *V, G.Kind, G.Bound)))
+          Kept.push_back(G);
+        else if (Index)
+          llvm::append_range(Kept, apartFrom(G, *Index, *Index));
+      S->Segments = std::move(Kept);
+      const auto Array = arrayAt(Of.Array, Of.Field);
+      if (!Array || !Index || !V)
+        return;
+      for (SegmentFact G : std::vector<SegmentFact>(S->Segments))
+        if (G.Array == *Array && comparesToo(*S, Cmp::Eq, *V, G.Kind, G.Bound))
+          addSegment(*S, grownBy(std::move(G), *Index));
+      addSegment(*S, {*Array, *Index, *Index, Cmp::Eq, *V});
+      return;
+    }
+    const FieldDecl *Field = At ? At->Field : nullptr;
+    llvm::erase_if(S->Segments, [&](const SegmentFact &G) {
+      const bool Sibling = Field && Field != G.Array.Field &&
+                           !Field->getParent()->isUnion() &&
+                           Field->getParent()->getCanonicalDecl() ==
+                               G.Array.Field->getParent()->getCanonicalDecl();
+      return !Sibling && !keepsElements(E, G.Array);
+    });
+  }
+  /// What the facts on elements say of the one I loads.
+  void holdsAsElement(const Load &I) {
+    const auto *A = std::get_if<Reg>(&I.Address);
+    if (!A || S->Segments.empty() || !F.Regs[A->Id].Element)
+      return;
+    const ElementOf &Of = *F.Regs[A->Id].Element;
+    const std::optional<ArrayPlace> Array = arrayAt(Of.Array, Of.Field);
+    const std::optional<Measured> Index = rooted(Of.Index);
+    const std::optional<Term> V = term(I.Result);
+    if (!Array || !Index || !V)
+      return;
+    for (const SegmentFact &G : std::vector<SegmentFact>(S->Segments)) {
+      if (!(G.Array == *Array) || !atMost(*S, G.Lo, *Index, 0) ||
+          !atMost(*S, *Index, G.Hi, 0))
+        continue;
+      if (!compare(*S, G.Kind, *V, G.Bound.Base, G.Bound.Shift)) {
+        S.reset();
+        return;
+      }
+    }
+  }
   /// A fact other than a comparison that holds here.
   void holds(const Cond &Fact) {
+    if (const auto *All = std::get_if<Segment>(&Fact)) {
+      if (const std::optional<SegmentFact> G = segmentFact(*All)) {
+        addSegment(*S, *G);
+        llvm::erase_if(ByPost, [&](const KeptByPost &K) {
+          if (!provesSegment(*S, K.Written))
+            return false;
+          addSegment(*S, K.Fact);
+          return true;
+        });
+      }
+      return;
+    }
     if (const Compare *C = comparedWhen(Fact)) {
       const Compare &Test = std::get<Compare>(std::get<When>(Fact).Test);
       const std::optional<Term> Result = term(Test.LHS);
@@ -8597,6 +9153,8 @@ private:
     }
     if (I.Why == AssumeSource::TypeRange)
       narrowDefinition(*C);
+    if (I.Why == AssumeSource::LoopInvariant && X && Y)
+      addThresholds({C->Kind, *X, *Y, llvm::APInt(ProofBits, 0)});
     if (X && Y && !compare(*S, C->Kind, *X, *Y))
       S.reset();
     if (I.Why == AssumeSource::TypeRange)
@@ -8880,6 +9438,7 @@ private:
       forget(Defined);
     }
     Pending.clear();
+    ByPost.clear();
     ComparedBy.clear();
     CombinedOf.clear();
     for (const Instruction &I : F.Blocks[B].Insts) {
@@ -9253,6 +9812,9 @@ private:
         Add(Z.Result);
         AddTerm(End);
       }
+      for (const SegmentFact &G : A->Segments)
+        for (const Measured *M : {&G.Lo, &G.Hi, &G.Bound})
+          AddTerm(M->Base);
     }
     while (!Work.empty()) {
       unsigned V = Work.pop_back_val();
@@ -10576,7 +11138,88 @@ private:
       le(J, G.X, G.Y, G.By);
     }
     boundProducts(J, B);
+    joinSegments(J, B, Arms, Phis);
     return J;
+  }
+  /// The facts on elements that each arm shows, where a value that an arm's
+  /// fact names may be what the arm gives one of B's names. A loop head takes
+  /// back one it lost at most MaxRestated times, so that its visits end.
+  void joinSegments(State &J, unsigned B, llvm::ArrayRef<const State *> Arms,
+                    llvm::ArrayRef<Phi> Phis) {
+    if (!ReadsElements)
+      return;
+    auto Stays = [&](const Term &T) {
+      const auto *V = std::get_if<unsigned>(&T);
+      return !V || (!boundToNameOf(B, *V) && current(J, *V));
+    };
+    auto In = [&](unsigned I, const Measured &M) -> Measured {
+      const auto *P = llvm::find_if(
+          Phis, [&](const Phi &P) { return Term(P.Name) == M.Base; });
+      if (P == Phis.end())
+        return M;
+      Measured Is = rooted(*Arms[I], P->Held[I]);
+      Is.Shift += P->Shift[I] + M.Shift;
+      return Is;
+    };
+    auto As = [&](unsigned I, const Measured &M) {
+      llvm::SmallVector<Measured, 3> Out;
+      if (Stays(M.Base))
+        Out.push_back(M);
+      const auto *K = std::get_if<llvm::APInt>(&M.Base);
+      for (const Phi &P : Phis) {
+        const Measured Held = rooted(*Arms[I], P.Held[I]);
+        const auto *HeldK = std::get_if<llvm::APInt>(&Held.Base);
+        const llvm::APInt Past = M.Shift - Held.Shift - P.Shift[I];
+        if (K && HeldK)
+          Out.push_back({Term(P.Name), *K - *HeldK + Past});
+        else if (!K && Held.Base == M.Base)
+          Out.push_back({Term(P.Name), Past});
+      }
+      return Out;
+    };
+    std::vector<SegmentFact> Tried;
+    for (unsigned I = 0; I < Arms.size(); ++I)
+      for (const SegmentFact &G : Arms[I]->Segments) {
+        if (!G.Array.InSlot && !Stays(Term(G.Array.Base)))
+          continue;
+        for (const Measured &Lo : As(I, G.Lo))
+          for (const Measured &Hi : As(I, G.Hi))
+            for (const Measured &Bound : As(I, G.Bound)) {
+              const SegmentFact Is{G.Array, Lo, Hi, G.Kind, Bound};
+              if (Tried.size() == MostSegmentsTried ||
+                  llvm::is_contained(Tried, Is))
+                continue;
+              Tried.push_back(Is);
+              if (llvm::all_of(
+                      llvm::seq<unsigned>(0, Arms.size()), [&](unsigned A) {
+                        return provesSegment(*Arms[A], {Is.Array, In(A, Is.Lo),
+                                                        In(A, Is.Hi), Is.Kind,
+                                                        In(A, Is.Bound)});
+                      }))
+                addSegment(J, Is);
+            }
+      }
+    if (!LoopHead[B])
+      return;
+    auto Losses = [&](const SegmentFact &G) -> unsigned & {
+      auto It = llvm::find_if(LostSegments[B],
+                              [&](const auto &L) { return L.first == G; });
+      if (It == LostSegments[B].end()) {
+        LostSegments[B].push_back({G, 0});
+        It = std::prev(LostSegments[B].end());
+      }
+      return It->second;
+    };
+    if (this->In[B])
+      for (const SegmentFact &G : this->In[B]->Segments)
+        if (!llvm::is_contained(J.Segments, G))
+          ++Losses(G);
+    llvm::erase_if(J.Segments, [&](const SegmentFact &G) {
+      if (this->In[B] && llvm::is_contained(this->In[B]->Segments, G))
+        return false;
+      return LostSegments[B].size() >= MostSegmentsTried ||
+             Losses(G) > MaxRestated;
+    });
   }
 
   /// A value that every arm of N's join holds and that M is, in Units, of each
@@ -12323,6 +12966,10 @@ private:
     if (const auto *T = std::get_if<Terminated>(&C))
       return S && (terminatedByCall(*S, T->Pointer) ||
                    endsAtHeldZero(T->Pointer) || endsAtZero(T->Pointer));
+    if (const auto *All = std::get_if<Segment>(&C)) {
+      const std::optional<SegmentFact> G = S ? segmentFact(*All) : std::nullopt;
+      return G && provesSegment(*S, *G);
+    }
     const Compare &Cm = std::get<Compare>(C);
     std::optional<Term> X = term(Cm.LHS), Y = term(Cm.RHS);
     if (!X || !Y || !S)
@@ -12742,6 +13389,22 @@ private:
           From.CallZeros.find({Z.Origin, Z.Kind, std::get<unsigned>(*Result)});
       return It != From.CallZeros.end() && It->second == End;
     }
+    bool impliesSegment(const SegmentFact &G) {
+      auto Now = [&](const Measured &M) -> std::optional<Measured> {
+        const std::optional<Linear> L = given(M.Base);
+        std::optional<Measured> Is = L ? asMeasured(*L) : std::nullopt;
+        if (!Is)
+          return std::nullopt;
+        Measured Root = Of.rooted(From, Is->Base);
+        Root.Shift += Is->Shift + M.Shift;
+        return Root;
+      };
+      const std::optional<Measured> Lo = Now(G.Lo), Hi = Now(G.Hi),
+                                    Bound = Now(G.Bound);
+      return (G.Array.InSlot || !changes(Term(G.Array.Base))) && Lo && Hi &&
+             Bound &&
+             Of.provesSegment(From, {G.Array, *Lo, *Hi, G.Kind, *Bound});
+    }
     bool impliesCell(const Place &At, const Term &T) {
       const std::optional<Place> P = place(At);
       const std::optional<Term> Is = asTerm(given(T));
@@ -12784,6 +13447,9 @@ private:
                           [&](const auto &Z) {
                             return impliesZero(Z.first, Z.second);
                           }) &&
+             llvm::all_of(
+                 To->Segments,
+                 [&](const SegmentFact &G) { return impliesSegment(G); }) &&
              Same(From.Bytes, To->Bytes) && Same(From.SizedBy, To->SizedBy) &&
              llvm::all_of(To->Guarded,
                           [&](const GuardedLE &G) {
@@ -12931,7 +13597,8 @@ static std::vector<HardOperations> hardIndexes(const Function &F,
 bool clang::safec::core::isContract(CheckKind K) {
   return K == CheckKind::Pre || K == CheckKind::Post ||
          K == CheckKind::InvWrite || K == CheckKind::InvInit ||
-         K == CheckKind::LoopInv || K == CheckKind::Restrict;
+         K == CheckKind::LoopInv || K == CheckKind::Restrict ||
+         K == CheckKind::Writes;
 }
 
 bool clang::safec::core::hasContractCheck(const Function &F) {
@@ -12950,7 +13617,8 @@ StringRef clang::safec::core::name(CheckKind K) {
       "bounds-check", "flex-count",   "ctype",
       "term-step",    "term-assign",  "term-from-indexable",
       "pre",          "post",         "inv-write",
-      "inv-init",     "loop-inv",     "restrict"};
+      "inv-init",     "loop-inv",     "restrict",
+      "writes"};
   return Names[static_cast<unsigned>(K)];
 }
 

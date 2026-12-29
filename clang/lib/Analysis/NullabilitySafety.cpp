@@ -1442,7 +1442,8 @@ static WrittenTypes callWrite(const CallExpr *CE, ASTContext &Ctx,
   llvm::SmallVector<QualType, 2> Written;
   for (const safec::CallEffect &E : *Row) {
     QualType Pointee =
-        safec::writtenPointee(ignoreBoundsSafetyWrappers(E.Pointer));
+        E.Range ? E.Range->At->getType().getUnqualifiedType()
+                : safec::writtenPointee(ignoreBoundsSafetyWrappers(E.Pointer));
     if (Pointee.isNull())
       return std::nullopt;
     Written.push_back(Pointee);

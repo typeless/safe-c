@@ -113,8 +113,23 @@ struct Apart {
   Operand P, Q;
 };
 
+/// The elements at the indexes Lo to Hi of the array Field, at the address
+/// Array: none where Lo is above Hi, and none at an index the array lacks.
+struct ElementSpan {
+  const FieldDecl *Field;
+  Operand Array;
+  Operand Lo, Hi;
+};
+
+/// Each element of Of compares as Kind with Bound (Lean's SegHolds).
+struct Segment {
+  ElementSpan Of;
+  Cmp Kind;
+  Operand Bound;
+};
+
 using Cond = std::variant<Compare, InBounds, HasRoom, NotBelow, Terminated,
-                          When, Apart, NoWrap>;
+                          When, Apart, NoWrap, Segment>;
 
 /// The obligation a check stands for.
 enum class CheckKind {
@@ -136,6 +151,7 @@ enum class CheckKind {
   InvInit,
   LoopInv,
   Restrict,
+  Writes,
 };
 
 /// Why an assume may be believed.
@@ -267,7 +283,13 @@ struct WritesObject {
   Operand Address;
   ObjectWrite When;
 };
-using Effect = std::variant<WritesTarget, WritesObject>;
+/// An effect: the elements Of may change, and nothing else that Pointer points
+/// to (Lean's SegWrites).
+struct WritesElements {
+  Operand Pointer;
+  ElementSpan Of;
+};
+using Effect = std::variant<WritesTarget, WritesObject, WritesElements>;
 
 /// The effect row of a call, besides the callee's own state (Lean's Row): only
 /// Effects, believed for Why; or any memory a pointer can reach, but no store
@@ -361,13 +383,24 @@ struct Slot {
   std::variant<FixedSize, ComputedSize> Size;
 };
 
+/// Where the address of an element comes from: the element at Index of the
+/// array Field, at the address Array.
+struct ElementOf {
+  const FieldDecl *Field;
+  Operand Array;
+  Operand Index;
+};
+
 /// A register: the source it computes, and, when it is the address of a
-/// field, the struct the field is a member of and whether an _Invariant of
-/// that struct names the field.
+/// field, that field, the struct it is a member of and whether an _Invariant of
+/// that struct names it. Element is set where the register is the address of an
+/// element of an array that an _Invariant bounds with 'f[]'.
 struct RegInfo {
   Source Of;
   const RecordDecl *Parent = nullptr;
   bool Invariant = false;
+  const FieldDecl *Field = nullptr;
+  std::optional<ElementOf> Element = std::nullopt;
 };
 
 /// A function or block body. Registers 0 to NumParams - 1 hold the arguments
@@ -405,7 +438,8 @@ struct Verdict {
 };
 
 /// K is checked at compile time only: a contract's kind (_Pre, _Post, a
-/// struct's _Invariant, a loop's), or what 'restrict' says of a call.
+/// range of a _Writes, a struct's _Invariant, a loop's), or what 'restrict'
+/// says of a call.
 bool isContract(CheckKind K);
 
 /// Whether some check in F is a contract's.

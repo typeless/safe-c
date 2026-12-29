@@ -70,6 +70,9 @@ bool checkSafeCTerminatedBuiltin(Sema &S, CallExpr *TheCall);
 /// ...), the _Writes and _WritesZero contract atoms: each p is a pointer.
 /// Returns true on error.
 bool checkSafeCWritesBuiltin(Sema &S, CallExpr *TheCall);
+/// Sema for __builtin_safec_range(lo, hi), the index 'lo ... hi' of a contract:
+/// both are integers. Returns true on error.
+bool checkSafeCRangeBuiltin(Sema &S, CallExpr *TheCall);
 
 /// A library function with no safe use: an error that says what to use.
 class FunctionDecl;
