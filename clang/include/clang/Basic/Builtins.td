@@ -5099,6 +5099,12 @@ def BuiltinSafeCWritesZero : Builtin {
   let Prototype = "int(...)";
 }
 
+def BuiltinSafeCRange : Builtin {
+  let Spellings = ["__builtin_safec_range"];
+  let Attributes = [NoThrow, Const, CustomTypeChecking];
+  let Prototype = "int(...)";
+}
+
 def BuiltinFunctionStart : Builtin {
   let Spellings = ["__builtin_function_start"];
   let Attributes = [NoThrow, Const, CustomTypeChecking, Constexpr];

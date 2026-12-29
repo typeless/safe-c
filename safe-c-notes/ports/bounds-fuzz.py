@@ -29,7 +29,7 @@ CLANG = os.environ.get("CLANG", str(HERE / "../../build.noindex/bin/clang"))
 FUNCTIONS = 40
 INPUTS = 40
 CONTRACTS = 8
-ACCESS = re.compile(r"^(if|while|_Invariant|for|\{|\*|x \+?=|s =|set|[pqtbeahzuv]\[|[epqt]->).*;$")
+ACCESS = re.compile(r"^(if|while|_Invariant|for|\{|\*|x \+?=|s =|set|clear|lift|spoil|turn|[pqtbeahzuv]\[|[epqst]->).*;$")
 
 Shape = collections.namedtuple(
     "Shape", "declarations setup rules parameters arguments",
@@ -1271,6 +1271,75 @@ char *__indexable p = w, *__indexable q = w;""", {
 
 
 
+SHAPES["segments"] = Shape("""struct S { int n, top, a[6], b[6]; } _Invariant(
+    0 <= n && n <= 5 && 0 <= top && top <= 5 && 0 <= a[] && a[] <= 9 && 0 <= b[] && b[] <= 9);
+static struct S one = {2, 4, {0, 1, 2, 3, 9, 9}, {9, 9}}, two = {5, 1, {9, 8, 1}, {0}};
+static void clear(struct S *s, int lo, int hi, int m) _Pre(0 <= lo && hi <= 5 && 1 <= m)
+    _Post(s->a[lo ... hi] < m) _Writes(s->a[lo ... hi]) {
+  for (int i = lo; i <= hi; i++) {
+    _Invariant(lo <= i && s->a[lo ... i - 1] < m);
+    s->a[i] = 0;
+  }
+}
+static void lift(struct S *s, int hi, int h) _Pre(hi <= 5 && 0 <= h && h <= 9)
+    _Post(s->a[1 ... hi] >= h) _Writes(s->a[1 ... hi]) {
+  for (int i = hi; i >= 1; i--) {
+    _Invariant(i <= hi && h <= s->a[i + 1 ... hi]);
+    s->a[i] = 9;
+  }
+}
+static void spoil(struct S *s, int lo, int hi) _Pre(0 <= lo && hi <= 5) _Writes(s->a[lo ... hi]) {
+  for (int i = lo; i <= hi; i++) s->a[i] = 9;
+}
+static void turn(struct S *s, int m) _Pre(1 <= s->n && s->a[1 ... s->n] < m)
+    _Post(s->a[1 ... s->n] < m) _Writes(s->a[1 ... s->n]) {
+  int v = s->a[1];
+  s->a[1] = s->a[s->n];
+  s->a[s->n] = v;
+}
+static void other(struct S *s) _Writes(s) { s->b[1] = 9; }
+static void set(int *p, int v) _Writes(p) { *p = v; }""", """int m = {size}, h = {k}, i = {k}, j = input(), z = 0;
+char *t = resize(m);
+if (!t || {o}->n < 1) return;
+struct S c = {3, 3, {9, 1, 1, 1, 9, 9}, {0}};""", {
+    "size": ["2", "4", "7", "9"],
+    "k": ["0", "1", "1", "2", "4", "5"],
+    "o": ["s", "s", "s", "q"],
+    "p": ["s", "s", "q", "(&c)"],
+    "x": ["i", "i", "j", "{k}", "{o}->n", "{o}->top", "{o}->n + 1", "i + 1"],
+    "end": ["{o}->n", "{o}->n", "{o}->top", "5", "{k}", "i", "i - 1"],
+    "v": ["0", "1", "9", "{o}->a[{k}]", "m - 1", "h"],
+    "body": ["{fill}\n" + "{stmt}\n" * n for n in (3, 4, 5, 6)],
+    "fill": ["clear({p}, {k}, 5, m);", "clear(s, 1, s->n, m);", "clear(s, s->top, 5, m);",
+             "clear(s, 1, s->n, m); clear(s, s->top, 5, m);",
+             "for (i = 0; i < 5 && ++fuel < 40; i++) { _Invariant(0 <= i && s->a[1 ... i] < m); s->a[i + 1] = i < m ? i : 0; }",
+             "for (s->n = 0, i = 0; i < 5 && ++fuel < 40; i++) { _Invariant(s->a[1 ... s->n] < m); "
+             "if (((i ^ h) & 1) && s->n < 5) s->a[++s->n] = 0; }",
+             "if (h >= 0) lift(s, 5, h);"],
+    "assign": ["{put}", "{put}", "{put}", "{put}", "{fill}"],
+    "put": ["i = {k};", "i++;", "i--;", "j = {k};", "{o}->n = {k};", "{o}->top = {k};",
+            "if ({o#1}->n < 5) {o#1}->n++;", "if ({o#1}->n > 0) {o#1}->n--;",
+            "if ({o#1}->n < 5) {o#1}->a[++{o#1}->n] = {small};", "if ({o#1}->top > 0) {o#1}->a[--{o#1}->top] = {small};",
+            "if ({x#1} >= 0 && {x#1} <= 5) {o}->a[{x#1}] = {small};", "if ({x#1} >= 0 && {x#1} <= 5) {o}->a[{x#1}]++;",
+            "if ({x#1} >= 0 && {x#1} <= 5 && {v#1} >= 0 && {v#1} <= 9) {p}->a[{x#1}] = {v#1};",
+            "{o}->a[{k}] = {small};", "{o}->b[{k}] = 9;",
+            "spoil({p}, {k}, {o}->n);", "spoil({p}, {k}, {k});", "if ({o#1}->n < 5) spoil({o#1}, {o#1}->n + 1, 5);",
+            "if ({o#1}->n >= 1) turn({o#1}, m);", "other({p});", "set(&z, 9);", "touch(&z);", "*{o} = *{o};", "c = *{o};", "*{o} = c;"],
+    "small": ["0", "0", "1", "9", "{o}->a[{k}]"],
+    "cond": ["go(0)", "(h ^ i) & 1", "(j & 2) == 0", "i < {k}", "{o}->n < {o}->top", "{o}->a[{k}] < m", "{o}->n >= {k}"],
+    "access": ["t[{p}->a[{k}]] = 1;", "t[s->a[{k}]] = 1;", "if (s->n >= 1) t[s->a[s->n]] = 1;", "t[s->a[s->top]] = 1;",
+               "if ({x#1} >= {k} && {x#1} <= {end}) if ({x#1} >= 0 && {x#1} <= 5) t[{o}->a[{x#1}]] = 1;",
+               "if ({x#1} >= {k} && {x#1} <= {end}) if ({x#1} >= 0 && {x#1} <= 5) { {put} t[{o}->a[{x#1}]] = 1; }",
+               "for (i = {k}; i <= {o#1}->n && ++fuel < 40; i++) { t[{o#1}->a[i]] = 1; {put} }",
+               "for (i = {o#1}->top; i <= 5 && ++fuel < 40; i++) { {put} if (i >= 0 && i <= 5) t[{o#1}->a[i]] = 1; }",
+               "for (i = {k}; i <= s->n && ++fuel < 40; i++) { _Invariant(0 <= i && s->a[1 ... s->n] < m); {put} t[s->a[1]] = 1; }",
+               "while (s->n >= 2 && s->top > 0 && ++fuel < 40) { _Invariant(s->a[1 ... s->n] < m && s->a[s->top ... 5] < m); "
+               "j = s->a[1]; s->a[1] = s->a[s->n--]; {put} t[j] = 1; s->a[--s->top] = j; t[s->a[s->top]] = 1; }",
+               "if ({x#1} >= 1 && {x#1} <= {end}) if ({x#1} <= 5 && {o#1}->a[{x#1}] - h < m) t[{o#1}->a[{x#1}] - h] = 1;",
+               "if ({x#1} >= 1 && {x#1} <= 5 && s->a[{x#1}] - h < m) { {put} t[s->a[{x#1}] - h] = 1; }"],
+}, "struct S *s, struct S *q", "&one, go(0) ? &one : &two")
+
+
 def expand(text, rules, rng, depth=0):
     chosen = {}
 
@@ -1338,7 +1407,7 @@ def test(name, text, work, sdk, contracts=CONTRACTS):
     built = run(common + ["-ferror-limit=0", "-g", source,
                           str(work / "runtime.o"), "-o", binary], 300)
     errors = [e for e in built.stderr.split("\n") if " error: " in e]
-    if errors and all(e.endswith("[SC0053]") or "'set" in e for e in errors):
+    if errors and all(e.endswith("[SC0053]") or "requires of every caller" in e for e in errors):
         less = without(text, rejected_lines(built.stderr, source))
         if contracts == 0 or less == text:
             return Result([], 0, 0, 0), text

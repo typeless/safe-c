@@ -129,3 +129,25 @@ int trusted(unsigned i) {
   }
   return a[i];
 }
+
+struct slots {
+  int len;
+  int a[573];
+} _Invariant(0 <= len);
+int odd(int n) _Writes();
+int stated_bound_after_loop(struct slots *s, int n) _Pre(3 < n) {
+  int last = -1, count = 0, top = 573;
+  for (int i = 0; i < n; i++)
+    if (odd(i)) {
+      ++count;
+      last = i;
+    }
+  s->len = count;
+  while (s->len > 0 && top > 2) {
+    _Invariant(0 < top);
+    s->len--;
+    top -= 2;
+  }
+  s->a[--top] = 1;
+  return last;
+}

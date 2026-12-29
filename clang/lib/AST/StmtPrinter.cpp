@@ -26,6 +26,7 @@
 #include "clang/AST/ExprOpenMP.h"
 #include "clang/AST/NestedNameSpecifier.h"
 #include "clang/AST/OpenMPClause.h"
+#include "clang/AST/SafeCTypes.h"
 #include "clang/AST/PrettyPrinter.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
@@ -1791,7 +1792,14 @@ void StmtPrinter::VisitGenericSelectionExpr(GenericSelectionExpr *Node) {
 void StmtPrinter::VisitArraySubscriptExpr(ArraySubscriptExpr *Node) {
   PrintExpr(Node->getLHS());
   OS << "[";
-  PrintExpr(Node->getRHS());
+  if (safec::elementRange(Node)) {
+    auto *Range = cast<CallExpr>(Node->getIdx()->IgnoreParenImpCasts());
+    PrintExpr(Range->getArg(0));
+    OS << " ... ";
+    PrintExpr(Range->getArg(1));
+  } else {
+    PrintExpr(Node->getRHS());
+  }
   OS << "]";
 }
 

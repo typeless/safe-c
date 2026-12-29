@@ -208,13 +208,35 @@ const FunctionProtoType *contractType(const CallExpr *CE);
 bool isWritesAtom(const Expr *E);
 /// Whether FPT's contract has a _Writes, and none that names anything.
 bool writesNothing(const FunctionProtoType *FPT);
+/// The elements 'a[lo ... hi]' of a contract: those of Array, as At writes it,
+/// from the index Lo to the index Hi.
+struct ElementRange {
+  const ArraySubscriptExpr *At;
+  const Expr *Array;
+  const Expr *Lo, *Hi;
+};
+/// The range of elements E is, if it is one.
+std::optional<ElementRange> elementRange(const Expr *E);
+/// The field and the pointer parameter of a range written 'p->f[lo ... hi]' or
+/// an element written 'p->f[i]': its array and the parameter it starts from.
+/// Functions of one type share its contract, which names the parameters of one
+/// of them, so a parameter counts by its position.
+struct ParamField {
+  const ParmVarDecl *Param;
+  const FieldDecl *Field;
+  bool operator==(const ParamField &O) const;
+};
+std::optional<ParamField> elementOfParam(const Expr *E);
+
 /// One effect of a call: it may write what Pointer points to, with nothing but
 /// zeros where Zeros says so. Pointer is the call's argument at the index
-/// Argument, or a global or a globalObject its contract names.
+/// Argument, or a global or a globalObject its contract names. With Range, it
+/// may write only those elements of a field of what Pointer points to.
 struct CallEffect {
   const Expr *Pointer;
   std::optional<unsigned> Argument;
   bool Zeros;
+  std::optional<ElementRange> Range = std::nullopt;
 };
 /// The effects of CE besides those on the callee's own state, as the _Writes of
 /// FPT's contract say, null pointer constants left out: nullopt, any effect,

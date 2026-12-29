@@ -3939,6 +3939,9 @@ private:
   /// function's result.
   bool SafeCContractResult = false;
   bool SafeCInvariantCondition = false;
+  /// Safe C: inside the condition of a '_Pre', '_Post' or '_Invariant', where
+  /// 'a[lo ... hi]' names a range of elements.
+  bool SafeCCondition = false;
 
   // C++ type trait keywords that can be reverted to identifiers and still be
   // used as type traits.

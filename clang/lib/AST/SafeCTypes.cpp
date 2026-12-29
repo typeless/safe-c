@@ -776,6 +776,37 @@ bool isWritesAtom(const Expr *E) {
           Atom->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero);
 }
 
+std::optional<ElementRange> elementRange(const Expr *E) {
+  const auto *ASE = dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts());
+  const auto *Index =
+      ASE ? dyn_cast<CallExpr>(ASE->getIdx()->IgnoreParenImpCasts()) : nullptr;
+  if (!Index || Index->getBuiltinCallee() != Builtin::BI__builtin_safec_range)
+    return std::nullopt;
+  return ElementRange{ASE, ASE->getBase()->IgnoreParenImpCasts(),
+                      Index->getArg(0), Index->getArg(1)};
+}
+
+bool ParamField::operator==(const ParamField &O) const {
+  return Param->getFunctionScopeIndex() == O.Param->getFunctionScopeIndex() &&
+         Field == O.Field;
+}
+
+std::optional<ParamField> elementOfParam(const Expr *E) {
+  const auto *ASE = dyn_cast<ArraySubscriptExpr>(E->IgnoreParenImpCasts());
+  const auto *ME =
+      ASE ? dyn_cast<MemberExpr>(ASE->getBase()->IgnoreParenImpCasts())
+          : nullptr;
+  const auto *DRE =
+      ME && ME->isArrow()
+          ? dyn_cast<DeclRefExpr>(ME->getBase()->IgnoreParenImpCasts())
+          : nullptr;
+  const auto *Param = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+  const auto *Field = ME ? dyn_cast<FieldDecl>(ME->getMemberDecl()) : nullptr;
+  if (!Param || !Field || !Field->getType()->isArrayType())
+    return std::nullopt;
+  return ParamField{Param, Field->getCanonicalDecl()};
+}
+
 /// Calls Read with each _Writes of FPT's contract.
 static void forEachWrites(const FunctionProtoType *FPT,
                           llvm::function_ref<void(const CallExpr *)> Read) {
@@ -860,6 +891,16 @@ callEffects(const CallExpr *CE, const FunctionProtoType *FPT, ASTContext &Ctx) {
     const bool Zeros =
         Writes->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero;
     for (const Expr *P : Writes->arguments()) {
+      const std::optional<ElementRange> Range = elementRange(P);
+      if (const auto Of = Range ? elementOfParam(P) : std::nullopt) {
+        const unsigned I = Of->Param->getFunctionScopeIndex();
+        if (I >= CE->getNumArgs()) {
+          Readable = false;
+          return;
+        }
+        Effects.push_back({CE->getArg(I), I, Zeros, Range});
+        continue;
+      }
       const auto *DRE = dyn_cast<DeclRefExpr>(P->IgnoreParenImpCasts());
       if (const auto *Global =
               DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
