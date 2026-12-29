@@ -4701,6 +4701,11 @@ constexpr unsigned SaidSteps = 3;
 constexpr unsigned MostSaid = 64;
 /// LinearBudget for a condition that a join keeps.
 constexpr unsigned JoinSteps = 3;
+/// The most conditions a function's joins try to keep for its contracts.
+constexpr unsigned MostWanted = 64;
+/// The most times the states are found again for conditions the contracts
+/// turned out to want.
+constexpr unsigned WantedRounds = 4;
 /// The most ways to name a condition's values that a join tries.
 constexpr unsigned MostNamings = 16;
 /// How many forms a search takes before it is worth looking up.
@@ -5223,6 +5228,16 @@ struct Shown {
 /// (Ne) or is 0 (Eq), or none where no state has it so.
 using WhereSets = std::map<std::pair<unsigned, Cmp>, std::optional<Shown>>;
 
+/// A pointer's offset is the variable Base, plus C, plus a multiple of K
+/// (Lean's Stride).
+struct Stride {
+  unsigned Base;
+  llvm::APInt C, K;
+  bool operator==(const Stride &O) const {
+    return Base == O.Base && C == O.C && K == O.K;
+  }
+};
+
 /// What the prover knows where a block is reached: the operand each held cell
 /// of a non-escaped slot holds, the facts, the registers a test against 0
 /// shows not 0 (c9's non-null pointers, and integers: Lean's Cond.ne r 0),
@@ -5244,12 +5259,15 @@ struct State {
   WhereSets Where;
   /// What is known of the elements of arrays, in no order.
   std::vector<SegmentFact> Segments;
+  /// By the name of the offset.
+  std::map<unsigned, Stride> Strides;
   /// The registers computed on each way here.
   llvm::BitVector Computed;
   /// The facts alone, at the same place.
   State facts() const {
     State Of;
     Of.Bounds = Bounds;
+    Of.Strides = Strides;
     Of.Computed = Computed;
     return Of;
   }
@@ -5257,7 +5275,7 @@ struct State {
     return Cells == O.Cells && Bounds == O.Bounds && NotZero == O.NotZero &&
            Fits == O.Fits && CallZeros == O.CallZeros && SizedBy == O.SizedBy &&
            Guarded == O.Guarded && GuardedFits == O.GuardedFits &&
-           Bytes == O.Bytes && Where == O.Where &&
+           Bytes == O.Bytes && Where == O.Where && Strides == O.Strides &&
            Segments.size() == O.Segments.size() &&
            llvm::all_of(Segments,
                         [&](const SegmentFact &F) {
@@ -5398,6 +5416,7 @@ class Prover {
   };
   llvm::SmallVector<Shift, 4> Pending;
   std::map<std::pair<unsigned, Measure>, unsigned> MeasureIds;
+  llvm::DenseMap<unsigned, Measure> MeasureKinds;
   /// The place each block's name is what the block's cell there holds, and the
   /// name each measure is of.
   std::map<unsigned, Place> PlaceOf;
@@ -5470,6 +5489,19 @@ class Prover {
   /// For each loop head, how often each fact on elements was lost there.
   std::vector<llvm::SmallVector<std::pair<SegmentFact, unsigned>, 0>>
       LostSegments;
+  /// For each loop head, the offsets that had a stride and did not keep it.
+  std::vector<llvm::DenseSet<unsigned>> LostStrides;
+  /// The bounds of an offset with a stride that a widening at a loop head took
+  /// from its join once instead of the next threshold, since the head was
+  /// entered, as they rose by less than the stride: no step did that, but a
+  /// stride that lowered the bound at the entry below the one that the loop's
+  /// test states.
+  std::vector<llvm::DenseSet<uint64_t>> StrideRaised;
+  /// A join added to LostStrides: its loop is run again from its entry, so that
+  /// the wrong guess leaves nothing behind.
+  bool StrideFailed = false;
+  /// What each offset's last stride counted from.
+  llvm::DenseMap<unsigned, unsigned> StrideBase;
   /// In the block being run, the comparison X Kind Y + By each
   /// register holds the value of, 1 where it holds and 0 where not, while its
   /// operands are unchanged.
@@ -5492,6 +5524,9 @@ class Prover {
   };
   llvm::DenseMap<unsigned, Combined> CombinedOf;
   llvm::DenseMap<const Check *, Outcome> Outcomes;
+  /// The sizes that a join found equal to another arm's: its later visits ask
+  /// for that again.
+  llvm::SmallDenseSet<unsigned, 2> JoinedSizes;
   /// The most bytes a load or a store of a held cell or field had.
   int64_t WidestHeld = 0;
   const Sema &Sem;
@@ -5514,7 +5549,8 @@ public:
         SlotsLiveIn(F.Blocks.size(), llvm::BitVector(F.Slots.size())),
         SlotsUsed(F.Slots.size()), OneAddress(NumRegs), Shifted(NumRegs),
         Entered(F.Blocks.size()), Dropped(F.Blocks.size()),
-        LostSegments(F.Blocks.size()), Guessed(F.Blocks.size()),
+        LostSegments(F.Blocks.size()), LostStrides(F.Blocks.size()),
+        StrideRaised(F.Blocks.size()), Guessed(F.Blocks.size()),
         Unrelated(F.Blocks.size()), Sem(Sem), RangeOnly(std::move(RangeOnly)) {
     for (unsigned R = 0; R < F.NumParams && R < NumRegs; ++R)
       DefinedIn[R] = 0;
@@ -5955,7 +5991,7 @@ private:
 
   bool fixpoint(const std::vector<unsigned> &Order,
                 const std::vector<unsigned> &Rank) {
-    const unsigned Budget = MaxSweeps * Order.size();
+    const unsigned Budget = 2 * MaxSweeps * Order.size();
     unsigned Runs = 0;
     std::vector<unsigned> Enclosing(F.Blocks.size(), ~0u);
     Reducible = true;
@@ -5999,12 +6035,17 @@ private:
       for (unsigned P : Preds[B])
         if (Rank[P] < Rank[B])
           Entry.push_back(P);
-      Dropped[B].clear();
-      LostSegments[B].clear();
-      Guessed[B].clear();
-      Unrelated[B].clear();
-      VariableSteps.erase(B);
-      std::optional<State> I = join(B, Entry);
+      auto Enter = [&] {
+        Dropped[B].clear();
+        LostSegments[B].clear();
+        StrideRaised[B].clear();
+        Guessed[B].clear();
+        Unrelated[B].clear();
+        VariableSteps.erase(B);
+        return join(B, Entry);
+      };
+      std::optional<State> I = Enter();
+      const unsigned RunsBefore = Runs;
       bool NamesMoved = false;
       for (unsigned VisitChanges = 0;;) {
         if (I != In[B]) {
@@ -6019,7 +6060,15 @@ private:
           if (!Self(Self, M))
             return false;
         NewlyNamed.clear();
+        StrideFailed = false;
         I = join(B, Preds[B]);
+        if (StrideFailed) {
+          Entered[B].clear();
+          Runs = RunsBefore;
+          I = Enter();
+          VisitChanges = 0;
+          continue;
+        }
         if (I && In[B] && VisitChanges >= 2)
           I = widenAt(B, *In[B], std::move(*I));
         bool Moved = std::exchange(NameValuesChanged, false);
@@ -6030,10 +6079,15 @@ private:
         }
       }
     };
-    if (Reducible)
-      for (unsigned B : Outermost)
-        if (!Settle(Settle, B))
-          break;
+    auto SettleAll = [&] {
+      Runs = 0;
+      if (Reducible)
+        for (unsigned B : Outermost)
+          if (!Settle(Settle, B))
+            break;
+    };
+    SettleAll();
+    unsigned Rounds = 0;
     for (unsigned Sweep = 0;; ++Sweep) {
       if (Sweep == MaxSweeps)
         return false;
@@ -6052,8 +6106,12 @@ private:
         Changed |= runBlock(B);
       }
       Changed |= std::exchange(NameValuesChanged, false);
-      if (!Changed)
+      if (Changed)
+        continue;
+      if (!std::exchange(WantsMore, false) || Rounds++ == WantedRounds)
         break;
+      SettleAll();
+      Sweep = 0;
     }
     Recording = true;
     if (recorded())
@@ -6101,6 +6159,7 @@ private:
         {N, M}, unsigned(NumRegs + 1 + NameBlock.size()));
     if (New)
       NameBlock.push_back(NameBlock[N - NumRegs - 1]);
+    MeasureKinds[It->second] = M;
     return It->second;
   }
   /// Swaps X and Y where K allows it and Y is numbered first.
@@ -6749,7 +6808,7 @@ private:
     if (!divides(St, X) || !divides(St, Y))
       return false;
     if (!order(St, K, X, Y, By) || !divides(St, X) || !divides(St, Y) ||
-        !shares(St, X, Y) || !shares(St, Y, X))
+        !shares(St, X, Y) || !shares(St, Y, X) || !reachesStrides(St))
       return false;
     llvm::SmallSetVector<unsigned, 8> Touched;
     auto Touch = [&](unsigned V) {
@@ -6787,6 +6846,51 @@ private:
                         }) &&
            factor(St, X) && factor(St, Y) && notZeroConverted(St, X) &&
            notZeroConverted(St, Y);
+  }
+  /// Lowers what each offset with a stride is at most to the last number it can
+  /// be (Lean's Stride.upper); false if St becomes contradictory.
+  static bool reachesStrides(State &St) {
+    return llvm::all_of(St.Strides, [&](const auto &Of) {
+      const auto &[N, Is] = Of;
+      const std::optional<FactBound> Most = boundOf(St.Bounds, N, Is.Base);
+      if (!Most)
+        return true;
+      const llvm::APInt By = *Most;
+      return addBound(St.Bounds, N, Is.Base,
+                      By - pastMultiple(By - Is.C, Is.K));
+    });
+  }
+  /// How far X is after the last multiple of K up to it.
+  static llvm::APInt pastMultiple(const llvm::APInt &X, const llvm::APInt &K) {
+    const llvm::APInt Past = X.srem(K);
+    return Past.isNegative() ? Past + K : Past;
+  }
+  /// X - Y where St's facts state one number for it.
+  static std::optional<llvm::APInt> distance(const State &St, const Measured &X,
+                                             unsigned Y) {
+    const auto *V = std::get_if<unsigned>(&X.Base);
+    const llvm::APInt By =
+        V ? X.Shift : X.Shift + std::get<llvm::APInt>(X.Base);
+    const std::optional<FactBound> Most = boundOf(St.Bounds, V ? *V : Zero, Y),
+                                   Least = boundOf(St.Bounds, Y, V ? *V : Zero);
+    if (!Most || !Least || !(*Most + *Least == FactBound()))
+      return std::nullopt;
+    return By + llvm::APInt(*Most);
+  }
+  /// X has the stride Is in St: it is a constant from Is's base (Lean's
+  /// Stride.enters), or from an offset with that stride (Stride.steps and
+  /// Stride.weaken).
+  static bool hasStride(const State &St, const Measured &X, const Stride &Is) {
+    if (std::optional<llvm::APInt> D = distance(St, X, Is.Base))
+      return (*D - Is.C).srem(Is.K).isZero();
+    return llvm::any_of(St.Strides, [&](const auto &Of) {
+      const Stride &From = Of.second;
+      if (From.Base != Is.Base || !From.K.srem(Is.K).isZero() ||
+          !(From.C - Is.C).srem(Is.K).isZero())
+        return false;
+      std::optional<llvm::APInt> D = distance(St, X, Of.first);
+      return D && D->srem(Is.K).isZero();
+    });
   }
   bool equal(const State &St, unsigned V, unsigned W) const {
     llvm::APInt Equal(ProofBits, 0);
@@ -7061,6 +7165,9 @@ private:
     llvm::erase_if(S->Segments, [&](const SegmentFact &G) {
       return (!G.Array.InSlot && Of.count(G.Array.Base)) || Is(G.Lo.Base) ||
              Is(G.Hi.Base) || Is(G.Bound.Base);
+    });
+    EraseIf(S->Strides, [&](const auto &Is) {
+      return Of.count(Is.first) || Of.count(Is.second.Base);
     });
     for (Facts *M : factSets(*S)) {
       llvm::SmallVector<uint64_t, 8> Gone;
@@ -9153,8 +9260,10 @@ private:
     }
     if (I.Why == AssumeSource::TypeRange)
       narrowDefinition(*C);
-    if (I.Why == AssumeSource::LoopInvariant && X && Y)
+    if (I.Why == AssumeSource::LoopInvariant && X && Y) {
       addThresholds({C->Kind, *X, *Y, llvm::APInt(ProofBits, 0)});
+      want(C->Kind, *X, *Y);
+    }
     if (X && Y && !compare(*S, C->Kind, *X, *Y))
       S.reset();
     if (I.Why == AssumeSource::TypeRange)
@@ -9332,6 +9441,11 @@ private:
       Assumed.erase(&I);
     } else {
       Assumed.insert(&I);
+      if (const auto *C = std::get_if<Compare>(&I.Fact);
+          C && isContract(I.Kind))
+        if (std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
+            X && Y && C->Type->isIntegralOrEnumerationType())
+          WantsMore |= want(C->Kind, *X, *Y);
     }
     if (const auto *T = Holds ? std::get_if<Terminated>(&I.Fact) : nullptr;
         T && !holdsZero(T->Pointer))
@@ -9761,10 +9875,10 @@ private:
 
   /// The variables a block entered from Arms can still read: its live
   /// registers, what Arms' cells and conditional facts hold, each variable that
-  /// states one of these, the start of each balanced sum, and each product that
-  /// is a lower bound of one. The
-  /// key of a set in Where is none by itself: no test can reach the set of a
-  /// value that nothing else reads.
+  /// states one of these, the start of each balanced sum, each product that is
+  /// a lower bound of one, and what the stride of one counts from. The key of a
+  /// set in Where is none by itself: no test can reach the set of a value that
+  /// nothing else reads.
   llvm::DenseSet<unsigned> readable(unsigned B,
                                     llvm::ArrayRef<const State *> Arms) const {
     llvm::DenseSet<unsigned> Out;
@@ -9785,6 +9899,8 @@ private:
     };
     for (unsigned R : LiveIn[B])
       Add(R + 1);
+    for (unsigned V : JoinedSizes)
+      Add(V);
     llvm::SmallDenseMap<unsigned, llvm::SmallVector<unsigned, 1>, 4> AtLeast;
     for (const auto &[Key, C] : Arms[0]->Bounds)
       if (auto It = NumberedOperands.find(factLeft(Key));
@@ -9847,6 +9963,9 @@ private:
       if (auto It = AtLeast.find(V); It != AtLeast.end())
         for (unsigned N : It->second)
           Add(N);
+      for (const State *A : Arms)
+        if (auto It = A->Strides.find(V); It != A->Strides.end())
+          Add(It->second.Base);
       if (auto It = NumberedOperands.find(V); It != NumberedOperands.end()) {
         AddTerm(It->second.X);
         Add(It->second.Y);
@@ -9870,6 +9989,222 @@ private:
     llvm::SmallVector<Term, 4> Held;
     llvm::SmallVector<llvm::APInt, 4> Shift;
   };
+  /// Adds to J the strides that every arm states; at a loop head also one that
+  /// the arm Entry states, until the ways back were found from it once and lack
+  /// it (what they state before that is from an older state), and one for
+  /// each offset that every way back moves by a multiple of a constant and that
+  /// every way in enters at a constant from one value: a guess that Edge
+  /// proves. Whole says that no edge into B is left out.
+  void keepStrides(State &J, unsigned B, llvm::ArrayRef<const State *> Arms,
+                   llvm::ArrayRef<Phi> Measures,
+                   llvm::function_ref<bool(unsigned)> Stays,
+                   std::optional<unsigned> Entry, bool Whole) {
+    auto States = [](const State &A, const auto &Of) {
+      auto It = A.Strides.find(Of.first);
+      return It != A.Strides.end() && It->second == Of.second;
+    };
+    for (const auto &Of : Arms[Entry.value_or(0)]->Strides) {
+      if (!Stays(Of.first) || !Stays(Of.second.Base))
+        continue;
+      if (llvm::all_of(Arms, [&](const State *A) { return States(*A, Of); }))
+        J.Strides.insert(Of);
+      else if (Entry && !LostStrides[B].count(Of.first)) {
+        if (In[B] && States(*In[B], Of))
+          LostStrides[B].insert(Of.first);
+        else
+          J.Strides.insert(Of);
+      }
+    }
+    if (!LoopHead[B] || !Whole)
+      return;
+    for (const Phi &P : Measures) {
+      if (LostStrides[B].count(P.Name) ||
+          MeasureKinds.lookup(P.Name) != Measure::Offset)
+        continue;
+      std::optional<Stride> Is;
+      llvm::APInt K(ProofBits, 0);
+      auto Share = [&](const llvm::APInt &D) {
+        K = llvm::APIntOps::GreatestCommonDivisor(K, D.abs());
+      };
+      bool Moves = false;
+      const bool Known =
+          llvm::all_of(llvm::seq<unsigned>(0, Arms.size()), [&](unsigned I) {
+            const Measured X{P.Held[I], P.Shift[I]};
+            if (std::optional<llvm::APInt> D = distance(*Arms[I], X, P.Name)) {
+              Share(*D);
+              Moves = true;
+              return true;
+            }
+            if (auto Last = StrideBase.find(P.Name);
+                !Is && Last != StrideBase.end())
+              if (std::optional<llvm::APInt> D =
+                      distance(*Arms[I], X, Last->second)) {
+                Is = Stride{Last->second, *D, K};
+                return true;
+              }
+            if (!Is) {
+              const Measured Root = rooted(*Arms[I], X.Base);
+              const auto *V = std::get_if<unsigned>(&Root.Base);
+              Is = Stride{V ? *V : Zero, X.Shift + Root.Shift, K};
+              if (!V)
+                Is->C += std::get<llvm::APInt>(Root.Base);
+            }
+            std::optional<llvm::APInt> D = distance(*Arms[I], X, Is->Base);
+            if (D)
+              Share(*D - Is->C);
+            return D.has_value();
+          });
+      const std::optional<State> &Old = In[B];
+      const auto Was = Old ? Old->Strides.find(P.Name) : J.Strides.end();
+      const bool Had = Old && Was != Old->Strides.end();
+      if (Had)
+        Share(Was->second.K);
+      if (Known && Moves && Is && K.ugt(1) && Stays(Is->Base)) {
+        Is->C = pastMultiple(Is->C, K);
+        Is->K = K;
+        J.Strides.insert_or_assign(P.Name, *Is);
+        StrideBase[P.Name] = Is->Base;
+      } else if (Had) {
+        LostStrides[B].insert(P.Name);
+        StrideFailed = true;
+      }
+    }
+  }
+  /// Sums that a contract's condition says are at most 0.
+  std::vector<Linear> Wanted;
+  /// The facts that a join kept for Wanted.
+  llvm::DenseSet<uint64_t> KeptWanted;
+  /// A sum was added to Wanted that no join has tried.
+  bool WantsMore = false;
+  /// Adds K times V to L, with the conditions' sums and the shifts by a
+  /// constant that V is made of taken apart; false where a product is too
+  /// large.
+  bool takeApart(unsigned V, const llvm::APInt &K, Linear &L) const {
+    if (V == Zero)
+      return true;
+    if (!isName(V) && NumberedOf[V - 1] && mathematical(*NumberedOf[V - 1]))
+      V = *NumberedOf[V - 1];
+    if (const Numbered *Of = mathematical(V)) {
+      const auto *X = std::get_if<unsigned>(&Of->X);
+      if (Of->Kind == Arith::Mul)
+        return !X && fitsFact(std::get<llvm::APInt>(Of->X)) && fitsFact(K) &&
+               takeApart(Of->Y, K * std::get<llvm::APInt>(Of->X), L);
+      if (!X)
+        L.C += std::get<llvm::APInt>(Of->X) * K;
+      else if (!takeApart(*X, K, L))
+        return false;
+      return takeApart(Of->Y, Of->Kind == Arith::Add ? K : -K, L);
+    }
+    Term T = through(Term(V));
+    for (unsigned Left = 0; Left < MaxRestated; ++Left) {
+      const auto *R = std::get_if<unsigned>(&T);
+      if (!R || *R == Zero || isName(*R) || !Shifted[*R - 1])
+        break;
+      L.C += Shifted[*R - 1]->K * K;
+      T = through(Term(Shifted[*R - 1]->Source));
+    }
+    L.add(T, K);
+    return true;
+  }
+  /// Adds what Of says, over the values its terms are made of, to Wanted;
+  /// whether that was new.
+  bool want(const Linear &Of) {
+    Linear L;
+    L.C = Of.C;
+    for (const auto &[V, K] : Of.T)
+      if (!takeApart(V, K, L))
+        return false;
+    if (L.T.size() < 2 || Wanted.size() == MostWanted ||
+        llvm::any_of(Wanted, [&](const Linear &Is) {
+          return Is.C == L.C && Is.T == L.T;
+        }))
+      return false;
+    Wanted.push_back(std::move(L));
+    return true;
+  }
+  /// Adds what X K Y says to Wanted; whether that was new.
+  bool want(Cmp K, const Term &X, const Term &Y) {
+    const llvm::APInt One(ProofBits, 1);
+    auto AtMost = [&](const Term &A, const Term &B, unsigned Less) {
+      Linear L;
+      L.C += Less;
+      L.add(A, One);
+      L.add(B, -One);
+      return want(L);
+    };
+    switch (K) {
+    case Cmp::Lt:
+      return AtMost(X, Y, 1);
+    case Cmp::Gt:
+      return AtMost(Y, X, 1);
+    case Cmp::Le:
+      return AtMost(X, Y, 0);
+    case Cmp::Ge:
+      return AtMost(Y, X, 0);
+    case Cmp::Eq: {
+      const bool Most = AtMost(X, Y, 0);
+      return AtMost(Y, X, 0) || Most;
+    }
+    case Cmp::Ne:
+      return false;
+    }
+    llvm_unreachable("every comparison is handled");
+  }
+  /// The sum of L's terms with a positive coefficient (Sign 1) or a negative
+  /// one (Sign -1), each times Sign.
+  unsigned sideOf(const Linear &L, int Sign) {
+    unsigned Sum = Zero;
+    for (const auto &[V, K] : L.T) {
+      if (K.isNegative() != (Sign < 0))
+        continue;
+      const llvm::APInt Times = K.abs();
+      const unsigned Of =
+          Times.isOne() ? V : numbered(Arith::Mul, Ctx.Int128Ty, Times, V);
+      Sum =
+          Sum == Zero ? Of : numbered(Arith::Add, Ctx.Int128Ty, Term(Sum), Of);
+    }
+    return Sum;
+  }
+  /// Adds to Joined each condition of Wanted over B's names that every arm
+  /// proves. What an arm of a join other than a loop's lacks is wanted there.
+  void keepWanted(unsigned B, Facts &Joined, llvm::ArrayRef<const State *> Arms,
+                  llvm::ArrayRef<Phi> Phis,
+                  llvm::function_ref<bool(unsigned)> Stays) {
+    for (unsigned N = 0; N < Wanted.size(); ++N) {
+      const Linear Is = Wanted[N];
+      llvm::SmallVector<const Phi *, 4> As;
+      for (const auto &VK : Is.T) {
+        const auto *P = llvm::find_if(
+            Phis, [&](const Phi &P) { return P.Name == VK.first; });
+        As.push_back(P == Phis.end() ? nullptr : P);
+      }
+      if (llvm::none_of(As, [](const Phi *P) { return P; }) ||
+          llvm::any_of(llvm::zip(As, Is.T), [&](const auto &Of) {
+            return !std::get<0>(Of) && !Stays(std::get<1>(Of).first);
+          }))
+        continue;
+      bool Holds = true;
+      for (unsigned I = 0; I < Arms.size(); ++I) {
+        Linear L;
+        L.C = Is.C;
+        for (const auto &[P, VK] : llvm::zip(As, Is.T)) {
+          L.add(P ? P->Held[I] : Term(VK.first), VK.second);
+          if (P)
+            L.C += VK.second * P->Shift[I];
+        }
+        if (provesLinear(*Arms[I], L))
+          continue;
+        Holds = false;
+        if (!LoopHead[B])
+          WantsMore |= want(L);
+      }
+      if (!Holds)
+        continue;
+      const unsigned X = sideOf(Is, 1), Y = sideOf(Is, -1);
+      KeptWanted.insert(factKey(X, Y));
+      addBound(Joined, X, Y, -Is.C);
+    }
+  }
   /// Adds to Joined each condition with a sum that one arm of a join states
   /// and every other arm proves, in JoinSteps, of what it holds in place of the
   /// sum's values; Stays tells the values that every arm holds as they are. An
@@ -10961,12 +11296,17 @@ private:
     for (unsigned I = 0; I < Arms.size(); ++I)
       Every.push_back({I, Arms[I]});
     J.Bounds = std::move(*HullOf(Every));
+    auto StaysCurrent = [&](unsigned V) {
+      return Stays(V) && llvm::all_of(reached(V), [&](unsigned U) {
+               return U > NumRegs || current(J, U);
+             });
+    };
     if (!Entry)
-      keepConditions(J.Bounds, Arms, Phis, [&](unsigned V) {
-        return Stays(V) && llvm::all_of(reached(V), [&](unsigned U) {
-                 return U > NumRegs || current(J, U);
-               });
-      });
+      keepConditions(J.Bounds, Arms, Phis, StaysCurrent);
+    if (!Wanted.empty())
+      keepWanted(B, J.Bounds, Arms, Joined, StaysCurrent);
+    keepStrides(J, B, Arms, Measures, StaysCurrent, Entry,
+                From.size() == Preds[B].size());
     if (!closeFacts(J.Bounds))
       return std::nullopt;
     auto ShownNotZero = [](const State &A, const Term &T) {
@@ -11368,13 +11708,25 @@ private:
       });
     };
     const PointerValue &First = Pointers.front().second;
-    bool SameSize = Pointers.size() == Arms.size() &&
-                    llvm::all_of(Pointers, [&](const auto &P) {
-                      return P.second.SizeTerm == First.SizeTerm &&
-                             (First.SizeTerm || P.second.Size == First.Size);
-                    });
     const auto *SizeOf =
         First.SizeTerm ? std::get_if<unsigned>(&First.SizeTerm->T) : nullptr;
+    const llvm::APInt None(ProofBits, 0);
+    auto SizedAsFirst = [&](const State &St, const PointerValue &P) {
+      if (!First.SizeTerm || !P.SizeTerm)
+        return P.SizeTerm == First.SizeTerm && P.Size == First.Size;
+      if (P.SizeTerm == First.SizeTerm)
+        return true;
+      const auto *Of = std::get_if<unsigned>(&P.SizeTerm->T);
+      if (!Of || !SizeOf || P.SizeTerm->K != First.SizeTerm->K)
+        return false;
+      JoinedSizes.insert(*SizeOf);
+      return current(St, *SizeOf) && provesScaledLE(St, *Of, *SizeOf, None) &&
+             provesScaledLE(St, *SizeOf, *Of, None);
+    };
+    bool SameSize = Pointers.size() == Arms.size() &&
+                    llvm::all_of(Pointers, [&](const auto &P) {
+                      return SizedAsFirst(*P.first, P.second);
+                    });
     if (SameSize && !MeasureIds.count({N, Measure::Size}) &&
         !(SizeOf && boundToNameOf(NameBlock[N - NumRegs - 1], *SizeOf)))
       H->SizeTerm = First.SizeTerm;
@@ -11547,7 +11899,8 @@ private:
         std::optional<FactBound> Bound =
             boundOf(Was, factLeft(K), factRight(K));
         if ((!Bound || (C.slt(*Bound) && Dropped[B].contains(K))) &&
-            Thresholds.count(K) && Entered[B].insert(K).second)
+            (Thresholds.count(K) || KeptWanted.count(K)) &&
+            Entered[B].insert(K).second)
           continue;
         if (Bound && C.sle(*Bound)) {
           C = *Bound;
@@ -11569,6 +11922,11 @@ private:
               if (const FactBound Is(Candidate);
                   C.sle(Is) && (!Next || Is.slt(*Next)))
                 Next = Is;
+        if (auto Of = New.Strides.find(factLeft(K));
+            Bound && Next && Of != New.Strides.end() &&
+            C.slt(*Bound + FactBound(Of->second.K)) &&
+            StrideRaised[B].insert(K).second)
+          continue;
         if (Next)
           C = *Next;
         else {
@@ -13116,8 +13474,8 @@ private:
       auto Id = Of.MeasureIds.find({N, M});
       if (Id == Of.MeasureIds.end() || !(Name.T == Term(Id->second)))
         return !changes(Name.T) &&
-               Of.provesLE(From, At->Base, Name.T, -At->Shift) &&
-               Of.provesLE(From, Name.T, At->Base, At->Shift);
+               Of.provesScaledLE(From, At->Base, Name.T, -At->Shift) &&
+               Of.provesScaledLE(From, Name.T, At->Base, At->Shift);
       Given[Id->second] = linear(*At);
       return true;
     }
@@ -13405,6 +13763,13 @@ private:
              Bound &&
              Of.provesSegment(From, {G.Array, *Lo, *Hi, G.Kind, *Bound});
     }
+    bool impliesStride(unsigned N, const Stride &Is) {
+      if (changes(Term(Is.Base)))
+        return false;
+      const std::optional<Linear> X = given(N);
+      const std::optional<Measured> At = X ? asMeasured(*X) : std::nullopt;
+      return At && hasStride(From, *At, Is);
+    }
     bool impliesCell(const Place &At, const Term &T) {
       const std::optional<Place> P = place(At);
       const std::optional<Term> Is = asTerm(given(T));
@@ -13450,6 +13815,10 @@ private:
              llvm::all_of(
                  To->Segments,
                  [&](const SegmentFact &G) { return impliesSegment(G); }) &&
+             llvm::all_of(To->Strides,
+                          [&](const auto &Of) {
+                            return impliesStride(Of.first, Of.second);
+                          }) &&
              Same(From.Bytes, To->Bytes) && Same(From.SizedBy, To->SizedBy) &&
              llvm::all_of(To->Guarded,
                           [&](const GuardedLE &G) {
