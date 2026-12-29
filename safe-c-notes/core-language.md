@@ -319,6 +319,17 @@ facts that each start where the last ended or before. A loop keeps a fact that h
 where an end moves with a counter; where it finds none, state the range in an `_Invariant`. The bounds that a loop's
 `_Invariant` states are also ones that widening stops at, as those of a comparison are.
 
+A condition over several variables that a contract states, such as `8 * k + left <= 32`, is tried at each place where
+branches meet, the head of a loop among them, and is known after it where every way in proves it. The conditions are
+those of a loop's `_Invariant` and of a `_Pre`, `_Post` or `_Invariant` that was not proven yet, at most 64 in a
+function. Where a branch lacks a part of one, that part is tried at the joins before it, in at most 4 rounds.
+
+A pointer that every pass of a loop moves by a multiple of one constant `k` is at the start of the loop plus a multiple
+of `k`. A test `p < end` then leaves room for the rest of the last step, as in `do { } while (*++p == *++q && p < end);`
+where the bytes from the start to `end` are a multiple of 2. The way in and each way back prove the distance; a guess
+that one of them does not prove is dropped and the loop is taken again. An integer that counts so has no such fact,
+since its sum may wrap.
+
 A slot whose address escapes loses its facts at each call or store that may reach it. A callee that only reads an argument,
 or that keeps no copy of it, does not make the slot escape.
 A store to a slot keeps every fact on memory that is reached through the value a pointer parameter had at the call: the
@@ -356,6 +367,7 @@ safe-c-lean/SafeC/BoundsCore*.lean model the core and its rules.
 | BoundsCoreHoles.lean | for each switch, a program that goes wrong with it off |
 | BoundsCoreRows.lean | effect rows, the frame rule, and the triple `{A} code {B} ! row` |
 | BoundsCoreSegment.lean | ranges of elements: read, shrink, join, grow, store, a call that lists a range, and an edge, with a program state that breaks a wrong read, store, grow, call and alias rule |
+| BoundsCoreStride.lean | a loop's pointer moves by a multiple of a constant: enter, step, the bound it lowers, and an edge, with a number that breaks the rule for a wrong step, a wrong entry and a counter that wraps |
 | WriteRow.lean | `row_sound`: a row of writes checked after the last, with a program that goes wrong for each rule of a row, and for a handler that reads such a struct |
 | CoreRow.lean | `holds_after`: after a row, exactly the ownership facts hold that no effect of it ends; and what a `free`, a move, a store, a `_Take` and a call end in Core.lean's checker, whose accepted programs reach no use after free (`core_sound`), is what their rows end. The preconditions, new borrows, joins, and a call that takes an owner only if it succeeds are not stated as rows |
 | BoundsCoreCells, Facts, Keep, Mul, Terminated, Check, Alloc | the prover's kept facts, arithmetic, strings, and an allocator written in the core |
