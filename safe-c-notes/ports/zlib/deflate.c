@@ -264,8 +264,8 @@ local void set_buffers(deflate_state *s, uInt w_size, uInt hash_size,
                        Posf *__counted_by(hash_size) head,
                        Bytef *__counted_by(LIT_BUFS * lit_bufsize) pending,
                        uInt lit_bufsize)
-    _Pre(0 < w_size && w_size <= 32768 && 256 <= hash_size && 0 < lit_bufsize
-         && lit_bufsize <= 32768) {
+    _Pre(512 <= w_size && w_size <= 32768 && 256 <= hash_size
+         && 0 < lit_bufsize && lit_bufsize <= 32768) {
     s->pending = 0;
     s->sym_next = 0;
     /* Safe C: never, the state is new or a copy of one with these sizes */
@@ -430,7 +430,8 @@ local unsigned read_buf(z_streamp strm, Bytef *__counted_by(size) buf,
  *    performed for at least two bytes (required for the zip translate_eol
  *    option -- not supported here).
  */
-local void fill_window(deflate_state *s) {
+local void fill_window(deflate_state *s)
+    _Post(s->strstart + 262 <= s->window_size) {
     unsigned n;
     unsigned more;    /* Amount of free space at the end of the window. */
     uInt look;        /* (Safe C port: lookahead before the read) */
@@ -1623,7 +1624,8 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
  * OUT assertion: the match length is not greater than s->lookahead.
  */
 local uInt longest_match(deflate_state *s, IPos cur_match, uInt *match_start)
-    _Writes(match_start) _Post(return <= s->lookahead) {
+    _Pre(s->strstart + 262 <= s->window_size)
+    _Writes(match_start) _Post(return <= s->lookahead && return <= 258) {
     unsigned chain_length = s->max_chain_length;/* max hash chain length */
     Bytef *scan = s->window + s->strstart;      /* current string */
     Bytef *match;                               /* matched string */
@@ -1670,6 +1672,7 @@ local uInt longest_match(deflate_state *s, IPos cur_match, uInt *match_start)
            "need lookahead");
 
     do {
+        _Invariant(0 <= best_len && best_len <= 258);
         Assert(cur_match < s->strstart, "no future");
         match = s->window + cur_match;
 
