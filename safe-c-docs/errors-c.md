@@ -242,6 +242,17 @@ void f(struct list *l, struct list *other) {
   *a = *b;
 }
 </code></pre><p>With <code>restrict</code>, the optimizer assumes that <code>a</code> and <code>b</code> never overlap, and nothing checks that they don't. Leave it out.</p></td></tr>
+<tr class="code"><th colspan="2" id="sc0055">SC0055: pointers that must not overlap might</th></tr>
+<tr><td><pre><code class="language-c">static void copy(int *__counted_by(n) restrict to, const int *__counted_by(n) restrict from, int n) {
+  for (int i = 0; i &lt; n; i++) to[i] = from[i];
+}
+void f(void) { int a[4] = {0}; copy(a, a, 4); }
+</code></pre><pre><code class="language-text">example.c:4:37: error: Safe C cannot prove that 'a' and 'a' point into different objects, as 'restrict' on 'copy' requires [SC0055]
+</code></pre></td><td><pre><code class="language-c">static void copy(int *__counted_by(n) restrict to, const int *__counted_by(n) restrict from, int n) {
+  for (int i = 0; i &lt; n; i++) to[i] = from[i];
+}
+void f(void) { int a[4] = {0}, b[4]; copy(b, a, 4); }
+</code></pre><p><code>restrict</code> promises that the two buffers are separate, so the copy needs one of its own.</p></td></tr>
 </table>
 
 <a id="rule-3"></a>
@@ -468,6 +479,18 @@ void f(const char *p) {
   printf("%s\n", p);
 }
 </code></pre><p><code>%s</code> reads until it finds a 0. A plain <code>char *</code> points to one character, with no promise of a 0 after it. A <code>const char *</code> is a string.</p></td></tr>
+<tr class="code"><th colspan="2" id="sc0053">SC0053: a condition that a '_Pre', '_Post' or '_Invariant' states isn't proven, or could stop holding</th></tr>
+<tr><td><pre><code class="language-c">int low(int n) _Post(return &lt; 10) { return n; }
+int f(int n) { return low(n); }
+</code></pre><pre><code class="language-text">example.c:1:37: error: Safe C cannot prove 'n &lt; 10' at this return from 'low' [SC0053]
+</code></pre></td><td><pre><code class="language-c">int low(int n) _Post(return &lt; 10) { return n &lt; 10 ? n : 9; }
+int f(int n) { return low(n); }
+</code></pre><p><code>low</code> promises callers a result below 10, so it must not return 10 or more.</p></td></tr>
+<tr class="code"><th colspan="2" id="sc0054">SC0054: a '_Pre', '_Post' or '_Invariant' isn't written in a form the compiler can check</th></tr>
+<tr><td><pre><code class="language-c">int half(int n) _Pre(n * n &lt; 100) { return n / 2; }
+</code></pre><pre><code class="language-text">example.c:1:24: error: 'n * n' cannot be in a '_Pre': it compares integer parameters, '*p' or 'p-&gt;f' of a parameter 'p', and constants, added, subtracted or times a constant, joined by '&amp;&amp;' [SC0054]
+</code></pre></td><td><pre><code class="language-c">int half(int n) _Pre(-10 &lt; n &amp;&amp; n &lt; 10) { return n / 2; }
+</code></pre><p>A contract compares sums of variables; the compiler does not take a product of two of them.</p></td></tr>
 <tr class="code"><th colspan="2">From Clang's own checks, with no code</th></tr>
 <tr><td><pre><code class="language-c">strcpy(d, s);
 </code></pre><pre><code class="language-text">example.c:1:1: error: 'strcpy' is unavailable: unavailable with -fbounds-safety. Use strlcpy instead.
@@ -815,7 +838,7 @@ void f(void) {
   stop(1);
 }
 _Noreturn void stop(int code);
-</code></pre><pre><code class="language-text">example.c:6:1: error: 'stop' gains a promise (noreturn, pure, const, malloc, nonnull, alignment) its earlier declaration does not make; calls checked before here did not rely on it; put it on the first declaration [SC0047]
+</code></pre><pre><code class="language-text">example.c:6:1: error: 'stop' gains a promise (noreturn, pure, const, malloc, nonnull, alignment, restrict) its earlier declaration does not make; calls checked before here did not rely on it; put it on the first declaration [SC0047]
 </code></pre></td><td><pre><code class="language-c">_Noreturn void stop(int code);
 void f(void) {
   stop(1);

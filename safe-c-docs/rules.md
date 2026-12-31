@@ -138,7 +138,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 
 **Type attributes** (24): `PtrBidiIndexable`, `PtrIndexable`, `PtrSingle`, `PtrUnsafeIndexable`, `PtrTerminatedBy`, `PtrEndedBy`, `CountedBy`, `CountedByOrNull`, `SizedBy`, `SizedByOrNull`, `TypeNonNull`, `TypeNullable`, `TypeNullableResult`, `TypeNullUnspecified`, `AnnotateType`, `LifetimeBound`, `NoEscape`, `VectorSize`, `ExtVectorType`, `NoReturn`, `MayAlias`, `Mode`, `CDecl`, `NoThrow`
 
-**Errors** (208; the bounds, null and lifetime errors of Clang itself are not listed):
+**Errors** (209; the bounds, null and lifetime errors of Clang itself are not listed):
 
 | Rule | Message |
 |---|---|
@@ -196,6 +196,7 @@ Threads are started with [thread.h](../safe-c-std/thread.h).
 | `contract-loop-pass` | every pass of a loop goes through its _Invariant: %select{this 'continue' skips it\|a 'goto' to this label could skip it}0 |
 | `contract-loop-place` | '_Invariant(cond);' goes at the top level of a loop body, in braces |
 | `contract-main` | 'main' cannot have a '_Pre': the system calls it without proving the condition |
+| `contract-only` | %0 is a condition of a contract; use it in a '_Pre', '_Post' or '_Invariant' |
 | `contract-post` | Safe C cannot prove '%0' at this return from %1 |
 | `contract-post-end` | %0 can reach the end of its body without a return, where its _Post is not proven |
 | `contract-post-param` | %0 is named in the _Post of %1, a promise about the value the caller passed, so the body may not %select{assign it\|take its address}2 |

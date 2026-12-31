@@ -456,13 +456,19 @@ private:
     if (!T->isIntegralOrEnumerationType() || T->isAtomicType())
       return;
     QualType UT = T.getUnqualifiedType();
-    unsigned Width = Ctx.getIntWidth(UT);
-    bool Unsigned = !UT->isSignedIntegerOrEnumerationType();
+    assumeWidth(V, UT, Ctx.getIntWidth(UT));
+  }
+  /// V, of integer type T, lies in the range of T's values of Bits bits.
+  void assumeWidth(Operand V, QualType T, unsigned Bits) {
+    const unsigned Width = Ctx.getIntWidth(T);
+    const bool Unsigned = !T->isSignedIntegerOrEnumerationType();
     emit(Assume{
-        Compare{Cmp::Ge, UT, V, llvm::APSInt::getMinValue(Width, Unsigned)},
+        Compare{Cmp::Ge, T, V,
+                llvm::APSInt::getMinValue(Bits, Unsigned).extend(Width)},
         AssumeSource::TypeRange});
     emit(Assume{
-        Compare{Cmp::Le, UT, V, llvm::APSInt::getMaxValue(Width, Unsigned)},
+        Compare{Cmp::Le, T, V,
+                llvm::APSInt::getMaxValue(Bits, Unsigned).extend(Width)},
         AssumeSource::TypeRange});
   }
   Operand slotAddr(unsigned Slot, Source Src) {
@@ -2125,6 +2131,10 @@ private:
                   : ST.isVolatileQualified() || ST->isAtomicType()
                       ? uncomputed(T, src(CE))
                       : load(T, A, src(CE));
+      if (const FieldDecl *FD = Sub->getSourceBitField();
+          FD && T->isIntegralOrEnumerationType() &&
+          FD->getBitWidthValue() < Ctx.getIntWidth(T))
+        assumeWidth(V, T.getUnqualifiedType(), FD->getBitWidthValue());
       const Expr *Place = Sub->IgnoreParens();
       if (const auto *ME = dyn_cast<MemberExpr>(Place))
         assumeFieldPointer(V, T, ME);

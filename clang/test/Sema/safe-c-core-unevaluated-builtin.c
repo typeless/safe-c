@@ -23,7 +23,7 @@ int constant_saved(const int *__counted_by(1) p, int i) {
   const int c = __builtin_constant_p(i);
   return p[c]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
 }
-int write(const int *__counted_by(4) p, int i) {
+int write_constant(const int *__counted_by(4) p, int i) {
   (void)__builtin_constant_p(i = 0);
   return p[i]; // expected-error {{Safe C cannot prove}} expected-note 0+ {{}}
 }

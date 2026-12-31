@@ -4464,19 +4464,16 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
   // Safe C static bounds: in a function whose bounds are proven every bounds
   // check is proven here or is an error. Contracts are proven in every
   // function, as a function that keeps its run-time checks may call or be
-  // called by one that relies on them. It needs every expression in the CFG,
-  // which the analyses above asked for under -fsafe-c (thread safety).
+  // called by one that relies on them. Its CFG holds every expression, and
+  // both branches of 'x < 10 || x > 5', as another thread may change x between
+  // the two reads.
   if (S.getLangOpts().SafeC &&
       !(S.getDiagnostics().hasErrorOccurred() && usesInvalidDecl(D))) {
     CountUnprovenErrors Count(S);
-    std::optional<AnalysisDeclContext> BoundsAC;
-    if (!P.enableThreadSafetyAnalysis && !P.enableCheckUnreachable &&
-        !P.enableConsumedAnalysis && !EnableLifetimeSafetyAnalysis) {
-      BoundsAC.emplace(/*AnalysisDeclContextManager=*/nullptr, D);
-      BoundsAC->getCFGBuildOptions() = AC.getCFGBuildOptions();
-      BoundsAC->getCFGBuildOptions().setAllAlwaysAdd();
-    }
-    AnalysisDeclContext &SafeCAC = BoundsAC ? *BoundsAC : AC;
+    AnalysisDeclContext SafeCAC(/*AnalysisDeclContextManager=*/nullptr, D);
+    SafeCAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
+    SafeCAC.getCFGBuildOptions().setAllAlwaysAdd();
+    SafeCAC.getCFGBuildOptions().PruneIncorrectLogic = false;
     if (const auto *FD = dyn_cast<FunctionDecl>(D))
       checkSafeCContractBody(S, FD);
     std::optional<safec::core::Function> Core = lowerSafeCCore(S, D, SafeCAC);

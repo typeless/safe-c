@@ -2042,6 +2042,17 @@ Parser::ParsePostfixExpressionSuffix(ExprResult LHS) {
         SourceLocation RParLoc = Tok.getLocation();
         LHS = Actions.ActOnCallExpr(getCurScope(), Fn, Loc, ArgExprs, RParLoc,
                                     ExecConfig);
+        if (const auto *Call = dyn_cast_or_null<CallExpr>(
+                LHS.isInvalid() ? nullptr : LHS.get());
+            Call && !SafeCCondition)
+          switch (Call->getBuiltinCallee()) {
+          case Builtin::BI__builtin_safec_terminated:
+          case Builtin::BI__builtin_safec_writes:
+          case Builtin::BI__builtin_safec_writes_zero:
+          case Builtin::BI__builtin_safec_range:
+            Actions.SafeCDiag(Loc, "contract-only") << Call->getDirectCallee();
+            LHS = ExprError();
+          }
         if (LHS.isInvalid()) {
           ArgExprs.insert(ArgExprs.begin(), Fn);
           LHS =

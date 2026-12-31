@@ -83,7 +83,7 @@ __bounds_proven int sibling(struct S *s) {
 }
 __bounds_proven int argument(struct S *s) {
   int a[10] = {0};
-  return rd(a, 10, s->i, s->i = 2); // expected-error 2{{cannot prove}} expected-note 0+{{}}
+  return rd(a, 10, s->i, s->i = 2); // expected-error {{cannot prove}} expected-note 0+{{}}
 }
 __bounds_proven int other_field(struct S *s) {
   int a[10] = {0};
@@ -183,9 +183,37 @@ __bounds_proven void two_results_field_count(struct Len *s, const void *p) {
 }
 // An array field's address reads the pointer it is reached through.
 __bounds_proven void array_field_pointer_written(struct Len *s, const void *p, size_t n) {
-  take_st((s = other())->st, view_s(s, n), n); // expected-error 1+{{cannot prove}} expected-note 0+{{}}
+  take_st((s = other())->st, view_s(s, n), n);
+}
+__bounds_proven void array_field_count_after(struct Len *s, const void *p, size_t n) {
+  take_st((s = other())->st, view_s(s, s->n), s->n); // expected-error 1+{{cannot prove}} expected-note 0+{{}}
 }
 // A flexible array's bounds are its count, which the call may change.
 __bounds_proven void flexible_beside_call(struct Flex *f, struct Len *s) {
   take2(f->d, view_s(s, f->n), f->n); // expected-error 1+{{cannot prove}} expected-note 0+{{}}
+}
+
+// Another thread may change x between the two reads.
+__bounds_proven int atomic_path(_Atomic int *x, int v) {
+  int a[10] = {0};
+  if (*x < 10 || *x > 5)
+    return 0;
+  return a[v]; // expected-error {{cannot prove}} expected-note 0+{{}}
+}
+__bounds_proven int volatile_path(volatile int x, int v) {
+  int a[10] = {0};
+  if (x < 10 || x > 5)
+    return 0;
+  return a[v]; // expected-error {{cannot prove}} expected-note 0+{{}}
+}
+
+// The bits a field has bound what is read from it.
+__bounds_proven int bits_width(struct Bits *s) {
+  int a[8] = {0}, b[16] = {0};
+  return a[s->u] + b[s->b + 8];
+}
+__bounds_proven int bits_width_over(struct Bits *s) {
+  int a[7] = {0}, b[15] = {0};
+  return a[s->u] // expected-error {{cannot prove 's->u < 7'}} expected-note 0+{{}}
+       + b[s->b + 8]; // expected-error {{cannot prove 's->b + 8 < 15'}} expected-note 0+{{}}
 }

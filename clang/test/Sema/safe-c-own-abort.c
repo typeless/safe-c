@@ -5,7 +5,7 @@
 // RUN: %clang_cc1 -fsyntax-only -fsafe-c -fbounds-safety -fnullability-safety -fnullability-default=nonnull -include safec.h -verify=length -DLENGTH %s
 // own-no-diagnostics
 #if defined(LENGTH)
-unsigned long strlen(const char *__null_terminated s) { return 0; } // length-error {{'strlen' is declared by a system or legacy header or a types file}} length-error 0+ {{}} length-note@* 0+ {{}}
+unsigned long strlen(const char *__null_terminated s) { return 0; } // length-error {{the compiler calls 'strlen' itself}} length-error 0+ {{}} length-note@* 0+ {{}}
 #elif defined(RETURNS)
 void abort(void) {} // returns-error {{function declared 'noreturn' should not return}}
 #else

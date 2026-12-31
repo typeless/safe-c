@@ -420,7 +420,7 @@ __bounds_proven int wide_int128(const int *__counted_by(8) p, __int128 x) {
   long y = (long)x;
   if (y < 0)
     return 0;
-  return p[y]; // expected-error {{cannot prove 'y < 8'}} expected-note 0+ {{}}
+  return p[y]; // expected-error {{cannot prove '0 <= y && y < 8'}} expected-note 0+ {{}}
 }
 __bounds_proven int wide_bitint(const int *__counted_by(8) p, _BitInt(100) x) {
   long y = 0;
@@ -429,7 +429,7 @@ __bounds_proven int wide_bitint(const int *__counted_by(8) p, _BitInt(100) x) {
   y += x;
   if (y < 0)
     return 0;
-  return p[y]; // expected-error {{cannot prove 'y < 8'}} expected-note 0+ {{}}
+  return p[y]; // expected-error {{cannot prove '0 <= y && y < 8'}} expected-note 0+ {{}}
 }
 __bounds_proven int wide_through_another(const int *__counted_by(8) p, __int128 x, long z) {
   if (x > z || z > 5)
@@ -437,7 +437,7 @@ __bounds_proven int wide_through_another(const int *__counted_by(8) p, __int128 
   long y = x + 0;
   if (y < 0)
     return 0;
-  return p[y]; // expected-error {{cannot prove 'y < 8'}} expected-note 0+ {{}}
+  return p[y]; // expected-error {{cannot prove '0 <= y && y < 8'}} expected-note 0+ {{}}
 }
 __bounds_proven int wide_both_ends(const int *__counted_by(8) p, __int128 x, unsigned __int128 u) {
   if (x < 0 || x > 5 || u > 5)
@@ -464,9 +464,15 @@ __bounds_proven int wrap_step(const int *__counted_by(n) a, int n, int i) {
 }
 // A null pointer's count may be negative, so 'n - i' may wrap.
 __bounds_proven int wrap_null_count(const int *__counted_by(n) _Nullable a, int n, int i) {
+  int t[4] = {0};
+  if (i < 0 || n - i != 2 || n >= 4)
+    return 0;
+  return t[i]; // expected-error {{cannot prove 'i < 4'}} expected-note 0+ {{}}
+}
+__bounds_proven int not_null_count(const int *__counted_by(n) _Nullable a, int n, int i) {
   if (i < 0 || n - i != 2 || !a)
     return 0;
-  return a[i]; // expected-error {{cannot prove 'i < n'}} expected-note 0+ {{}}
+  return a[i];
 }
 // The value of 'i -= 1' is the new i, not one less.
 __bounds_proven int compound_value(const int *__counted_by(n) a, int n, int i) {

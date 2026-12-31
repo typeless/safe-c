@@ -115,26 +115,22 @@ int ext(int n) _Pre(n >= 1);
 //--- defined.c
 // expected-note@* 0+ {{above stopped the ownership check}}
 #include "ext_types.h"
-int ext(int n) _Pre(n >= 1) { return n; } // expected-error {{'ext' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
-    // expected-note@lib.h:3 {{declared here}}
+int ext(int n) _Pre(n >= 1) { return n; } // expected-error {{'ext' is declared in a system header ('lib.h')}}
 
 //--- library.c
 // expected-note@* 0+ {{above stopped the ownership check}}
 #include <lib.h>
-int lib(int n) _Pre(n >= 1) { return n; } // expected-error {{'lib' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
-    // expected-note@lib.h:1 {{declared here}}
+int lib(int n) _Pre(n >= 1) { return n; } // expected-error {{'lib' is declared in a system header ('lib.h')}}
 
 //--- plain.c
 // expected-note@* 0+ {{above stopped the ownership check}}
 #include <lib.h>
-int plain(int n) { return n; } // expected-error {{'plain' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
-    // expected-note@lib.h:2 {{declared here}}
+int plain(int n) { return n; } // expected-error {{'plain' is declared in a system header ('lib.h')}}
 
 //--- bounds.c
 // expected-note@* 0+ {{above stopped the ownership check}}
 #include <lib.h>
-int buf(char *__counted_by(n) p, int n) { return n > 0 ? p[n - 1] : 0; } // expected-error {{'buf' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
-    // expected-note@lib.h:4 {{declared here}}
+int buf(char *__counted_by(n) p, int n) { return n > 0 ? p[n - 1] : 0; } // expected-error {{'buf' is declared in a system header ('lib.h')}}
 
 //--- alone_types.h
 #pragma clang safe_c types
@@ -185,8 +181,7 @@ int late(int n) _Post(return >= 0);
 
 //--- builtin_def.c
 // expected-note@* 0+ {{above stopped the ownership check}}
-int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}} \
-    // expected-note {{declared here}}
+int abs(int n) { return n < 0 ? -n : n; } // expected-error {{'abs' is the C library's}}
 
 //--- typeof.c
 // expected-note@* 0+ {{above stopped the ownership check}}

@@ -5,10 +5,10 @@
 
 // The condition is in the name the linker matches, so a caller in another file
 // cannot have proven a different one.
-// CHECK: @__safec_type_differs_or_defined_without_safe_c.get.FFEB2942226BF45 =
-// WEAKER-NOT: get.FFEB2942226BF45
+// CHECK: @__safec_type_differs_or_defined_without_safe_c.get.F1F6960A14D1003B =
+// WEAKER-NOT: get.F1F6960A14D1003B
 // WEAKER: @__safec_type_differs_or_defined_without_safe_c.get.{{[0-9A-F]+}} =
-// WEAKER-NOT: get.FFEB2942226BF45
+// WEAKER-NOT: get.F1F6960A14D1003B
 // CHECK-LABEL: define{{.*}} i32 @get(
 // CHECK-NOT: br i1
 // CHECK-NOT: panic

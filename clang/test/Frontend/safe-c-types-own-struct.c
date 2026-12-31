@@ -200,13 +200,14 @@ struct once { int n; int *p; }; // expected-error {{'p' is annotated where}}
 
 //--- marked.c
 // expected-note@* 0+{{above stopped}}
+void drop(int *_Owned _Nullable p);
 struct marked {
   int n;
   int *__counted_by(n) _Owned _Nullable p; // expected-note {{'p' is defined here}}
   int *q;
   const char *_Static name;
   const char *_Static text; // expected-note {{'text' is defined here}}
-  int *_Owned_by(p) _Nullable in; // expected-note {{'in' is defined here}}
+  int *_Owned_by(drop) _Nullable in; // expected-note {{'in' is defined here}}
   void (*done)(int *_Owned p); // expected-note {{'done' is defined here}}
   int *after __counted_by(n); // expected-note {{'after' is defined here}}
   int *same /* as there */ __counted_by(n), *plain;
