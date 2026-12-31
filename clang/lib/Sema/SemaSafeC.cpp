@@ -2868,8 +2868,7 @@ public:
           << E->getPtr()->IgnoreParenImpCasts();
     if (E->isCmpXChg())
       checkAtomicPointer(E->getVal1());
-    if (E->getOpAsString().starts_with("__atomic_") ||
-        E->getOpAsString().starts_with("__scoped_"))
+    if (!E->getOpAsString().starts_with("__c11_atomic_"))
       S.SafeCDiag(E->getExprLoc(), "builtin-unchecked-name")
           << E->getOpAsString();
     return true;
