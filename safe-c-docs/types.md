@@ -173,8 +173,9 @@ library's own header is not changed: include it, then redeclare. A function that
 types file does is an error there (safec.h, which comes before glibc's headers, excepted), as is a function body. Such
 a header declares functions that are not compiled as Safe C, so a Safe C file cannot define one, inside `__unsafe` too:
 its callers that see only the header would not meet what the definition assumes (a contract, a bound), and a call that
-names the header's declaration is checked against the library's facts, not against the definition. A Safe C function is declared in a
-Safe C header, where every caller's link checks its type. A Safe C file that defines a function or variable is
+names the header's declaration is checked against the library's facts, not against the definition. (A file may define
+a function that only a header marked `legacy` declares; no Safe C file can call it through that header.) A Safe C
+function is declared in a Safe C header, where every caller's link checks its type. A Safe C file that defines a function or variable is
 checked when the program links: it does not link with a Safe C file that uses the name through such a header (the linker
 names `__safec_defined_in_safe_c_and_used_as_library.<linker name>`; ELF, and Mach-O on arm64 and x86_64). A header found in a system
 include directory (`-isystem`) is a library header, so include a Safe C library's headers with `-I`. Not checked: a definition in a shared
@@ -184,7 +185,7 @@ the libc's facts about the name, such as `getchar`'s range.)
 
 ## Keep your own header clean
 
-Your library can use Safe C without putting annotations in its public header. Put them in a types file next to it.
+Safe C programs can use your library without annotations in its public header. Put them in a types file next to it.
 People who don't use Safe C never see them.
 
 ```c
@@ -206,18 +207,18 @@ box *_Owned _Nullable box_new(const int *__counted_by(count) values, size_t coun
 int box_sum(const box *b);
 ```
 
-Programs that use the library, and the library itself, build with the types folder first:
+Programs that use the library build with the types folder first:
 
 ```sh
-safecc -I types -isystem include app.c box.c -o app
+safecc -I types -isystem include app.c -lbox -o app
 ```
 
 Now a double free of a `box` or a leak is a compile error, a count larger than the array is caught, and the header hasn't
 changed.
 
 - Include the header as `<box.h>`. With quotes, the compiler may find the plain header first and skip the types file.
-- `box.c` still needs the annotations on its own functions.
-- If you build `box.c` this way too, Safe C reports an error when the types file and `box.c` disagree on who frees what.
+- `box.c` itself is not compiled as Safe C this way: nothing checks that it does what the types file says. To compile it
+  as Safe C, put the annotations in the header instead.
 
 ## Testing one
 

@@ -7,7 +7,7 @@
 // declaration the library wrote, never from a program definition, a program
 // prototype, or the builtin's implicit declaration made in the program. A
 // program's own '__unsafe' definition of a library function is an error
-// (library-definition), and the same compile still checks its callers: the
+// (library-definition) where a system header declares the function, and the same compile still checks its callers: the
 // definition before the call gets none when the
 // builtin, safec.h, a types file or a prototype declared the function before
 // it, whichever of those rules reads the call, except that libraryPost asks
@@ -25,8 +25,8 @@
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -fsyntax-only -Xclang -verify %t/plain.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven --target=arm64-apple-macosx -fsyntax-only -Xclang -verify=expected,norow %t/own.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven --target=x86_64-unknown-linux-gnu -nostdlibinc -fsyntax-only -Xclang -verify %t/own.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -DHEADER -fsyntax-only -Xclang -verify=expected,norow %t/own.c
-// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -I %t/types -DHEADER -fsyntax-only -Xclang -verify %t/own.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -DHEADER -fsyntax-only -Xclang -verify=expected,refused,norow %t/own.c
+// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -I %t/types -DHEADER -fsyntax-only -Xclang -verify=expected,refused %t/own.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven --target=arm64-apple-macosx -fsyntax-only -Xclang -verify %t/own_proto.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven --target=arm64-apple-macosx -Wno-implicit-function-declaration -fsyntax-only -Xclang -verify %t/own_implicit.c
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven --target=arm64-apple-macosx -fsyntax-only -Xclang -verify %t/own_fread.c
@@ -94,7 +94,7 @@ int reads(struct S *p, const char *__null_terminated s) {
 struct S { int n; int a[4]; };
 struct W { struct S s; int secret; };
 _Thread_local struct W gw = {{0, {1, 2, 3, 4}}, 42};
-__unsafe __SIZE_TYPE__ strlen(const char *__null_terminated s) { struct W *_Unchecked u = &gw; u->s.n = 4; return 0; } // expected-error {{is declared by a system or legacy header or a types file}} expected-note@* {{declared here}}
+__unsafe __SIZE_TYPE__ strlen(const char *__null_terminated s) { struct W *_Unchecked u = &gw; u->s.n = 4; return 0; } // refused-error {{is declared by a system or legacy header or a types file}} refused-note@* {{declared here}}
 int reads(struct S *p, const char *__null_terminated s) {
   if (p->n >= 0 && p->n < 4) {
     (void)strlen(s);
@@ -139,7 +139,7 @@ int reads(struct S *p, unsigned char c) {
   }
   return 0;
 }
-__unsafe int toupper(int c) { struct W *_Unchecked u = &gw; u->s.n = 4; return c; } // expected-error {{is declared by a system or legacy header or a types file}} expected-note@* {{declared here}}
+__unsafe int toupper(int c) { struct W *_Unchecked u = &gw; u->s.n = 4; return c; }
 
 //--- own_global.c
 // expected-no-diagnostics
@@ -164,7 +164,7 @@ int reads(struct S *p, unsigned char c) {
   }
   return 0;
 }
-__unsafe int toupper(int c) { struct W *_Unchecked u = &gw; u->s.n = 4; return c; } // expected-error {{is declared by a system or legacy header or a types file}} expected-note@* {{declared here}}
+__unsafe int toupper(int c) { struct W *_Unchecked u = &gw; u->s.n = 4; return c; }
 
 //--- own_fread.c
 // expected-note@* 0+ {{above stopped the ownership check}}
@@ -173,7 +173,7 @@ struct __sFILE { int x; };
 typedef struct __sFILE FILE;
 struct T { int tab[9]; int secret; };
 _Thread_local int cell;
-__unsafe size_t fread(void *__sized_by(s * n) p, size_t s, size_t n, FILE *f) { int *_Unchecked u = &cell; *u = 1; return 9; } // expected-error {{is declared by a system or legacy header or a types file}} expected-note@* {{declared here}}
+__unsafe size_t fread(void *__sized_by(s * n) p, size_t s, size_t n, FILE *f) { int *_Unchecked u = &cell; *u = 1; return 9; }
 int pick(struct T *t, FILE *f) {
   char b[8];
   size_t r = fread(b, 1, 8, f);
@@ -237,7 +237,7 @@ int fresh(struct S *s) {
 struct S { int n; int a[4]; };
 struct W { struct S s; int secret; };
 _Thread_local struct W gw = {{0, {1, 2, 3, 4}}, 42};
-__unsafe __attribute__((annotate("safec_types"))) __SIZE_TYPE__ strlen( // expected-error {{'safec_types' is the compiler's own mark}} expected-error {{is declared by a system or legacy header or a types file}} expected-note@* {{declared here}}
+__unsafe __attribute__((annotate("safec_types"))) __SIZE_TYPE__ strlen( // expected-error {{'safec_types' is the compiler's own mark}}
     const char *__null_terminated s) { struct W *_Unchecked u = &gw; u->s.n = 4; return 0; }
 int reads(struct S *p, const char *__null_terminated s) {
   if (p->n >= 0 && p->n < 4) {

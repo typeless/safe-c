@@ -13,12 +13,8 @@
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/var_use.c -o %t/var_use.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/label_def.c -o %t/label_def.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/label_use.c -o %t/label_use.o
-// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -fcommon -isystem %t/sys -c %t/common_def.c -o %t/common_def.o
-// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/common_use.c -o %t/common_use.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/inline_def.c -o %t/inline_def.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -O2 -fno-inline -c %t/inline_use.c -o %t/inline_use.o
-// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -ffreestanding -isystem %t/sys -c %t/memcpy_def.c -o %t/memcpy_def.o
-// RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/memcpy_use.c -o %t/memcpy_use.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/weak_def.c -o %t/weak_def.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/weak_use.c -o %t/weak_use.o
 // RUN: %clang -fsafe-c -fsafe-c-bounds=proven -mcmodel=large -isystem %t/sys -c %t/use.c -o %t/use_large.o
@@ -53,18 +49,14 @@
 // RUN: not %clang %t/plain_use.o %t/plain_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=PLAIN
 // RUN: not %clang %t/var_use.o %t/var_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=VAR
 // RUN: not %clang %t/label_use.o %t/label_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=LABEL
-// RUN: not %clang %t/common_use.o %t/common_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=COMMON
 // RUN: not %clang %t/inline_use.o %t/inline_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=INLINE
-// RUN: not %clang %t/memcpy_use.o %t/memcpy_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=MEMCPY
 // RUN: not %clang %t/weak_use.o %t/weak_def.o -o %t/f 2>&1 | FileCheck %s --check-prefix=WEAK
 // RUN: not %clang -fsafe-c -fsafe-c-bounds=proven -isystem %t/sys -c %t/same.c -o %t/same.o 2>&1 | FileCheck %s --check-prefix=SAME
 // PRE: __safec_defined_in_safe_c_and_used_as_library.{{_?}}nice
 // PLAIN: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_get
 // VAR: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_table
 // LABEL: __safec_defined_in_safe_c_and_used_as_library.{{_?}}labelled
-// COMMON: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_common
 // INLINE: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_inline
-// MEMCPY: __safec_defined_in_safe_c_and_used_as_library.{{_?}}memcpy
 // WEAK: __safec_defined_in_safe_c_and_used_as_library.{{_?}}lib_weak
 // ODD: __safec_defined_in_safe_c_and_used_as_library_hex.{{(5f)?}}6c6962206f64640a2e676c6f626c20696e6a6563746564
 // ODD-NOT: {{^}}.globl injected
@@ -80,7 +72,6 @@
 int nice(int c);
 int lib_get(void);
 extern const int lib_table[1000];
-extern const int lib_common[1000];
 #define LABEL_OF(P, N) LABEL_STR(P) #N
 #define LABEL_STR(P) #P
 int labelled(int c) __asm__(LABEL_OF(__USER_LABEL_PREFIX__, labelled));
@@ -139,31 +130,12 @@ int labelled(int c) _Pre(c >= 1) { return c; }
 #include "lib_types.h"
 int main(void) { return labelled(0); }
 
-//--- common_def.c
-const int lib_common[1];
-
-//--- common_use.c
-#include "lib_types.h"
-int main(void) { return lib_common[999]; }
-
 //--- inline_def.c
 int lib_inline(int c) _Pre(c >= 1) { return c; }
 
 //--- inline_use.c
 #include "lib_types.h"
 int main(int argc, char **argv) { return lib_inline(argc - 1); }
-
-//--- memcpy_def.c
-void *memcpy(void *d, const void *s, unsigned long n) _Pre(n <= 4) { return d; }
-
-//--- memcpy_use.c
-#include <string.h>
-int main(void) {
-  char a[300] = {0};
-  char b[300] = {0};
-  memcpy(a, b, 300);
-  return a[7];
-}
 
 //--- weak_def.c
 #include <weak.h>

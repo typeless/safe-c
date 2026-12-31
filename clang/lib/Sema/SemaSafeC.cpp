@@ -796,6 +796,10 @@ const SafeCDiagInfo SafeCDiagTable[] = {
      "constant, joined by '&&'"},
     {"contract-type", SafeCRule::ContractNotReadable,
      "'%0' is not an integer: contracts compare integers"},
+    {"contract-only", SafeCRule::ContractNotReadable,
+     "%0 is a condition of a contract; use it in a '_Pre', '_Post' or "
+     "'_Invariant'",
+     /*InUnsafeToo=*/true},
     {"contract-terminated", SafeCRule::ContractNotReadable,
      "_Terminated takes a parameter or 'return' that points to bytes"},
     {"contract-writes", SafeCRule::ContractNotReadable,
@@ -1830,7 +1834,9 @@ bool clang::checkSafeCUnsafeFunction(Sema &S, const FunctionDecl *F,
     }
   if (mayCreateWithoutMode(S, F, Args))
     S.SafeCDiag(Loc, "open-mode") << F->getName();
-  else if (isUnknownLibraryCall(F))
+  else if (isUnknownLibraryCall(F) &&
+           !(safec::boundsProven(S.getCurFunctionDecl()) &&
+             isSafeCUndescribedLibrary(S, F)))
     S.SafeCDiag(Loc, "library-call-unknown") << F->getName();
   return false;
 }
@@ -4759,10 +4765,13 @@ static void checkDeclAllowed(Sema &S, const Decl *D) {
                    S.getSourceManager().getExpansionLoc(L)));
         break;
       }
+    const bool Stops = FD->isNoReturn() && FD->getIdentifier() &&
+                       safec::libraryContract(FD->getName()) ==
+                           safec::Lib::Stops;
     const FunctionDecl *Library = nullptr;
     for (const FunctionDecl *R : FD->redecls())
       if (R != FD && safec::isLibraryDeclaration(S.Context, R) &&
-          !(R->isImplicit() && FD->getBuiltinID() == Builtin::BIabort) &&
+          !(R->isImplicit() && Stops) &&
           !S.getPreprocessor().isSafeCLegacyFile(R->getLocation()) &&
           (!Unsafe ||
            S.getSourceManager().isInSystemHeader(R->getLocation())))

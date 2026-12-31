@@ -38,8 +38,7 @@ int f(void) { return 0; }
 
 //--- define.c
 // expected-note@* 0+ {{above stopped the ownership check}}
-int mkstemp(char *__null_terminated t) { return t[0]; } // expected-error {{'mkstemp' is declared by a system or legacy header or a types file, so it is not compiled as Safe C; declare a Safe C function in a Safe C header}}
-// expected-note@safec.h:* {{declared here}}
+int mkstemp(char *__null_terminated t) { return t[0]; } // expected-error {{'mkstemp' is the C library's}}
 
 //--- contract.c
 // expected-note@* 0+ {{above stopped the ownership check}}

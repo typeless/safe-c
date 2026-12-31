@@ -103,7 +103,7 @@ int in_expr(const int *__counted_by(4) p, int i) {
 int loop(const int *__counted_by(n) p, int n) {
   int s = 0;
   for (int i = 0; i <= n; i++)
-    s += get(p, n, i); // expected-error {{cannot prove '0 <= i'}} expected-note {{for example}} (n may be INT_MAX: then 'i++' wraps)
+    s += get(p, n, i); // expected-error {{cannot prove 'i < n'}} expected-note {{for example}}
   return s;
 }
 

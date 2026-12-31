@@ -42,7 +42,7 @@ const char *dl_last_error(void) _Until_next_call;
 static _Thread_local int last_error _Thread_variable;
 __bounds_proven int get(const int *__counted_by(n) p, int n, int i) _Pre(0 <= i && i < n);
 size_t find(const char *__counted_by(n) s, size_t n, char c) _Post(return < n);
-void clear(int *__counted_by(n) p, int n) _Writes(p);
+void reset(int *__counted_by(n) p, int n) _Writes(p);
 void wipe(char *__counted_by(n) p, int n) _WritesZero(p);
 int name(char *__counted_by(n) p, int n) _Post(return == 0 || _Terminated(p));
 struct ring { size_t pos; unsigned char buf[64]; } _Invariant(pos < 64);

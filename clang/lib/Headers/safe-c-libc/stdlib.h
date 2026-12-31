@@ -110,7 +110,7 @@ void *_Nullable (bsearch)(const void *_Nonnull key, const void *_Nonnull base,
 size_t (mbstowcs)(wchar_t *_Nullable d,
                   const char *__null_terminated _Nonnull s, size_t n);
 size_t (wcstombs)(char *_Nullable d,
-                  const wchar_t *__null_terminated _Nonnull s, size_t n);
+                  const wchar_t *__null_terminated _Nonnull wide, size_t n);
 
 void (arc4random_buf)(void *__sized_by(n) _Nonnull buf, size_t n);
 int (getloadavg)(double *__counted_by(n) _Nonnull loads, int n);

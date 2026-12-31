@@ -151,7 +151,7 @@ void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 void *bsearch(const void *, const void *, size_t, size_t,
               int (*)(const void *, const void *));
 size_t mbstowcs(wchar_t *, const char *, size_t);
-size_t wcstombs(char *, const wchar_t *, size_t);
+size_t wcstombs(char *__restrict __s, const wchar_t *__restrict __pwcs, size_t __n);
 void arc4random_buf(void *, size_t);
 int getloadavg(double *, int);
 int rand_r(unsigned *);
@@ -290,7 +290,10 @@ void *_Owned _Nullable grow(void *_Owned _Nullable p) {
   void *_Owned _Nullable q = realloc(0, 8);
   free(q);
   free(0);
-  return realloc(p, 16);
+  void *_Owned _Nullable more = realloc(p, 16);
+  if (!more)
+    free(p);
+  return more;
 }
 
 //--- nonnull.c
