@@ -1784,8 +1784,9 @@ void CIRGenFunction::emitCallArgs(
   // there are certain language constructs that require left-to-right
   // evaluation, and in those cases we consider the evaluation order requirement
   // to trump the "destruction order is reverse construction order" guarantee.
-  bool leftToRight = CodeGenUtils::shouldEvaluateArgsLeftToRight(
-      order, getTarget().getCXXABI());
+  bool leftToRight = (getLangOpts().SafeC && !getLangOpts().CPlusPlus) ||
+                     CodeGenUtils::shouldEvaluateArgsLeftToRight(
+                         order, getTarget().getCXXABI());
 
   auto maybeEmitImplicitObjectSize = [&](size_t i, const Expr *arg,
                                          RValue emittedArg) {

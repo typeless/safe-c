@@ -2586,6 +2586,17 @@ CFGBlock *CFGBuilder::VisitStmt(Stmt *S, AddStmtChoice asc) {
 CFGBlock *CFGBuilder::VisitChildren(Stmt *S) {
   CFGBlock *B = Block;
 
+  if (const auto *AE = dyn_cast<AtomicExpr>(S);
+      AE && BuildOpts.CodeGenOrder && AE->isCmpXChg()) {
+    llvm::SmallVector<Stmt *, 6> Operands(S->children());
+    std::swap(*llvm::find(Operands, AE->getOrderFail()),
+              *llvm::find(Operands, AE->getVal2()));
+    for (Stmt *Operand : llvm::reverse(Operands))
+      if (CFGBlock *R = Visit(Operand))
+        B = R;
+    return B;
+  }
+
   // Visit the children in their reverse order so that they appear in
   // left-to-right (natural) order in the CFG.
   reverse_children RChildren(S, *Context);
@@ -2813,6 +2824,12 @@ CFGBlock *CFGBuilder::VisitBinaryOperator(BinaryOperator *B,
     if (asc.alwaysAdd(*this, B)) {
       autoCreateBlock();
       appendStmt(Block, B);
+    }
+    if (BuildOpts.CodeGenOrder &&
+        B->getLHS()->getType().getAtomicUnqualifiedType()->isRecordType()) {
+      CFGBlock *RBlock = Visit(B->getRHS());
+      CFGBlock *LBlock = Visit(B->getLHS());
+      return LBlock ? LBlock : RBlock;
     }
     Visit(B->getLHS());
     return Visit(B->getRHS());

@@ -2101,6 +2101,28 @@ void AggExprEmitter::VisitTypeTraitExpr(const TypeTraitExpr *E) {
   EmitComparisonResult(E, CmpInfo, ResultValue);
 }
 
+/// It matters what runs before E: E changes something, or, in Safe C, whose
+/// bounds proofs follow the order written, control may leave E from a call or a
+/// statement expression.
+static bool hasOrder(const ASTContext &Ctx, const Expr *E) {
+  if (E->HasSideEffects(Ctx))
+    return true;
+  if (!Ctx.getLangOpts().SafeC)
+    return false;
+  llvm::SmallVector<const Stmt *, 8> Pending{E};
+  while (!Pending.empty()) {
+    const Stmt *S = Pending.pop_back_val();
+    if (!S)
+      continue;
+    if (isa<StmtExpr, CallExpr>(S))
+      return true;
+    if (const auto *OVE = dyn_cast<OpaqueValueExpr>(S))
+      Pending.push_back(OVE->getSourceExpr());
+    llvm::append_range(Pending, S->children());
+  }
+  return false;
+}
+
 void AggExprEmitter::VisitBinaryOperator(const BinaryOperator *E) {
   if (E->getOpcode() == BO_PtrMemD || E->getOpcode() == BO_PtrMemI)
     VisitPointerToDataMemberBinaryOperator(E);
@@ -2123,7 +2145,7 @@ void AggExprEmitter::VisitCompoundAssignOperator(CompoundAssignOperator *E) {
   assert(E->getType()->isPointerTypeWithBounds());
   const ASTContext &Ctx = CGF.getContext();
   LValue LV;
-  if (E->getLHS()->HasSideEffects(Ctx) || E->getRHS()->HasSideEffects(Ctx)) {
+  if (hasOrder(Ctx, E->getLHS()) || hasOrder(Ctx, E->getRHS())) {
     // The right side first, then the place, once: the order ClangIR has,
     // where ownership was checked.
     llvm::Value *Idx = CGF.EmitScalarExpr(E->getRHS());
@@ -2172,8 +2194,8 @@ void AggExprEmitter::EmitCheckedBoundPointerArithmetic(
   // In the order written, as ClangIR does: one side may free what the other
   // reads. Without side effects the order does not matter, and this one keeps
   // the generated code upstream's tests expect.
-  bool IdxFirst = !Base->HasSideEffects(CGF.getContext()) &&
-                  !Idx->HasSideEffects(CGF.getContext());
+  bool IdxFirst =
+      !hasOrder(CGF.getContext(), Base) && !hasOrder(CGF.getContext(), Idx);
   if (IdxFirst)
     ;
   else if (const auto *ASE = dyn_cast<ArraySubscriptExpr>(E))
@@ -2290,8 +2312,8 @@ void AggExprEmitter::VisitBinAssign(const BinaryOperator *E) {
   const bool WidePointer = E->getLHS()->getType()->isPointerTypeWithBounds();
   if ((CodeGenUtils::isBlockVarRef(E->getLHS()) &&
        E->getRHS()->HasSideEffects(CGF.getContext())) ||
-      (WidePointer && (E->getLHS()->HasSideEffects(CGF.getContext()) ||
-                       E->getRHS()->HasSideEffects(CGF.getContext())))) {
+      (WidePointer && (hasOrder(CGF.getContext(), E->getLHS()) ||
+                       hasOrder(CGF.getContext(), E->getRHS())))) {
     // Ensure that we have a destination, and evaluate the RHS into that.
     EnsureDest(E->getRHS()->getType());
     Visit(E->getRHS());

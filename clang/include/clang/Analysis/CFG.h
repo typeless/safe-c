@@ -1338,6 +1338,11 @@ public:
     // 'x < 10 || x > 5' is taken as always true. False for a NaN, and for an
     // x another thread or a device changes between the two reads.
     bool PruneIncorrectLogic = true;
+    /// Evaluate operands in the order of C code generation where it differs:
+    /// the left side of an assignment of structs or unions before the right
+    /// side, and the new value of a compare-and-exchange before its failure
+    /// order.
+    bool CodeGenOrder = false;
 
     BuildOptions() = default;
 

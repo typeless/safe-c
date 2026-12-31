@@ -1394,6 +1394,39 @@ if (!t || !u) return;""", {
                "for (k = 0; k < 4 && ++fuel < 40; k++) { slide(s); if ({cond}) t[s->at + {n}] = 1; else {assign} }",
                "do { slide(s); if ({cond}) break; {assign} } while (go(0) && ++fuel < 40);\nt[s->at + {n}] = 1;"],
 }, "struct F *s", "go(0) ? &one : &two")
+SHAPES["calls"] = Shape("""struct T { int k, v; };
+struct Q { int n; struct T t[6]; };
+static struct Q kept = {0};
+static struct T made(int *p) _Post(0 <= *p && *p < 6) _Writes(p) { *p = *p & 1 ? 5 : 0; struct T t = {1, 2}; return t; }
+static struct T same(int k) _Writes() { struct T t = {k, k}; return t; }
+static struct T less(int *p) _Pre(0 < *p && *p <= 6) _Post(0 <= *p && *p < 6) _Writes(p) { *p -= 1; struct T t = {1, 2}; return t; }
+static int next(int *p) _Post(0 <= return && return < 6) _Post(0 <= *p && *p < 6) _Writes(p) { *p = *p & 1 ? 5 : 1; return 5; }""", """int i = {k}, j = input();
+struct T a[6] = {0}, b[6] = {0};
+struct Q *q = &kept;
+q->n = {k};
+unsigned char s[6] = {0};
+int x[6] = {0}, y[6] = {0};
+int *p0 = x, *p1 = y;""", {
+    "k": ["0", "3", "5", "6", "7", "input()"],
+    "body": ["{stmt}\n", "{stmt}\n{stmt}\n", "{stmt}\n{stmt}\n{stmt}\n"],
+    "place": ["i", "i", "j", "q->n"],
+    "to": ["a[{place}]", "a[{place}]", "a[i++]", "a[next(&{place})]", "q->t[{place}]"],
+    "from": ["made(&{place})", "made(&{place})", "same({place})", "b[{place}]", "b[next(&{place})]", "(made(&{place}), b[{place}])"],
+    "assign": ["i = {k};", "j = {k};", "q->n = {k};", "touch(&{place});", "i++;"],
+    "cond": ["go(0)", "0 <= i && i < 6", "0 <= j && j < 6", "0 <= q->n && q->n < 6", "0 < i && i <= 6"],
+    "access": ["{to} = {from};", "{to} = {from};", "{to} = {from};",
+               "if (0 < i && i <= 6) a[i] = less(&i);",
+               "a[next(&{place})].k = b[{place}].k;",
+               "a[{place}].k = made(&{place}).k;",
+               "a[{place}].k += next(&{place});",
+               "a[(i = {k}, 0)] = less(&i);",
+               "a[{place}] = ({ if ({cond}) goto out; {from}; });",
+               "a[{place}] = {cond} ? {from} : same(1);",
+               "b[0].k = *(({ if (!({cond})) goto out; p0; }) + s[{place}]);",
+               "*(s[{place}] ? &p0 : &p1) = ({ if (!({cond})) goto out; p1; });",
+               "*(s[{place}] ? &p0 : &p1) += ({ if (!({cond})) goto out; 0; });",
+               "b[same(a[{place}].k + next(&{place})).k * 0 + {place}] = {from};"],
+})
 
 
 def expand(text, rules, rng, depth=0):
