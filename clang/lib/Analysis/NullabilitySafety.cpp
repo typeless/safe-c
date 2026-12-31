@@ -4851,6 +4851,9 @@ void clang::runNullabilitySafetyOnTU(
       AC.getCFGBuildOptions().AddImplicitDtors =
           !TU->getASTContext().getLangOpts().CPlusPlus &&
           safec::boundsProven(Def);
+      AC.getCFGBuildOptions().CodeGenOrder =
+          TU->getASTContext().getLangOpts().SafeC &&
+          !TU->getASTContext().getLangOpts().CPlusPlus;
       if (!AC.getCFG())
         continue;
       Driver.startFunction(Def);
