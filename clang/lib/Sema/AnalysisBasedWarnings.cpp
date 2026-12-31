@@ -4475,6 +4475,7 @@ void clang::sema::AnalysisBasedWarnings::IssueWarnings(
     SafeCAC.getCFGBuildOptions() = AC.getCFGBuildOptions();
     SafeCAC.getCFGBuildOptions().setAllAlwaysAdd();
     SafeCAC.getCFGBuildOptions().PruneIncorrectLogic = false;
+    SafeCAC.getCFGBuildOptions().CodeGenOrder = true;
     if (const auto *FD = dyn_cast<FunctionDecl>(D))
       checkSafeCContractBody(S, FD);
     std::optional<safec::core::Function> Core = lowerSafeCCore(S, D, SafeCAC);

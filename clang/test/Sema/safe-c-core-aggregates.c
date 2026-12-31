@@ -50,10 +50,10 @@ int call_init(void) {
 }
 
 // CHECK-LABEL: core call_through_pointer
+// CHECK: [[Q:%[0-9]+]] = load struct S *__single
 // CHECK: = call mk()
 // CHECK: [[T:%[0-9]+]] = slot
-// CHECK: [[Q:%[0-9]+]] = load struct S *__single
-// CHECK-NEXT: [[V:%[0-9]+]] = load int [[T]]
+// CHECK: [[V:%[0-9]+]] = load int [[T]]
 // CHECK: store int [[Q]], [[V]]
 // CHECK: ret
 void call_through_pointer(struct S *q) { *q = mk(); }
@@ -107,8 +107,8 @@ int union_parameter(union U u) { return u.i; }
 
 // CHECK-LABEL: core union_copy
 // CHECK: store int {{%[0-9]+}}, 1
-// CHECK-NEXT: [[S:%[0-9]+]] = slot 1
 // CHECK-NEXT: [[D:%[0-9]+]] = slot 0
+// CHECK-NEXT: [[S:%[0-9]+]] = slot 1
 // CHECK-NEXT: = call unknown<BinaryOperator>([[D]], [[S]])
 int union_copy(void) {
   union U a = {0}, b = {1};
