@@ -9,9 +9,11 @@ unity.c, the test harness, is compiled as plain C.
 
 cJSON.c is passed `-include safe-c/cJSON.c.h`, a types file that says its free
 wrapper reads none of the memory it is given, that `offset <= length` in a parse
-buffer, and what five static functions write. With those relations, and with
-indexes and guards that cannot wrap in the parser and printer, 48 accesses still
-need a check at run time. `print` and `cJSON_PrintBuffered` test once that the
+buffer, and what eight static functions write. Three of those are the scanners
+of `cJSON_Minify`: each takes an index, returns a later one, and says that the
+string still ends after it (`_Terminated(json + return)`). With those relations,
+and with indexes and guards that cannot wrap in the parser and printer, 25
+accesses still need a check at run time. `print` and `cJSON_PrintBuffered` test once that the
 printed length is inside the buffer, which it always is.
 
 ## Cost

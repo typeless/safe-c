@@ -22,3 +22,6 @@ static unsigned char *_Owned _Nullable __counted_by_or_null(size) reallocate_byt
 static char *_Owned __null_terminated end_string(unsigned char *_Owned __counted_by(length + 1) bytes, size_t length) _Writes(bytes);
 static unsigned char utf16_literal_to_utf8(const unsigned char *__counted_by(input_length) const input_pointer, const size_t input_length, unsigned char *__counted_by(4) const output, unsigned char *output_length) _Pre(6 <= input_length) _Writes(output, output_length);
 static unsigned parse_hex4(const unsigned char *__counted_by(4) const input) _Writes();
+static size_t skip_oneline_comment(const char *__bidi_indexable const json, size_t start) _Pre(_Terminated(json + start + 2)) _Post(start + 2 <= return && _Terminated(json + return)) _Writes();
+static size_t skip_multiline_comment(const char *__bidi_indexable const json, size_t start) _Pre(_Terminated(json + start + 2)) _Post(start + 2 <= return && _Terminated(json + return)) _Writes();
+static size_t minify_string(char *__bidi_indexable const json, size_t start, size_t output) _Pre(output <= start && _Terminated(json + start + 1)) _Post(start + 1 <= return && _Terminated(json + return)) _Writes(json);

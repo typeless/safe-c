@@ -3184,10 +3184,10 @@ fail:
 
 /* The cursors below are indexes into json rather than pointers to pointers. */
 
-/* returns the index after the comment that starts at input */
-static size_t skip_oneline_comment(const char *__bidi_indexable const json, size_t input)
+/* returns the index after the comment that starts at start */
+static size_t skip_oneline_comment(const char *__bidi_indexable const json, size_t start)
 {
-    input += static_strlen("//");
+    size_t input = start + static_strlen("//");
 
     for (; json[input] != '\0'; ++input)
     {
@@ -3198,10 +3198,10 @@ static size_t skip_oneline_comment(const char *__bidi_indexable const json, size
     return input;
 }
 
-/* returns the index after the comment that starts at input */
-static size_t skip_multiline_comment(const char *__bidi_indexable const json, size_t input)
+/* returns the index after the comment that starts at start */
+static size_t skip_multiline_comment(const char *__bidi_indexable const json, size_t start)
 {
-    input += static_strlen("/*");
+    size_t input = start + static_strlen("/*");
 
     for (; json[input] != '\0'; ++input)
     {
@@ -3213,26 +3213,30 @@ static size_t skip_multiline_comment(const char *__bidi_indexable const json, si
     return input;
 }
 
-static void minify_string(char *__bidi_indexable const json, size_t *input, size_t *output) {
-    json[*output] = json[*input];
-    *input += static_strlen("\"");
-    *output += static_strlen("\"");
+/* returns the index after the string that starts at start; what is written from
+   output on is as long as what is read */
+static size_t minify_string(char *__bidi_indexable const json, size_t start, size_t output) {
+    size_t input = start;
+
+    json[output] = json[input];
+    input += static_strlen("\"");
+    output += static_strlen("\"");
 
 
-    for (; json[*input] != '\0'; (void)++(*input), ++(*output)) {
-        json[*output] = json[*input];
+    for (; json[input] != '\0'; (void)++input, ++output) {
+        json[output] = json[input];
 
-        if (json[*input] == '\"') {
-            json[*output] = '\"';
-            *input += static_strlen("\"");
-            *output += static_strlen("\"");
-            return;
-        } else if ((json[*input] == '\\') && (json[*input + 1] == '\"')) {
-            json[*output + 1] = json[*input + 1];
-            *input += static_strlen("\"");
-            *output += static_strlen("\"");
+        if (json[input] == '\"') {
+            json[output] = '\"';
+            input += static_strlen("\"");
+            return input;
+        } else if ((json[input] == '\\') && (json[input + 1] == '\"')) {
+            json[output + 1] = json[input + 1];
+            input += static_strlen("\"");
+            output += static_strlen("\"");
         }
     }
+    return input;
 }
 
 CJSON_PUBLIC(void) cJSON_Minify(char *_Nullable __null_terminated string _Noescape)
@@ -3240,6 +3244,7 @@ CJSON_PUBLIC(void) cJSON_Minify(char *_Nullable __null_terminated string _Noesca
     char *json = NULL;
     size_t from = 0;
     size_t into = 0;
+    size_t next = 0;
 
     if (string == NULL)
     {
@@ -3253,6 +3258,7 @@ CJSON_PUBLIC(void) cJSON_Minify(char *_Nullable __null_terminated string _Noesca
 
     while (json[from] != '\0')
     {
+        _Invariant(into <= from);
         switch (json[from])
         {
             case ' ':
@@ -3276,7 +3282,9 @@ CJSON_PUBLIC(void) cJSON_Minify(char *_Nullable __null_terminated string _Noesca
                 break;
 
             case '\"':
-                minify_string(json, &from, &into);
+                next = minify_string(json, from, into);
+                into += next - from;
+                from = next;
                 break;
 
             default:
