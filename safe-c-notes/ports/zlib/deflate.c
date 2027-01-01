@@ -483,9 +483,9 @@ local void fill_window(deflate_state *s)
             if (s->block_start < LONG_MIN + 32768L)
                 s->block_start = LONG_MIN + 32768L;
             s->block_start -= (long) wsize;
+            if (s->insert > s->strstart - wsize)
+                s->insert = s->strstart - wsize;
             s->strstart    -= wsize; /* we now have strstart >= MAX_DIST */
-            if (s->insert > s->strstart)
-                s->insert = s->strstart;
             slide_hash(s->head, s->hash_size, s->prev, s->w_size);
             s->slid = 1;
             more += wsize;
@@ -2045,12 +2045,12 @@ local block_state deflate_stored(deflate_state *s, int flush) {
             if (s->window_size - s->strstart <= used &&
                 s->strstart >= s->w_size) { /* Safe C: as used < w_size */
                 /* Slide the window down. */
+                if (s->insert > s->strstart - s->w_size)
+                    s->insert = s->strstart - s->w_size;
                 s->strstart -= s->w_size;
                 zmemcpy(s->window, s->window + s->w_size, s->strstart);
                 if (s->matches < 2)
                     s->matches++;   /* add a pending slide_hash() */
-                if (s->insert > s->strstart)
-                    s->insert = s->strstart;
             }
             /* Safe C: never, used < w_size, or it is less than the room */
             if (used > s->window_size - s->strstart) __builtin_trap();
@@ -2080,14 +2080,14 @@ local block_state deflate_stored(deflate_state *s, int flush) {
     if (s->strm->avail_in > have && s->block_start >= (long)s->w_size &&
         s->strstart >= s->w_size) { /* Safe C: strstart >= block_start */
         /* Slide the window down. */
+        if (s->insert > s->strstart - s->w_size)
+            s->insert = s->strstart - s->w_size;
         s->block_start -= s->w_size;
         s->strstart -= s->w_size;
         zmemcpy(s->window, s->window + s->w_size, s->strstart);
         if (s->matches < 2)
             s->matches++;           /* add a pending slide_hash() */
         have += s->w_size;          /* more space now */
-        if (s->insert > s->strstart)
-            s->insert = s->strstart;
     }
     if (have > s->strm->avail_in)
         have = s->strm->avail_in;
