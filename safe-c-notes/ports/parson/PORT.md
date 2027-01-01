@@ -95,6 +95,9 @@ Forced, and a maintainer would probably take it:
    writes up to four bytes without a test: its `_Pre(*output_pos + 4 <= output_size)` asks
    its caller for the room, and `process_string` tests it once per `\u`. The test refuses
    only a string that ends before the four digits, which `parse_utf16` refused.
+   The `_Invariant` of `json_object_t` says `cell_capacity >= 0`, which is always true: an
+   integer field keeps its value over writes to other types only if an `_Invariant` names it,
+   and six accesses to the cells need that.
    The allocators of `n` elements refuse an `n` whose size in bytes does not fit `size_t`.
 
 Forced, and a maintainer would ask why:
@@ -113,7 +116,9 @@ Only to avoid compiler defects:
     parameter (the crash): name_at, value_at, array_value_at, findn_value, remove_at,
     json_array_take, both clear_items, json_object_put.
 13. The first version returned strings through a `JSON_String *_Exclusive`; that compiled and
-    trapped at run time (defect 2), so it returns a `__bidi_indexable` pointer.
+    trapped at run time (defect 2), so it returns a pointer with its size, 0 included, in
+    `*output_size`, where upstream gives the length without the 0. The size is written after
+    the hook frees the first buffer: the hook may write any memory the compiler knows of.
 
 ### API and behaviour changes
 
