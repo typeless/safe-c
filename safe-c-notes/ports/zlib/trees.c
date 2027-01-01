@@ -115,14 +115,14 @@ local int base_dist[D_CODES];
 #endif /* defined(GEN_TREES_H) || !defined(STDC) */
 
 struct static_tree_desc_s {
-    const ct_data *_Nullable __bidi_indexable static_tree;
-                                 /* static tree or NULL (Safe C: with the
-                                    bounds of the table, as extra_bits) */
+    const ct_data *_Nullable __counted_by_or_null(elems) static_tree;
+                                 /* static tree or NULL (Safe C: with its
+                                    size) */
     const intf *__bidi_indexable extra_bits; /* extra bits for each code */
     int     extra_base;          /* base index for extra_bits */
     int     elems;               /* max number of elements in the tree */
     int     max_length;          /* max bit length for the codes */
-} _Invariant(0 <= elems && elems <= L_CODES && 0 < max_length
+} _Invariant(3 <= elems && elems <= L_CODES && 0 < max_length
              && max_length <= MAX_BITS);
 
 #ifdef NO_INIT_GLOBAL_POINTERS

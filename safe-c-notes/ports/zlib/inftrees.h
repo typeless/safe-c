@@ -71,9 +71,11 @@ struct code_lens {
 
 int ZLIB_INTERNAL inflate_table(codetype type,
                                 const struct code_lens FAR *lens, unsigned from,
-                                unsigned end, code FAR *__bidi_indexable FAR *table,
+                                unsigned end, code FAR *__counted_by(limit) table,
+                                unsigned limit, unsigned FAR *taken,
                                 unsigned FAR *bits,
                                 unsigned short FAR *__counted_by(288) work)
-    _Pre(from <= end && end <= 320);
+    _Pre(from <= end && end <= 320 && 2 <= limit)
+    _Post(*taken <= limit);
 struct inflate_state;
 void ZLIB_INTERNAL inflate_fixed(struct inflate_state FAR *state);

@@ -24,7 +24,8 @@ header of declarations for the plain C files. Speed is 0.96x to 0.99x stock.
 | `adler32()`, `crc32()`'s buffer | `len` | `zunported.h` (and `zlib.h`) |
 | `state->window` | `walloc`, new: bytes allocated | `inflate.h` |
 | `state->lencode`, `state->distcode` | `lensize`, `distsize` | `inflate.h` |
-| `state->next` (where the next table is built) | the bounds of `codes[]` | `inflate.h`, `__bidi_indexable` |
+| `inflate_table()`'s `table` | `limit`, new: `ENOUGH_LENS` or `ENOUGH_DISTS`; `*taken`, new, is how many entries it used, at most `limit` | `inftrees.h` |
+| `state->next` (the next free entry) | the bounds of `codes[]` | `inflate.h`, `__bidi_indexable` |
 | `inflate_table()`'s `lens` | 320, the size of its struct; `from` <= `end` <= 320 | `inftrees.h` |
 | `inflate_table()`'s `work` | 288, the most codes a table has | `inftrees.h` |
 | `inflate_fast()`'s `beg` (output start of this `inflate()` call) | `start` | `inffast.h`, new parameter |
@@ -53,6 +54,7 @@ are set (see [Deflate](#deflate)).
 | `window_of(state)`: the window, or a one-byte static array before it is allocated | the window is null until first used, and whave is 0 then, so nothing reads it. Readers need no null test, and a read that went wrong is out of bounds and traps |
 | `inflateCopy()` copies `z_stream` and the state with struct assignments, not `zmemcpy` | a struct assignment keeps each pointer with its bounds |
 | `inflate()`'s match copy is one call to `copy_bytes()` (moved from inffast.c to inflate.h) | checked once per match, not once per byte |
+| `inflate_table()` compares `used` with `limit` where it compared it with `ENOUGH_LENS` or `ENOUGH_DISTS` by `type`; its caller moves `state->next` by `*taken` | inftrees.c needs 12 checks instead of 17. A `CODES` table, which had no such test, now has one that always passes: it uses at most 128 entries |
 | `inflate_table()`: in the `CODES` case `base` and `extra` point at `work` (never read), and the `DISTS` case is the `default` | so every path sets them non-null, as zlib 1.2 had it |
 | `inflateSetDictionary()` calls `updatewindow()` with 0 bytes where the dictionary is null | the length is 0 there, so the call is the same; a null dictionary with a length traps, as before |
 | `inflateSync()` searches only if `next_in` is not null | a null `next_in` has `avail_in` 0, so there is nothing to search; stock zlib's result is the same |
@@ -139,7 +141,8 @@ where zlib's API hands over memory with no size (the gzip header strings when no
 | `s->pending_out` | the bounds of `pending_buf` | `deflate.h`, `__bidi_indexable` |
 | `s->sym_buf` (`d_buf`, `l_buf` with `LIT_MEM`) | `sym_end` | `deflate.h` |
 | `tree_desc.dyn_tree` | the bounds of `dyn_ltree`, `dyn_dtree` or `bl_tree` | `deflate.h`, `__bidi_indexable` |
-| `static_tree_desc.static_tree`, `extra_bits` | the bounds of the static table | `trees.c`, `__bidi_indexable` |
+| `static_tree_desc.static_tree` | `elems`, which is 3 to `L_CODES` | `trees.c`, `__counted_by_or_null` |
+| `static_tree_desc.extra_bits` | the bounds of the static table | `trees.c`, `__bidi_indexable` |
 | `_length_code.code`, `_dist_code.code` | 256 and 512, their sizes in `trees.h` | `deflate.h` (were `[]`) |
 | the tree arguments of `gen_codes()`, `scan_tree()`, `send_tree()` | `max_code + 1`, and one more for the guard | `trees.c` |
 | the trees of `build_tree()`, `compress_block()` | `2 * elems + 1`; `L_CODES + 2` and `D_CODES` | `trees.c` |
@@ -176,6 +179,7 @@ sizes are taken on trust. One that sets them (a Safe C caller, or one that reuse
 | Trees have their sizes: `build_tree()` takes the tree and `elems` (it holds `2 * elems + 1`) and returns `max_code`, which `build_bl_tree()`, `scan_tree()`, `send_tree()` and `send_all_trees()` take with its range; `compress_block()` takes trees of `L_CODES + 2` and `D_CODES`. `_length_code` is a struct whose codes are below `LENGTH_CODES`, as `_dist_code` is | trees.c needs 41 checks instead of 66. |
 | `pqdownheap()` and `gen_bitlen()` take the tree with the number of its nodes, and state which elements of `heap[]` are nodes of that tree: `_Pre(s->heap[1 ... s->heap_len] < nodes)`, and from `heap_max` on for `gen_bitlen()`, which takes `max_code` from `build_tree()`. The loops of `build_tree()` state the same in their `_Invariant`s, and `pqdownheap()`'s `_Writes` says that it changes only these elements | trees.c needs 19 checks instead of 39. No test is added, and the state's layout is as before: the two functions gain arguments, and no longer carry a tree's bounds |
 | `deflateCopy()` copies `z_stream` and the state with struct assignments, not `zmemcpy` | a struct assignment keeps each pointer with its bounds |
+| `set_buffers()` says which sizes it leaves; `deflateCopy()` reads the source's buffers and sizes into locals before it writes the new state | a write to one state may change another, as far as the compiler knows. deflate.c needs 38 checks instead of 39 (not with `LIT_MEM`) and, with the size of `static_tree`, trees.c 18 instead of 19 |
 | `read_buf()` moves `next_in` and `avail_in` together, after the copy | a counted pointer is stored with its count |
 | `flush_pending()`, `deflate_stored()`: `next_out` and `avail_out` move together; `next_out_of()` returns `next_out`, trapping if null | `deflate()` returns `Z_STREAM_ERROR` for a null `next_out` before compressing, so it never traps |
 | `deflate_stored()` keeps `in`, `next_in` at the start of the call, and reads back the bytes it copied from `in` | stock read them at `next_in - used`; a pointer reloaded from `next_in` only knows the space ahead of it |
