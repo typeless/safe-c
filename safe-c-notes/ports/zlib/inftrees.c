@@ -34,12 +34,14 @@ const char inflate_copyright[] =
 /*
    Build a set of tables to decode the provided canonical Huffman code.
    The code lengths are lens->len[from..end-1] (Safe C: a struct and its
-   indices, so that their limit is known here).  The result starts at *table,
+   indices, so that their limit is known here).  The result starts at table,
    whose indices are 0..2^bits-1.  work is a writable array of at least
    lens shorts, which is used as a work area.  type is the type of code
    to be generated, CODES, LENS, or DISTS.  On return, zero is success,
    -1 is an invalid code, and +1 means that ENOUGH isn't enough.  table
-   on return points to the next available entry's address.  bits is the
+   has room for limit entries, and taken on return is how many of them are
+   used (Safe C: a size in place of a moved pointer), 0 if the result is
+   not zero.  bits is the
    requested root table index bits, and on return it is the actual root
    table index bits.  It will differ if the request is greater than the
    longest code or if it is less than the shortest code.
@@ -49,7 +51,8 @@ const char inflate_copyright[] =
 #endif
 int ZLIB_INTERNAL inflate_table(codetype type,
                                 const struct code_lens FAR *lens, unsigned from,
-                                unsigned end, code FAR *__bidi_indexable FAR *table,
+                                unsigned end, code FAR *__counted_by(limit) table,
+                                unsigned limit, unsigned FAR *taken,
                                 unsigned FAR *bits,
                                 unsigned short FAR *__counted_by(288) work)
 #ifdef CONTRACTS
@@ -72,11 +75,12 @@ int ZLIB_INTERNAL inflate_table(codetype type,
     c_pre (c_fresh(work, end * sizeof(unsigned short)))
     c_pre (c_fresh(bits, sizeof(unsigned)))
     c_pre (*bits == 3)
-    c_pre (c_fresh(table, sizeof(code FAR *)))
+    c_pre (limit == ENOUGH_LENS)
+    c_pre (c_fresh(taken, sizeof(unsigned)))
     /* The line under test. The doc-comment says indices 0..2^bits-1, so this
        is exactly what a caller reading it would allocate. Widen it and the
        proof goes green -- that is the control. */
-    c_pre (c_fresh(*table, (1u << 3) * sizeof(code)))
+    c_pre (c_fresh(table, (1u << 3) * sizeof(code)))
 #endif
 {
     unsigned len;               /* a code's length in bits */
@@ -160,9 +164,10 @@ int ZLIB_INTERNAL inflate_table(codetype type,
         here.op = (unsigned char)64;    /* invalid code marker */
         here.bits = (unsigned char)1;
         here.val = (unsigned short)0;
-        *(*table)++ = here;             /* make a table to force an error */
-        *(*table)++ = here;
+        table[0] = here;                /* make a table to force an error */
+        table[1] = here;
         *bits = 1;
+        *taken = 2;
         return 0;     /* no symbols, but wait for decoding to report error */
     }
     for (min = 1; min < max; min++)
@@ -174,10 +179,15 @@ int ZLIB_INTERNAL inflate_table(codetype type,
     for (len = 1; len <= MAXBITS; len++) {
         left <<= 1;
         left -= count[len];
-        if (left < 0) return -1;        /* over-subscribed */
+        if (left < 0) {
+            *taken = 0;
+            return -1;                  /* over-subscribed */
+        }
     }
-    if (left > 0 && (type == CODES || max != 1))
+    if (left > 0 && (type == CODES || max != 1)) {
+        *taken = 0;
         return -1;                      /* incomplete set */
+    }
 
     /* generate offsets into symbol table for each length for sorting */
     offs[1] = 0;
@@ -209,10 +219,10 @@ int ZLIB_INTERNAL inflate_table(codetype type,
        entered in the tables.
 
        used keeps track of how many table entries have been allocated from the
-       provided *table space.  It is checked for LENS and DIST tables against
-       the constants ENOUGH_LENS and ENOUGH_DISTS to guard against changes in
-       the initial root table size constants.  See the comments in inftrees.h
-       for more information.
+       provided table space.  It is checked against limit, which inflate()
+       sets to the constants ENOUGH_LENS and ENOUGH_DISTS, to guard against
+       changes in the initial root table size constants.  See the comments in
+       inftrees.h for more information.
 
        sym increments through all symbols, and the loop terminates when
        all codes of length max, i.e. all codes, have been processed.  This
@@ -241,7 +251,7 @@ int ZLIB_INTERNAL inflate_table(codetype type,
     huff = 0;                   /* starting code */
     sym = 0;                    /* starting code symbol */
     len = min;                  /* starting code length */
-    next = *table;              /* current table to fill in */
+    next = table;               /* current table to fill in */
     curr = root;                /* current table index bits */
     drop = 0;                   /* current bits to drop from code for index */
     low = (unsigned)(-1);       /* trigger new sub-table when len > root */
@@ -249,9 +259,10 @@ int ZLIB_INTERNAL inflate_table(codetype type,
     mask = used - 1;            /* mask for comparing low */
 
     /* check available table space */
-    if ((type == LENS && used > ENOUGH_LENS) ||
-        (type == DISTS && used > ENOUGH_DISTS))
+    if (used > limit) {
+        *taken = 0;
         return 1;
+    }
 
     /* process all codes and make table entries */
     for (;;) {
@@ -318,15 +329,16 @@ int ZLIB_INTERNAL inflate_table(codetype type,
 
             /* check for enough space */
             used += 1U << curr;
-            if ((type == LENS && used > ENOUGH_LENS) ||
-                (type == DISTS && used > ENOUGH_DISTS))
+            if (used > limit) {
+                *taken = 0;
                 return 1;
+            }
 
             /* point entry in root table to sub-table */
             low = huff & mask;
-            (*table)[low].op = (unsigned char)curr;
-            (*table)[low].bits = (unsigned char)root;
-            (*table)[low].val = (unsigned short)(next - *table);
+            table[low].op = (unsigned char)curr;
+            table[low].bits = (unsigned char)root;
+            table[low].val = (unsigned short)(next - table);
         }
     }
 
@@ -341,8 +353,8 @@ int ZLIB_INTERNAL inflate_table(codetype type,
     }
 
     /* set return parameters */
-    *table += used;
     *bits = root;
+    *taken = used;
     return 0;
 }
 
@@ -362,7 +374,7 @@ local z_once_t built = Z_ONCE_INIT;
 
 local void buildtables(void) {
     unsigned sym, bits;
-    static code *next;
+    unsigned used = 0;
     struct code_lens lens = {{0}};
     unsigned short work[288];
 
@@ -372,17 +384,16 @@ local void buildtables(void) {
     while (sym < 256) lens.len[sym++] = 9;
     while (sym < 280) lens.len[sym++] = 7;
     while (sym < 288) lens.len[sym++] = 8;
-    next = fixed;
-    lenfix = next;
+    lenfix = fixed;
     bits = 9;
-    inflate_table(LENS, &lens, 0, 288, &(next), &(bits), work);
+    inflate_table(LENS, &lens, 0, 288, fixed, 512, &used, &(bits), work);
 
     /* distance table */
     sym = 0;
     while (sym < 32) lens.len[sym++] = 5;
-    distfix = next;
+    distfix = fixed + used;
     bits = 5;
-    inflate_table(DISTS, &lens, 0, 32, &(next), &(bits), work);
+    inflate_table(DISTS, &lens, 0, 32, fixed + used, 32, &used, &(bits), work);
 }
 #else /* !BUILDFIXED */
 #  include "inffixed.h"

@@ -265,7 +265,14 @@ local void set_buffers(deflate_state *s, uInt w_size, uInt hash_size,
                        Bytef *__counted_by(LIT_BUFS * lit_bufsize) pending,
                        uInt lit_bufsize)
     _Pre(512 <= w_size && w_size <= 32768 && 256 <= hash_size
-         && 0 < lit_bufsize && lit_bufsize <= 32768) {
+         && 0 < lit_bufsize && lit_bufsize <= 32768)
+    _Post(s->w_size == w_size && s->hash_size == hash_size
+          && s->pending_buf_size == 4 * lit_bufsize
+#ifndef LIT_MEM
+          && s->sym_end == 3 * lit_bufsize - 3
+#endif
+          )
+    _Writes(s) {
     s->pending = 0;
     s->sym_next = 0;
     /* Safe C: never, the state is new or a copy of one with these sizes */
@@ -1578,6 +1585,16 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
         pending == Z_NULL) {
         return alloc_failed(dest, p, window, prev, head, pending);
     }
+    const Bytef *__bidi_indexable from_window = ss->window;
+    const Posf *__bidi_indexable from_prev = ss->prev;
+    const Posf *__bidi_indexable from_head = ss->head;
+    const Bytef *__bidi_indexable from_out = ss->pending_out;
+#ifndef LIT_MEM
+    const uchf *__bidi_indexable from_sym = ss->sym_buf;
+#endif
+    ulg high_water = ss->high_water, from_pending = ss->pending;
+    uInt from_next = ss->sym_next, at = ss->strstart - ss->insert;
+    int from_slid = ss->slid;
     ds = state_at(p);
     *ds = *ss;
     ds->strm = dest;
@@ -1585,24 +1602,23 @@ int ZEXPORT deflateCopy(z_streamp dest, z_streamp source) {
     set_buffers(ds, w_size, hash_size, window, prev, head, pending,
                 lit_bufsize);
     /* following zmemcpy's do not work for 16-bit MSDOS */
-    zmemcpy(ds->window, ss->window, ss->high_water);
-    zmemcpy(ds->prev, ss->prev,
-            (ss->slid || ss->strstart - ss->insert > ds->w_size ? ds->w_size :
-                ss->strstart - ss->insert) * sizeof(Pos));
-    zmemcpy(ds->head, ss->head, ds->hash_size * sizeof(Pos));
+    zmemcpy(ds->window, from_window, high_water);
+    zmemcpy(ds->prev, from_prev,
+            (from_slid || at > w_size ? w_size : at) * sizeof(Pos));
+    zmemcpy(ds->head, from_head, hash_size * sizeof(Pos));
 
     ds->pending_out = ds->pending_buf + (ss->pending_out - ss->pending_buf);
     /* Safe C: these never trap, the sizes are the same */
-    if (ss->pending > ds->pending_buf_size) __builtin_trap();
-    ds->pending = ss->pending;
-    if (ss->sym_next > ds->sym_end) __builtin_trap();
-    ds->sym_next = ss->sym_next;
-    zmemcpy(ds->pending_out, ss->pending_out, ss->pending);
+    if (from_pending > ds->pending_buf_size) __builtin_trap();
+    ds->pending = from_pending;
+    if (from_next > ds->sym_end) __builtin_trap();
+    ds->sym_next = from_next;
+    zmemcpy(ds->pending_out, from_out, from_pending);
 #ifdef LIT_MEM
     zmemcpy(ds->d_buf, ss->d_buf, ss->sym_next * sizeof(ush));
     zmemcpy(ds->l_buf, ss->l_buf, ss->sym_next);
 #else
-    zmemcpy(ds->sym_buf, ss->sym_buf, ss->sym_next);
+    zmemcpy(ds->sym_buf, from_sym, from_next);
 #endif
 
     ds->l_desc.dyn_tree = ds->dyn_ltree;

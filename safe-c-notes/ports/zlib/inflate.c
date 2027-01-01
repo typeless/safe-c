@@ -576,7 +576,8 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
     unsigned char FAR *from;    /* where to copy match bytes from */
     code here;                  /* current decoding table entry */
     code last;                  /* parent table entry */
-    code FAR *table;            /* Safe C: start of the distance table */
+    unsigned start;             /* Safe C: start of the distance table */
+    unsigned taken = 0, used;
     unsigned len;               /* length to copy for repeats, bits to drop */
     int ret;                    /* return code */
 #ifdef GUNZIP
@@ -913,15 +914,17 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
             }
             while (state->have < 19)
                 state->lens.len[order[state->have++]] = 0;
-            state->next = state->codes;
             state->distcode = state->codes;
             state->distsize = 0;
             state->lenbits = 7;
-            ret = inflate_table(CODES, &(state->lens), 0, 19, &(state->next),
+            ret = inflate_table(CODES, &(state->lens), 0, 19, state->codes,
+                                ENOUGH_LENS, &taken,
                                 &(state->lenbits), state->work);
+            used = taken;
+            state->next = state->codes + used;
             /* Safe C: CODELENS reads this table, so it gets its size too */
             state->lencode = state->codes;
-            state->lensize = (unsigned)(state->next - state->codes);
+            state->lensize = used;
             if (ret) {
                 strm->msg = (z_const char *)"invalid code lengths set";
                 state->mode = BAD;
@@ -995,24 +998,28 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
             /* build code tables -- note: do not change the lenbits or distbits
                values here (9 and 6) without reading the comments in inftrees.h
                concerning the ENOUGH constants, which depend on those values */
-            state->next = state->codes;
             state->lenbits = 9;
             ret = inflate_table(LENS, &(state->lens), 0, state->nlen,
-                                &(state->next), &(state->lenbits), state->work);
+                                state->codes, ENOUGH_LENS, &taken,
+                                &(state->lenbits), state->work);
+            start = taken;
+            state->next = state->codes + start;
             state->lencode = state->codes;
-            state->lensize = (unsigned)(state->next - state->codes);
+            state->lensize = start;
             if (ret) {
                 strm->msg = (z_const char *)"invalid literal/lengths set";
                 state->mode = BAD;
                 break;
             }
-            table = state->next;
             state->distbits = 6;
             ret = inflate_table(DISTS, &(state->lens), state->nlen,
                                 state->nlen + state->ndist,
-                            &(state->next), &(state->distbits), state->work);
-            state->distcode = table;
-            state->distsize = (unsigned)(state->next - table);
+                            state->codes + start, ENOUGH_DISTS, &taken,
+                            &(state->distbits), state->work);
+            used = taken;
+            state->next = state->codes + start + used;
+            state->distcode = state->codes + start;
+            state->distsize = used;
             if (ret) {
                 strm->msg = (z_const char *)"invalid distances set";
                 state->mode = BAD;
