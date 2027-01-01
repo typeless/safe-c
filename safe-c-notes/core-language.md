@@ -35,6 +35,7 @@ its callers prove and on the `_Invariant` every writer of a struct keeps.
 | `_Invariant(cond)` after a struct | each write to a field it names keeps it, or a row of writes does, as below; every such struct satisfies it, however it is reached. `f[]` names every element of an array field |
 | `_Invariant(cond);` in a loop body | proven on each arrival, known after it |
 | `_Terminated(p)` in a `_Pre` or `_Post` | the bytes at `p` hold a 0 |
+| `_Terminated(p + i)` there or in a loop's `_Invariant` | `i` is not below 0, and the bytes from `p + i` on hold a 0 within the bounds of `p`, as below |
 | `_Writes(p, q)` | the call writes only what `p` and `q` point to; `_Writes()` lists nothing. Each is a parameter, a global pointer or array, or the address of a global or of its field: `_Writes(&count, &state.pos)` |
 | `p->f[lo ... hi]` | each element of the array field `f` from index `lo` to index `hi`: one side of a comparison in a `_Pre`, a `_Post` or a loop's `_Invariant`, or what a `_Writes` lists, as below |
 | `_WritesZero(p)` | as `_Writes`, and each byte written is 0 |
@@ -300,8 +301,22 @@ Where `a | b` is 0, both are. A narrower type may hold 0 for an `a | b` that is 
 `a | b` is below each power of two that both are below.
 
 `strlen(p)` is the distance to the first 0 of the string at `p`. Until a store or a call that may write the string,
-`_Terminated(p + n)` holds for `n = strlen(p)`, and `__unsafe_null_terminated_to_indexable(p)` gives `n + 1` bytes, the
-last of them the 0.
+`p[n]` is a 0 for `n = strlen(p)`, and `__unsafe_null_terminated_to_indexable(p)` gives `n + 1` bytes, the last of them
+the 0.
+
+`_Terminated(p + i)` says three things: `0 <= i`, `p` is not below its bounds, and some byte from `p + i` to the end of
+`p`'s bounds is 0. So the bytes up to `p + i` are in bounds too. `i` is a sum as a comparison has, and may name `return`.
+A scanner that takes an index and returns a later one states where the string still ends:
+
+```c
+static size_t line(const char *__bidi_indexable text, size_t from)
+    _Pre(_Terminated(text + from))
+    _Post(from <= return && _Terminated(text + return)) _Writes();
+```
+
+A 0 is kept as the count of bytes from an object's address to it. A store into the same object keeps it where the bytes
+written are all before the 0 or all after it. So `text[out] = text[in]` with `out <= in` and `text[in] != 0` leaves the
+string that starts at `text + in` as it was.
 
 The proof of a function is a triple `{state} block {state} ! row` for each block. Finding the states, by joins, names and
 widening, is a search, and its result is checked: each block runs once more from its final state, and for each edge the
@@ -408,6 +423,12 @@ The theorems are about the rules, not about the C++ code: tests cover that link.
 - A range of elements is stated only of an array field that `f[]` bounds, and compares each element with one value: an
   order between elements, or a bound that differs by index, cannot be stated.
 - Writing a flexible array member's count is rarely proven.
+- After a call whose `_Post` is `return == 0 || _Terminated(p + i)` with an `i` that may not be 0, nothing is known of
+  the 0. `_Terminated(p)` there is known.
+- One 0 is known after each address. Of `_Terminated(p + i) && _Terminated(p + j)` the later one counts.
+- A pointer variable of unknown bounds keeps the bytes up to the first 0 stated of it. So a 0 that a later call states
+  further on does not make more of it usable. A parameter does not have this limit.
+- A loop's `_Invariant` takes `_Terminated(p + i)` of a pointer variable, not of an array or a field.
 - A string's terminator is known only from a string literal, a stored 0, `snprintf`, `fgets`, `strlen`, `_Terminated`,
   or `__unsafe_null_terminated_to_indexable`.
 - `strlen(p) > 0` does not prove that `p++` is allowed. Test the byte: `*p != 0`.
