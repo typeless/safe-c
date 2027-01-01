@@ -28,7 +28,7 @@
 /* What you annotate. One line per annotation; the README's table is generated
    from these lines (clang/utils/safe-c/gen-readme.ts), so keep them current.
    @annotations Pointer annotation
-   @annotation `_Nullable` | Clang | may be null; must be checked before use (with `__counted_by(n)`: null, or `n` elements) | `Option<&T>`: plain `&T` is never null | `char *_Nullable getenv(const char *name);`
+   @annotation `_Nullable` | Clang | may be null; must be checked before use (with `__counted_by(n)`: null, or `n` elements). In C, a parameter that the function tests for null counts as one, unless the function gives it another value first | `Option<&T>`: plain `&T` is never null | `char *_Nullable getenv(const char *name);`
    @annotation `__single` | Apple | exactly one element, which is already the default for parameters, fields and results (except `const char *`, a string). Write it on a local that never steps or indexes: the local is then one address, 8 bytes, instead of the 24 that also hold its bounds | `&T` | `void clear(int *c) { int *__single p = c; *p = 0; }`
    @annotation `__counted_by(n)` | Apple | points to `n` elements; `n` is another parameter or field | `&[T]` (a slice: pointer plus length) | `int sum(const int *__counted_by(n) v, size_t n);`
    @annotation `__sized_by(n)` | Apple | points to `n` bytes | `&[u8]` | `void fill(void *__sized_by(n) dst, size_t n);`
