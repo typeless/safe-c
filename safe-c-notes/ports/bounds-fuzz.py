@@ -1428,6 +1428,132 @@ int *p0 = x, *p1 = y;""", {
                "b[same(a[{place}].k + next(&{place})).k * 0 + {place}] = {from};"],
 })
 
+SHAPES["ends"] = Shape("""struct E { int head; char a[6]; char b[6]; short w[3]; union { char c[6]; short h[3]; } u; };
+static struct E one, two;
+static void set(struct E *s, int i, char c) { if (0 <= i && i < 6) s->a[i] = c; }
+static void fill(struct E *s) {
+  for (int i = 0; i < 6; i++) { s->a[i] = 1; s->b[i] = 2; s->u.c[i] = 1; }
+}""", """struct E own = {0};
+fill(s); fill(q); fill(&own);
+int i = {k}, k = 0, m = input(), n = input();
+if (!(0 <= m && m < 6)) m = {k};
+if (!(0 <= n && n < 6)) n = m;
+char *__bidi_indexable p = {array};""", {
+    "k": ["0", "1", "2", "3", "4", "5"],
+    "o": ["s", "s", "s", "s", "s", "s", "q", "(&own)"],
+    "array": ["{o}->a", "{o}->a", "{o}->a", "{o}->b", "{o}->u.c"],
+    "index": ["{k}", "m", "m", "n", "k", "i", "m + 1", "m - 1", "5 - m"],
+    "value": ["0", "1", "1", "2", "-1", "n"],
+    "body": ["{zero}\n{stmt}\n{search}\n", "{zero}\n{zero}\n{stmt}\n{stmt}\n{search}\n", "{zero}\n{search}\n{stmt}\n{search}\n"],
+    "put": ["{array}[{index}] = {value};", "{array}[{index}] = {value};", "{o}->head = {value};", "{o}->w[{k} % 3] = {value};",
+            "{o}->u.h[{k} % 3] = {value};", "*p = {value};", "p[{index}] = {value};", "set({o}, {index}, {value});",
+            "if ({cond}) {array}[{index}] = {value};", "if ({index#1} >= 0 && {index#1} < 6) {array}[{index#1}] = {value};"],
+    "zero": ["{array}[m] = 0;", "{array}[m] = 0;", "{array}[{k}] = 0;", "{array}[n] = 0;", "p = {array}; p[m] = 0;"],
+    "assign": ["{put}", "{put}", "{put}", "k = 0;", "k = {k};", "i = m;", "p = {array};", "m = {k};", "n = m;", "touch(&i);"],
+    "cond": ["go(0)", "m < n", "m > 0", "n < m", "{array}[{k}] == 0", "k < m"],
+    "access": ["{zero}", "{put}", "{search}"],
+    "search": ["{ k = 0; while ({array#1}[k] && ++fuel < 90) { k++; } }",
+               "{ k = 0; while ({array#1}[k] == 1) { {put} k++; if (++fuel > 90) break; } }",
+               "{ k = 0; while ({array#1}[k]) { {array#1}[k] = {value}; k++; if (++fuel > 90) break; } }",
+               "{ k = 0; for (i = 1; i < 4; i++) { {put} if ({array#1}[k] == i) { while ({array#1}[k] == i) { k++; if (++fuel > 90) break; } } } }",
+               "{ k = 0; for (i = 1; i < 4; i++) while ({array#1}[k] == i) { {put} k++; if (++fuel > 90) break; } }",
+               "{ p = {array}; while (*p) { p++; if (++fuel > 90) break; } }",
+               "{ p = {array}; while (*p) { *p = {value}; p++; if (++fuel > 90) break; } }"],
+}, "struct E *s, struct E *q", "&one, go(0) ? &one : &two")
+
+SHAPES["moved"] = Shape("""typedef __SIZE_TYPE__ size;
+static size line(const char *__bidi_indexable t, size from) _Pre(_Terminated(t + from))
+    _Post(from <= return && _Terminated(t + return)) _Writes() {
+  size at = from;
+  for (; t[at]; at++) if (t[at] == 2) return at + 1;
+  return at;
+}
+static int seek(const char *__bidi_indexable t, int from) _Pre(0 <= from && _Terminated(t + from - 1))
+    _Post(0 <= return && _Terminated(t + return)) _Writes() {
+  if (from > 0 && from < 9 && t[from - 1]) return from;
+  return 0;
+}
+static size copy(char *__bidi_indexable t, size from, size to) _Pre(to <= from && _Terminated(t + from))
+    _Post(from <= return && _Terminated(t + return)) _Writes(t) {
+  size at = from;
+  while (t[at] && t[at] != 2) { _Invariant(to <= at); t[to] = t[at]; to++; at++; }
+  return at;
+}
+static int back(const char *__bidi_indexable t, int from) _Pre(_Terminated(t + from)) _Writes() {
+  int sum = 0;
+  for (int i = 0; i < from; i++) sum += t[i];
+  return sum + t[0] + t[from];
+}
+static size ends(char *__bidi_indexable t, size at) _Pre(_Terminated(t + at)) _Post(_Terminated(t + return)) _Writes(t) {
+  while (t[at]) at++;
+  t[at] = 0;
+  return at;
+}
+static int fill(char *__bidi_indexable t) _Post(_Terminated(t + 0)) _Writes(t) { t[0] = 2; t[1] = 0; return 0; }
+static char *__bidi_indexable same(char *__bidi_indexable t) _Writes() { return t; }
+static char text[8] = {1, 2, 1, 1, 2, 1, 1, 1};
+static const char few[2], some[7];
+static void put(char *__counted_by(8) t _Noescape, size i, char c) _Writes(t) { if (i < 8) t[i] = c; }""", """int x = input();
+char a[8] = {1, {v}, 2, {v}, 1, {v}, 1, 0}, b[8] = {{v}, 1, {v}, 2, 1, 0, {v}, {v}};
+size i = {k}, j = {k}, n = (size)input(), m = 0;
+char *__bidi_indexable p = {text}, *__bidi_indexable q = {text};
+char *__bidi_indexable y = s;
+b[7] = 0;
+{view}""", {
+    "v": ["0", "1", "1", "2", "x"],
+    "k": ["0", "1", "2", "3", "5", "7"],
+    "text": ["a", "b", "a", "a + {k}", "s", "s", "s + {k}", "s - 1", "s + r"],
+    "t": ["a", "b", "s", "s", "s", "p", "p", "q", "y", "y"],
+    "w": ["a", "b", "s", "s", "s", "p", "p", "q", "y", "y"],
+    "e": ["a", "b"],
+    "l": ["s", "s", "p", "q", "y"],
+    "at": ["{k}", "i", "i", "j", "r", "r", "n", "m", "i + 1", "i - 1", "r + {k}", "j + i"],
+    "assign": ["i = {at};", "j = {at};", "m = {at};", "{w}[{at}] = {v};", "{w}[{at}] = {v};", "{w}[{at}] = 0;", "put(a, {at}, {v});",
+               "i = r;", "r = i;", "p = {text};", "q = p;", "s = p;", "m = i; i += j - m; j = m;", "touch(&x);", "if ({cond}) i++;",
+               "{ {e#1}[7] = 0; __unsafe { char *u = __unsafe_null_terminated_from_indexable({e#1}); {l} = __unsafe_null_terminated_to_indexable(u); } }"],
+    "cond": ["go(0)", "i < j", "j <= i", "{t}[{at}]", "{t}[{at}] == 0", "i <= r", "x > 0", "m + 1 < i"],
+    "call": ["{ i = line({t#1}, {at}); }", "{ j = line({t#1}, {at}); }", "{ r = line({t#1}, {at}); }", "{ i = copy({w#1}, {at}, {at}); }", "{ r = ends({w#1}, {at}); }",
+             "if ({t#1}[{at#1}]) i = line({t#1}, {at#1} + 1);", "{ x = seek({t#1}, x); }", "{ i = (size)seek({t#1}, (int)i); }", "{ r = copy({w#1}, r, i); }"],
+    "view": ["", "__unsafe { char *u = __unsafe_null_terminated_from_indexable(b); y = __unsafe_null_terminated_to_indexable(u); }"],
+    "source": ["same({l})", "same({l})", "{l}"],
+    "from": ["s, r", "s, r", "y, 0", "y, 0", "s, i", "y, i", "p, i", "y, j", "s, r + 1", "a, i", "q, 0", "p, {k}"],
+    "zero": ["b[{k}] = 0; p = b; i = {k};", "a[7] = 0; i = {k};", "p = s; i = r;", "p = y; i = 0;", "if (r < 9) s[r] = 0;", "{put}"],
+    "trip": ["{ {zero} i = line({from}); {put} if ({t#1}[i]) x = {t#1}[i + 1]; }",
+             "{ {zero} i = line({from}); {put} j = line({l}, i); {put} x = {l}[{at}]; }",
+             "{ {zero} i = copy({from}, {small}); {put} x = {l}[{at}]; }",
+             "{ {zero} if ({t#1}[{at#1}]) { {put} i = line({t#1}, {at#1} + 1); {put} x = {t#1}[i]; } }",
+             "{ {zero} if ({t#1}[{at#1}] && {t#1}[{at#1} + 1] == 2) { i = line({t#1}, {at#1} + 2); x = {t#1}[i]; } }",
+             "{ {zero} x = {l#1}[i] ? 1 : 0; x = seek({l#1}, x); x = {l#1}[x]; }",
+             "{ {zero} i = 0; j = 0; while ({l#1}[i] && ++fuel < 40) { _Invariant(j <= i); if ({l#1}[i] == 2) { m = copy({l#1}, i + 1, j); j += m - i; i = m; } else { {l#1}[j] = {l#1}[i]; i++; j++; } {put} } {l#1}[j] = 0; }",
+             "{ {zero} i = 0; while ({l#1}[i] && ++fuel < 40) { if ({l#1}[i] == 2 && {l#1}[i + 1]) i = line({l#1}, i + 2); else i++; {put} } x = {l#1}[i]; }",
+             "{ a[7] = 0; n = (size)x; if (-3 < x && x < 9) { p = {edge}; x = back(p, {near}); } }",
+             "{ {zero} if ({t#1}[{at#1}]) { p = {edge}; x = back(p, {near}); } }",
+             "{ {zero} i = line({from}); {put} x = {l}[i + {step}]; }",
+             "{ i = line({from}); x = few[i]; }", "{ i = line({from}); x = some[i]; }",
+             "{ i = line(s, r); x = s[i + {step}]; }", "{ i = line(y, 0); x = {few}[i]; }",
+             "{ {zero} x = {l#1}[r + {step}]; if (x) x = {l#1}[r + 1]; }",
+             "{ b[7] = 0; i = line(b, 7); x = {buf}[i + {step}]; }",
+             "{ {zero} i = ends({from}); {put} x = {l}[{at}]; }",
+             "{ char *__bidi_indexable z = {source} + {step}; fill(z); {put} i = 0; while (z[i]) i++; }",
+             "{ p = {text}; p += {step}; fill(p); {put} x = p[0]; }",
+             "{ char *__bidi_indexable z = {source} + {step}; fill(z); {put} x = z[{step}]; }"],
+    "edge": ["a", "a - 1", "a + {k}", "s - 1", "y", "y - 1", "p - 1", "p"],
+    "near": ["0", "1", "-1", "2", "x", "x + 1", "(int)i", "(int)i - 1", "(int)r + 1", "6", "7", "8"],
+    "few": ["few", "some"],
+    "step": ["0", "1", "1", "2"],
+    "buf": ["a", "b", "y", "s"],
+    "small": ["0", "0", "i", "j", "r"],
+    "body": ["{trip}\n{trip}\n", "{trip}\n{trip}\n{trip}\n", "{trip}\n{stmt}\n{trip}\n", "{trip}\n{call}\n{scan}\n", "{stmt}\n{trip}\n{scan}\n"],
+    "put": ["", "", "{assign}", "{assign} {assign}"],
+    "scan": ["{ while ({t#1}[{i#1}] && ++fuel < 40) { {i#1}++; } }", "{ while ({t#1}[{i#1}] && ++fuel < 40) { {put} {i#1}++; } }",
+             "{ while ({t#1}[r] && ++fuel < 40) { if ({t#1}[r] == 2) r = line({t#1}, r + 1); else r++; {put} } }",
+             "{ j = i; while ({w#1}[i] && ++fuel < 40) { m = copy({w#1}, i, j); j += m - i; i = m; if ({w#1}[i]) i++; } {w#1}[j] = 0; }",
+             "{ j = i; while ({l#1}[i] && ++fuel < 40) { _Invariant(j <= i && _Terminated({l#1} + i)); {l#1}[j] = {l#1}[i]; {put} i++; j++; } {l#1}[j] = 0; }"],
+    "i": ["i", "j", "r", "m"],
+    "access": ["{call}", "{scan}", "{scan}", "{call} {put} {scan}", "x = {t}[{at}];", "{w}[{at}] = {v};",
+               "if ({t#1}[{at#1}]) { {put} x = {t#1}[{at#1} + 1]; }"],
+}, "char *__bidi_indexable s, size r) _Pre(_Terminated(s + r)", "(text[7] = 0, text), 7")
+
 
 def expand(text, rules, rng, depth=0):
     chosen = {}
@@ -1564,7 +1690,7 @@ def main():
                       f"of bounds {sum(r.stops for r in results)}, timeouts "
                       f"{sum(r.timeouts for r in results)}, findings {len(findings)}",
                       *findings, sep="\n  ", flush=True)
-                failed |= bool(findings)
+                failed |= bool(findings) or not any(r.accepted for r in results)
     sys.exit(failed)
 
 
