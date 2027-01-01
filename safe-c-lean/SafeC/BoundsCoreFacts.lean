@@ -83,6 +83,24 @@ theorem Cond.terminated_apart {st : St} {p : Opd} {x lo hi y z : Int} {v : Val} 
   refine Cond.terminated_at (y := y) (by cases p <;> simpa [Opd.eval, St.store] using hp) hlo hx hy ?_
   simp [St.store, updI, Ne.symm hz, h0]
 
+/-- `_Terminated(p + i)` with `0 ≤ i` and `p` not below its bounds: some `n` bytes from `p`, more than `i`, are within
+`p`'s bounds and end with a cell that holds 0. So the bytes up to `p + i` are in bounds too. -/
+theorem Cond.terminated_after {st : St} {p q : Opd} {x lo hi i : Int} (hp : p.eval st = .ptr x lo hi)
+    (hq : q.eval st = .ptr (x + i) lo hi) (hlo : lo ≤ x) (hi0 : 0 ≤ i) :
+    (Cond.terminated q).eval st = true ↔
+      ∃ n, i < n ∧ (Cond.bounds p (.lit n)).eval st = true ∧ st.mem (x + n - 1) = .int 0 := by
+  have lit : ∀ n, (Opd.lit n).eval st = .int n := fun _ => rfl
+  simp only [Cond.eval, hp, hq, lit, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, List.mem_range]
+  constructor
+  · rintro ⟨_, k, hk, h0⟩
+    refine ⟨i + k + 1, by omega, ⟨by omega, hlo, by omega⟩, ?_⟩
+    rw [show x + (i + k + 1) - 1 = x + i + (k : Int) by omega]
+    exact h0
+  · rintro ⟨n, hn, ⟨_, _, hb⟩, h0⟩
+    refine ⟨by omega, (n - i - 1).toNat, by omega, ?_⟩
+    rw [show x + i + ((n - i - 1).toNat : Int) = x + n - 1 by omega]
+    exact h0
+
 /-- `apart p q` holds exactly where no cell is within both bounds: pointers into two slots, or into a slot and
 into what the caller or a global holds, have it by `Layout`. -/
 theorem Cond.apart_iff {st : St} {p q : Opd} :
