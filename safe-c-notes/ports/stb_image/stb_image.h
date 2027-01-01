@@ -951,7 +951,7 @@ STBIDEF const char *_Static _Nullable stbi_failure_reason(void)
 }
 
 #ifndef STBI_NO_FAILURE_STRINGS
-static int stbi__err(const char *_Static str) _Post(return == 0)
+static int stbi__err(const char *_Static str) _Post(return == 0) _Writes(&stbi__g_failure)
 {
    stbi__g_failure.reason = str;
    return 0;
@@ -1637,7 +1637,7 @@ enum
    STBI__SCAN_header
 };
 
-stbi_inline static stbi_uc stbi__get8(stbi__context *s)
+stbi_inline static stbi_uc stbi__get8(stbi__context *s) _Writes(s)
 {
    if (s->pos < s->buflen)
       return s->buffer[s->pos++];
@@ -1656,7 +1656,7 @@ stbi_inline static int stbi__at_eof(stbi__context *s)
 #if defined(STBI_NO_JPEG) && defined(STBI_NO_PNG) && defined(STBI_NO_BMP) && defined(STBI_NO_PSD) && defined(STBI_NO_TGA) && defined(STBI_NO_GIF)
 // nothing
 #else
-static void stbi__skip(stbi__context *s, int n)
+static void stbi__skip(stbi__context *s, int n) _Writes(s)
 {
    if (n == 0) return;  // already there!
    if (n < 0) {
@@ -1674,7 +1674,7 @@ static void stbi__skip(stbi__context *s, int n)
 #if defined(STBI_NO_PNG) && defined(STBI_NO_TGA) && defined(STBI_NO_PNM)
 // nothing
 #else
-static int stbi__getn(stbi__context *s, stbi_uc *__indexable buffer, int n)
+static int stbi__getn(stbi__context *s, stbi_uc *__indexable buffer, int n) _Writes(s, buffer)
 {
    if (n <= 0) return 1;
    if (n <= s->buflen - s->pos) {
@@ -1689,7 +1689,7 @@ static int stbi__getn(stbi__context *s, stbi_uc *__indexable buffer, int n)
 #if defined(STBI_NO_JPEG) && defined(STBI_NO_PNG) && defined(STBI_NO_PSD)
 // nothing
 #else
-static int stbi__get16be(stbi__context *s)
+static int stbi__get16be(stbi__context *s) _Writes(s)
 {
    int z = stbi__get8(s);
    return (z << 8) + stbi__get8(s);
@@ -1699,7 +1699,7 @@ static int stbi__get16be(stbi__context *s)
 #if defined(STBI_NO_PNG) && defined(STBI_NO_PSD)
 // nothing
 #else
-static stbi__uint32 stbi__get32be(stbi__context *s)
+static stbi__uint32 stbi__get32be(stbi__context *s) _Writes(s)
 {
    stbi__uint32 z = stbi__get16be(s);
    return (z << 16) + stbi__get16be(s);
@@ -3352,10 +3352,10 @@ static int stbi__process_frame_header(stbi__context *s, stbi__jpeg *z, int scan)
    if (Lf != 8+3*s->img_n) return stbi__err("bad SOF len","Corrupt JPEG");
 
    z->rgb = 0;
-   for (i=0; i < s->img_n; ++i) {
+   for (i=0; i < c; ++i) {
       static const unsigned char rgb[3] = { 'R', 'G', 'B' };
       z->img_comp[i].id = stbi__get8(s);
-      if (s->img_n == 3 && z->img_comp[i].id == rgb[i])
+      if (c == 3 && z->img_comp[i].id == rgb[i])
          ++z->rgb;
       q = stbi__get8(s);
       z->img_comp[i].h = (q >> 4);  if (!z->img_comp[i].h || z->img_comp[i].h > 4) return stbi__err("bad H","Corrupt JPEG");
@@ -4763,7 +4763,7 @@ typedef struct
    stbi__uint32 type;
 } stbi__pngchunk;
 
-static stbi__pngchunk stbi__get_chunk_header(stbi__context *s)
+static stbi__pngchunk stbi__get_chunk_header(stbi__context *s) _Writes(s)
 {
    stbi__pngchunk c;
    c.length = stbi__get32be(s);
@@ -4771,7 +4771,7 @@ static stbi__pngchunk stbi__get_chunk_header(stbi__context *s)
    return c;
 }
 
-static int stbi__check_png_header(stbi__context *s)
+static int stbi__check_png_header(stbi__context *s) _Writes(s, &stbi__g_failure)
 {
    static const stbi_uc png_sig[8] = { 137,80,78,71,13,10,26,10 };
    int i;
@@ -4792,7 +4792,7 @@ typedef struct
    stbi_uc *_Owned _Nullable __indexable out;
    int depth;
    int is_iphone;
-} stbi__png;
+} _Invariant(idata_len >= 0) stbi__png;
 
 
 enum {
@@ -5264,6 +5264,7 @@ static void stbi__de_iphone(stbi__context *s, stbi__png *z)
 #define STBI__PNG_TYPE(a,b,c,d)  (((unsigned) (a) << 24) + ((unsigned) (b) << 16) + ((unsigned) (c) << 8) + (unsigned) (d))
 
 static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int req_comp)
+   _Pre(z->idata_len == 0)
    _Pre(0 <= req_comp && req_comp <= 4)
 {
    stbi_uc palette[1024], pal_img_n=0;
@@ -5280,6 +5281,7 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
    if (scan == STBI__SCAN_type) return 1;
 
    for (;;) {
+      _Invariant(ioff <= idata_limit && idata_limit <= 2147483647 && z->idata_len == idata_limit);
       stbi__pngchunk c = stbi__get_chunk_header(s);
       switch (c.type) {
          case STBI__PNG_TYPE('C','g','B','I'):
@@ -5461,6 +5463,7 @@ static int stbi__parse_png_file(stbi__context *s, stbi__png *z, int scan, int re
 
 // (Safe C port: leaves p's buffers freed, which its callers rely on)
 static stbi_uc *_Owned _Nullable __indexable stbi__do_png(stbi__context *s, stbi__png *_Empties p, int *x, int *y, int *_Nullable n, int req_comp, stbi__result_info *ri)
+   _Pre(p->idata_len == 0)
 {
    stbi_uc *_Owned _Nullable __indexable result=NULL;
    if (req_comp < 0 || req_comp > 4) {
@@ -5501,7 +5504,7 @@ static stbi_uc *_Owned _Nullable __indexable stbi__do_png(stbi__context *s, stbi
 
 static stbi_uc *_Owned _Nullable __indexable stbi__png_load(stbi__context *s, int *x, int *y, int *_Nullable comp, int req_comp, stbi__result_info *ri)
 {
-   stbi__png p;
+   stbi__png p = {0};
    p.idata = NULL; p.idata_len = 0;
    p.out = NULL;
    return stbi__do_png(s, &p, x,y,comp,req_comp, ri);
@@ -5517,7 +5520,7 @@ static int stbi__png_test(stbi__context *s)
 
 static int stbi__png_info(stbi__context *s, stbi_info_res *res) 
 {
-   stbi__png p;
+   stbi__png p = {0};
    int r;
    p.idata = NULL; p.idata_len = 0;
    p.out = NULL;
