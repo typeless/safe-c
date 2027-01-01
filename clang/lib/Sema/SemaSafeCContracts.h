@@ -227,6 +227,18 @@ struct CRange {
 /// E as a comparison of a range of elements, if it is one.
 std::optional<CRange> comparedRange(const Expr *E);
 
+/// The pointer a '_Terminated' names, with each integer added to it, or
+/// subtracted where Added is false.
+struct OffsetPointer {
+  struct Offset {
+    const Expr *By;
+    bool Added;
+  };
+  const Expr *Pointer = nullptr;
+  llvm::SmallVector<Offset, 2> Offsets;
+};
+OffsetPointer offsetPointer(const Expr *E);
+
 /// Every comparison of C is true of the values ValueOf gives its operands; one
 /// with an operand of no known value is not.
 bool satisfies(
@@ -263,8 +275,9 @@ struct FnContracts {
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
   /// The ranges of elements _Writes names.
   llvm::SmallVector<ElementRange, 1> WritesRanges;
-  /// The operands of the comparisons of ranges in _Post.
-  llvm::SmallVector<CLeaf, 2> PostRangeUses;
+  /// The operands of the comparisons of ranges in _Post, and of what its
+  /// _Terminated add to a pointer.
+  llvm::SmallVector<CLeaf, 2> PostSumUses;
   /// _Writes names elements of the array Of.
   bool writesElementsOf(const ParamField &Of) const {
     return llvm::any_of(WritesRanges, [&](const ElementRange &R) {

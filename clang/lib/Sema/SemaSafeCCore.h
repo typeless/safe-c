@@ -82,9 +82,12 @@ struct NotBelow {
 };
 
 /// Some byte from Pointer up to its upper bound is 0: Pointer is a terminated
-/// string of 1-byte elements (Lean's Cond.terminated).
+/// string of 1-byte elements (Lean's Cond.terminated). Where Before is set,
+/// Pointer is as many bytes past another pointer as Before says, and those
+/// bytes are in bounds too.
 struct Terminated {
   Operand Pointer;
+  std::optional<InBounds> Before = std::nullopt;
 };
 
 /// Pointer is not null.

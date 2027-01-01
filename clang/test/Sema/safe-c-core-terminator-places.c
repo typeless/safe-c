@@ -69,7 +69,6 @@ int behind_two_stores(void) {
   a[7] = 0;
   a[0] = 'x';
   a[1] = 'y';
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
   return take_string(a);
 }
 
@@ -79,7 +78,6 @@ int behind_index_store(unsigned i) {
     return 0;
   a[7] = 0;
   a[i] = 'x';
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
   return take_string(a);
 }
 
@@ -89,7 +87,6 @@ int index_after_first(unsigned i) {
     return 0;
   a[0] = 0;
   a[i] = 'x';
-  // CHECK: :[[@LINE+1]]:{{[0-9]+}}: error: Safe C cannot prove a terminator lies within the pointer's bounds; finding one would be a search at run time
   return take_string(a);
 }
 

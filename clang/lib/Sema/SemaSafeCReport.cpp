@@ -677,12 +677,38 @@ void Reporter::reportConjunct(const Verdict &V) {
   if (const auto *Call = dyn_cast<CallExpr>(Conjunct->IgnoreParenImpCasts());
       Call &&
       Call->getBuiltinCallee() == Builtin::BI__builtin_safec_terminated) {
-    const auto *Named =
-        dyn_cast<DeclRefExpr>(Call->getArg(0)->IgnoreParenImpCasts());
+    const Expr *Arg = Call->getArg(0)->IgnoreParenImpCasts();
+    const auto *Named = dyn_cast<DeclRefExpr>(Arg);
     const auto *Param =
         Named ? dyn_cast<ParmVarDecl>(Named->getDecl()) : nullptr;
     std::string Of = "?";
-    if (V.Kind == CheckKind::Post)
+    if (const auto *CE = dyn_cast<CallExpr>(V.E);
+        !Named && V.Kind == CheckKind::Pre)
+      Of = renderCond(
+          Ctx, Arg, contractType(CE), SafeCContractKind::Pre,
+          [&](const CLeaf &L) -> std::string {
+            if (L.Idx >= CE->getNumArgs())
+              return "?";
+            return L.K == CLeaf::Pointee
+                       ? pointeeText(CE->getArg(L.Idx), L.FD)
+                       : text(CE->getArg(L.Idx)->IgnoreImpCasts());
+          },
+          false);
+    else if (!Named)
+      Of = renderCond(
+          Ctx, Arg, contractType(cast<FunctionDecl>(D)),
+          SafeCContractKind::Post,
+          [&](const CLeaf &L) -> std::string {
+            if (L.K == CLeaf::Result)
+              return text(V.E->IgnoreImpCasts());
+            const std::string P =
+                D->getAsFunction()->getParamDecl(L.Idx)->getNameAsString();
+            if (L.K != CLeaf::Pointee)
+              return P;
+            return L.FD ? P + "->" + L.FD->getNameAsString() : "*" + P;
+          },
+          false);
+    else if (V.Kind == CheckKind::Post)
       Of = Param ? D->getAsFunction()
                        ->getParamDecl(Param->getFunctionScopeIndex())
                        ->getNameAsString()
@@ -735,7 +761,12 @@ void Reporter::reportContract(const Verdict &V) {
   };
   switch (V.Kind) {
   case CheckKind::LoopInv: {
-    S.SafeCDiag(V.Atom->getExprLoc(), "contract-loop") << text(V.Atom);
+    const auto *Call = dyn_cast<CallExpr>(V.Atom->IgnoreParenImpCasts());
+    const bool Terminated = Call && Call->getBuiltinCallee() ==
+                                        Builtin::BI__builtin_safec_terminated;
+    S.SafeCDiag(V.Atom->getExprLoc(), "contract-loop")
+        << (Terminated ? "_Terminated(" + text(Call->getArg(0)) + ")"
+                       : text(V.Atom));
     return;
   }
   case CheckKind::Pre: {

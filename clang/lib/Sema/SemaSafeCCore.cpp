@@ -2823,8 +2823,30 @@ private:
     return Atoms;
   }
 
-  /// The pointer a '_Terminated' names, with the bytes its count gives it.
-  std::optional<Operand> lowerTerminated(const Expr *E, const Names &N) {
+  /// The pointer a '_Terminated' names, with the bytes its count gives it,
+  /// and what the condition adds to it.
+  std::optional<Terminated> lowerTerminated(const Expr *E, const Names &N) {
+    const safec::OffsetPointer Of = safec::offsetPointer(E);
+    const std::optional<Operand> P = lowerCounted(Of.Pointer, N);
+    if (!P || Of.Offsets.empty())
+      return P ? std::optional(Terminated{*P}) : std::nullopt;
+    std::optional<Operand> Bytes;
+    for (const auto &[By, Added] : llvm::reverse(Of.Offsets)) {
+      const std::optional<Operand> One = lowerExact(By, N);
+      if (!One)
+        return std::nullopt;
+      Bytes = !Bytes && Added
+                  ? One
+                  : exactOp(Added ? Arith::Add : Arith::Sub,
+                            Bytes.value_or(constant(Ctx.Int128Ty, 0)), *One,
+                            src(E));
+      if (!Bytes)
+        return std::nullopt;
+    }
+    return Terminated{op(Arith::Add, Of.Pointer->getType(), *P, *Bytes, src(E)),
+                      InBounds{*P, *Bytes}};
+  }
+  std::optional<Operand> lowerCounted(const Expr *E, const Names &N) {
     const auto *DRE = dyn_cast<DeclRefExpr>(E->IgnoreParenImpCasts());
     const std::optional<Operand> P = DRE ? lowerPure(DRE, N) : std::nullopt;
     const auto *CAT =
@@ -2870,8 +2892,8 @@ private:
            Row->getBuiltinCallee() == Builtin::BI__builtin_safec_writes_zero))
         continue;
       if (const Expr *Named = terminatedName(A)) {
-        if (std::optional<Operand> V = lowerTerminated(Named, N))
-          All.push_back({Terminated{*V}, A});
+        if (std::optional<Terminated> V = lowerTerminated(Named, N))
+          All.push_back({std::move(*V), A});
         else if (P == Polarity::Check)
           All.push_back({Terminated{uncomputed(Named->getType(), src(A))}, A});
         continue;
@@ -2898,9 +2920,9 @@ private:
                               Ctx.MakeIntValue(0, Ctx.IntTy)};
         for (const Expr *One : Said) {
           if (const Expr *Named = terminatedName(One)) {
-            if (std::optional<Operand> V = lowerTerminated(Named, N))
+            if (std::optional<Terminated> V = lowerTerminated(Named, N))
               Then.push_back(
-                  {When{NonZero, Terminated{*V}}, Said.size() == 1 ? A : One});
+                  {When{NonZero, std::move(*V)}, Said.size() == 1 ? A : One});
           } else if (std::optional<Compare> C = lowerComparison(One, N)) {
             Then.push_back({When{NonZero, std::move(*C)}, One});
           }
@@ -4347,6 +4369,12 @@ private:
     if (const auto *T = std::get_if<Terminated>(&C)) {
       OS << "terminated(";
       operand(T->Pointer);
+      if (T->Before) {
+        OS << " after ";
+        operand(T->Before->Size);
+        OS << " of ";
+        operand(T->Before->Pointer);
+      }
       OS << ")";
       return;
     }
@@ -4924,12 +4952,17 @@ struct LengthPlace {
   bool operator==(const LengthPlace &O) const { return Base == O.Base; }
 };
 
-/// The number of bytes from the address in the variable Origin up to and with
-/// one byte that holds 0.
+/// The number of bytes from the address Offset bytes past the one in the
+/// variable Origin up to and with one byte that holds 0.
 struct ZeroPlace {
   unsigned Origin;
-  bool operator<(const ZeroPlace &O) const { return Origin < O.Origin; }
-  bool operator==(const ZeroPlace &O) const { return Origin == O.Origin; }
+  int64_t Offset = 0;
+  bool operator<(const ZeroPlace &O) const {
+    return std::tie(Origin, Offset) < std::tie(O.Origin, O.Offset);
+  }
+  bool operator==(const ZeroPlace &O) const {
+    return Origin == O.Origin && Offset == O.Offset;
+  }
 };
 
 /// A place whose held value the prover keeps (F5's memory part).
@@ -4973,6 +5006,13 @@ struct Reach {
   std::optional<unsigned> Origin;
   /// A call writes only these elements of what it is passed.
   const ElementSpan *Only = nullptr;
+  /// A store writes the Bytes bytes from First past Start's address.
+  struct Span {
+    ZeroPlace Start;
+    Linear First;
+    llvm::APInt Bytes;
+  };
+  std::optional<Span> Stored;
 };
 
 /// Where an address register points, as a constant offset in bytes from a
@@ -5460,6 +5500,8 @@ class Prover {
   /// where they start.
   llvm::DenseMap<unsigned, unsigned> CarriedSizes;
   bool ReadsBounds = false;
+  /// A condition adds to the pointer whose 0 it states.
+  bool MovesZeros = false;
   /// In the block being run, facts from before the last call that hold again
   /// where the call's _Post shows Written, the same of what the call wrote.
   struct KeptByPost {
@@ -5605,6 +5647,15 @@ public:
         const auto *C = std::get_if<Check>(&I);
         return (A && std::holds_alternative<Segment>(A->Fact)) ||
                (C && std::holds_alternative<Segment>(C->Fact));
+      });
+    });
+    MovesZeros = llvm::any_of(F.Blocks, [](const Block &B) {
+      return llvm::any_of(B.Insts, [](const Instruction &I) {
+        const auto *A = std::get_if<Assume>(&I);
+        const auto *C = std::get_if<Check>(&I);
+        const Cond *Of = A ? &A->Fact : C ? &C->Fact : nullptr;
+        const auto *T = Of ? std::get_if<Terminated>(Of) : nullptr;
+        return T && T->Before;
       });
     });
     ReadsBounds = llvm::any_of(F.Blocks, [](const Block &B) {
@@ -5767,7 +5818,12 @@ private:
         ElementUses(All->Of);
         U.push_back(&All->Bound);
       } else {
-        U.push_back(&std::get<Terminated>(C).Pointer);
+        const Terminated &T = std::get<Terminated>(C);
+        U.push_back(&T.Pointer);
+        if (T.Before) {
+          U.push_back(&T.Before->Pointer);
+          U.push_back(&T.Before->Size);
+        }
       }
     };
     if (const auto *X = std::get_if<Op>(&I)) {
@@ -6296,6 +6352,15 @@ private:
         !isAddressOffset(St, *YP))
       return std::nullopt;
     return std::pair(*XP, *YP);
+  }
+  /// Before is a count of bytes from a pointer that is not below its bounds.
+  bool startsBefore(const InBounds &Before) const {
+    const Value V = value(Before.Pointer);
+    const auto *P = std::get_if<PointerValue>(&V);
+    const std::optional<Term> Bytes = term(Before.Size);
+    const llvm::APInt None(ProofBits, 0);
+    return P && Bytes && notBelow(*S, *P) &&
+           provesAtMost(*S, Term(None), *Bytes, None);
   }
   /// A byte S holds between Pointer's address and its end is 0 (Lean's
   /// terminated_at).
@@ -7393,6 +7458,47 @@ private:
     return G->Offset < First.Offset ? std::optional<Place>(First)
                                     : std::nullopt;
   }
+  /// E does not store to the byte that holds the 0 at Z, which ends End bytes
+  /// past Z's address (Lean's Cond.terminated_apart).
+  bool storesApart(const Reach &E, const ZeroPlace &Z, const Term &End) const {
+    if (!E.Stored || E.Stored->Start.Origin != Z.Origin)
+      return false;
+    const llvm::APInt One(ProofBits, 1);
+    Linear Before = E.Stored->First, Past;
+    Before.C += llvm::APInt(ProofBits, E.Stored->Start.Offset - Z.Offset,
+                            /*isSigned=*/true);
+    Past.C -= Before.C;
+    Before.add(End, -One);
+    Before.C += E.Stored->Bytes + One;
+    for (const auto &[V, K] : E.Stored->First.T)
+      Past.add(V, -K);
+    Past.add(End, One);
+    return provesLinear(*S, Before) || provesLinear(*S, Past);
+  }
+  /// The bytes of an object that I writes, where the state holds a 0 that the
+  /// store may keep.
+  std::optional<Reach::Span> spanOf(const Store &I) const {
+    const llvm::APInt Bytes(ProofBits, sizeOfFixed(Ctx, I.Type));
+    const std::optional<Term> Address = term(I.Address);
+    if (Bytes.isZero() || !Address ||
+        S->Cells.lower_bound(ZeroPlace{0}) == S->Cells.end())
+      return std::nullopt;
+    const Value At = valueOf(*S, *Address);
+    const auto *Ptr = std::get_if<PointerValue>(&At);
+    const std::optional<unsigned> Object =
+        Ptr ? originOf(*Address, *Ptr) : std::nullopt;
+    if (!Object || !within(*S, *Ptr, Bytes))
+      return std::nullopt;
+    Reach::Span Is{zeroPlace(*Object), {}, Bytes};
+    for (const ScaledTerm &T : Ptr->OffsetTerms)
+      Is.First.add(T.T, T.K);
+    if (Ptr->OffsetTerms.empty()) {
+      if (!Ptr->Offset.Lo || Ptr->Offset.Lo != Ptr->Offset.Hi)
+        return std::nullopt;
+      Is.First.C = *Ptr->Offset.Lo;
+    }
+    return Is;
+  }
   /// Ends every fact on memory that E does not preserve.
   void apply(const Reach &E) {
     S->Bytes.clear();
@@ -7409,7 +7515,8 @@ private:
           continue;
         }
         const auto *Z = std::get_if<ZeroPlace>(&It->first);
-        It = (Z ? preservesZero(E, Z->Origin, /*OnlyPassed=*/false)
+        It = (Z ? preservesZero(E, Z->Origin, /*OnlyPassed=*/false) ||
+                      storesApart(E, *Z, It->second)
                 : preserves(E, It->first))
                  ? std::next(It)
                  : S->Cells.erase(It);
@@ -7994,7 +8101,8 @@ private:
            std::holds_alternative<unsigned>(Op->second.X);
   }
   /// Sum, which is X + Y, against each End where St bounds one operand by a
-  /// numbered End less the other; false if St becomes contradictory.
+  /// numbered End less the other, or where one operand is End less a Start that
+  /// the other is at or below; false if St becomes contradictory.
   bool belowEnds(State &St, const Term &Sum, const Term &X, unsigned Y) {
     const auto *XV = std::get_if<unsigned>(&X);
     if (!XV)
@@ -8007,6 +8115,13 @@ private:
             It->second.Kind == Arith::Sub && It->second.Y == Other)
           if (const auto *End = std::get_if<unsigned>(&It->second.X))
             Ends.push_back({*End, D});
+      if (auto It = NumberedOperands.find(Bounded);
+          It != NumberedOperands.end() && It->second.Kind == Arith::Sub)
+        if (const auto *End = std::get_if<unsigned>(&It->second.X))
+          if (const std::optional<llvm::APInt> D =
+                  boundOf(St.Bounds, Other, It->second.Y);
+              D && !D->isStrictlyPositive())
+            Ends.push_back({*End, *D});
       for (const auto &[End, D] : Ends) {
         Linear L;
         L.add(Sum, llvm::APInt(ProofBits, 1));
@@ -8297,10 +8412,25 @@ private:
     L.C -= C;
     return provesLinear(St, L);
   }
+  /// The place of a 0 after the address in the variable Origin: each address of
+  /// one field names the same one.
+  ZeroPlace zeroPlace(unsigned Origin) const {
+    if (Origin == Zero || Origin > F.Regs.size())
+      return {Origin};
+    if (const auto *At = std::get_if<FieldAt>(&Address[Origin - 1]))
+      return {At->Base, At->Offset};
+    const auto *In = std::get_if<SlotAt>(&Address[Origin - 1]);
+    const auto &Slots = SlotsOf[Origin - 1];
+    if (In && In->Index == Zero && Slots.size() == 1)
+      if (auto Name = ObjectIds.find(Slots.front()); Name != ObjectIds.end())
+        return {Name->second, In->Offset};
+    return {Origin};
+  }
   /// What a pointer in bounds counts from, how far it is from there, and the
   /// place of a 0 after that address.
   struct Position {
     PointerValue Bounds;
+    unsigned Origin;
     ZeroPlace Zero;
     Measured Offset;
   };
@@ -8315,7 +8445,7 @@ private:
         measured(St, *Ptr, Measure::Offset, llvm::APInt(ProofBits, 1));
     if (!Offset)
       return std::nullopt;
-    return Position{*Ptr, ZeroPlace{*Origin}, std::move(*Offset)};
+    return Position{*Ptr, *Origin, zeroPlace(*Origin), std::move(*Offset)};
   }
   /// The parameter whose value Origin names.
   const ParmVarDecl *parameterNamed(unsigned Origin) const {
@@ -8467,7 +8597,7 @@ private:
     const std::optional<Position> At =
         Address ? positionOf(*S, *Address) : std::nullopt;
     if (At && within(*S, At->Bounds, Size))
-      E.Origin = At->Zero.Origin;
+      E.Origin = At->Origin;
     return E;
   }
   /// The effects of a call. An effect on an object that no memory holds the
@@ -8597,10 +8727,13 @@ private:
   /// The cells from Pointer up to its end hold a 0. Its end is known where it
   /// is an object's or a narrow's; a pointer of unknown bounds is given the
   /// bytes up to and with the 0.
-  void holdsZeroFrom(const Operand &Pointer, unsigned Ghost) {
-    const auto *R = std::get_if<Reg>(&Pointer);
-    const std::optional<Term> P = term(Pointer);
-    if (!R || !P || !S)
+  void holdsZeroFrom(const Terminated &Is, unsigned Ghost) {
+    const Operand &Start = Is.Before ? Is.Before->Pointer : Is.Pointer;
+    const auto *R = std::get_if<Reg>(&Start);
+    const std::optional<Term> P = term(Start);
+    const std::optional<Term> Bytes =
+        Is.Before ? term(Is.Before->Size) : Term(llvm::APInt(ProofBits, 0));
+    if (!R || !P || !S || !Bytes)
       return;
     const llvm::APInt None(ProofBits, 0), One(ProofBits, 1);
     const Term E(Ghost + 1);
@@ -8610,29 +8743,41 @@ private:
         return;
       defineCount(Ghost);
       Tracked.insert(*Var);
-      if (*Var == R->Id + 1 && DefinedIn[R->Id] == Cur)
+      if (!le(*S, Term(None), *Bytes, None) || !le(*S, *Bytes, E, -One)) {
+        S.reset();
+        return;
+      }
+      if (MovesZeros && R->Id < F.NumParams && *Var == R->Id + 1)
+        Values[R->Id] = ownSize(*Var, E);
+      else if (*Var == R->Id + 1 && DefinedIn[R->Id] == Cur)
         Values[R->Id] =
             PointerValue{exactly(None), One, {}, ScaledTerm{E}, std::nullopt};
       else
         S->SizedBy.insert_or_assign(*Var, E);
       S->NotZero.insert(*Var);
-      S->Cells[ZeroPlace{*Var}] = E;
+      S->Cells[zeroPlace(*Var)] = E;
       return;
     }
-    if (endsAtZero(Pointer))
+    if (Is.Before && !le(*S, Term(None), *Bytes, None)) {
+      S.reset();
       return;
-    const std::optional<Position> At = positionOf(*S, *P);
+    }
+    if (endsAtZero(Is.Pointer))
+      return;
+    const std::optional<Term> From = term(Is.Pointer);
+    const std::optional<Position> At =
+        From ? positionOf(*S, *From) : std::nullopt;
     if (!At)
       return;
     std::optional<Measured> End;
-    if (auto It = EndOf.find(R->Id); It != EndOf.end() && atStart(At->Bounds)) {
-      End = Measured{It->second, None};
-    } else if (std::optional<unsigned> Sl = slotNamed(At->Zero.Origin)) {
+    if (const std::optional<Term> Of = narrowedTo(*R, *P)) {
+      End = Measured{*Of, None};
+    } else if (std::optional<unsigned> Sl = slotNamed(At->Origin)) {
       if (const auto *Size = std::get_if<FixedSize>(&F.Slots[*Sl].Size))
         End = Measured{Term(llvm::APInt(ProofBits, Size->Bytes)), None};
     }
     defineCount(Ghost);
-    if (auto Of = CarriedSizes.find(At->Zero.Origin);
+    if (auto Of = CarriedSizes.find(At->Origin);
         Of != CarriedSizes.end() &&
         (!le(*S, Term(None), At->Offset.Base, At->Offset.Shift) ||
          !le(*S, E, Term(Of->second), None))) {
@@ -8645,6 +8790,38 @@ private:
       return;
     }
     S->Cells[At->Zero] = E;
+  }
+  /// The bytes a narrow gave the pointer P that R reads, where P is still at
+  /// their start.
+  std::optional<Term> narrowedTo(Reg R, const Term &P) const {
+    const Value V = valueOf(*S, P);
+    const auto *Is = std::get_if<PointerValue>(&V);
+    if (!Is || !atStart(*Is))
+      return std::nullopt;
+    if (auto It = EndOf.find(R.Id); It != EndOf.end())
+      return It->second;
+    const auto *Var = std::get_if<unsigned>(&P);
+    auto It = Var && !isName(*Var) ? EndOf.find(*Var - 1) : EndOf.end();
+    if (It == EndOf.end())
+      return std::nullopt;
+    const auto *K = std::get_if<llvm::APInt>(&It->second);
+    const bool Same = K ? !Is->SizeTerm && Is->Size == *K
+                        : Is->SizeTerm == ScaledTerm{It->second};
+    return Same ? std::optional(It->second) : std::nullopt;
+  }
+  /// The bounds of the parameter Param from its address on, with a name for
+  /// their size. Each 0 a condition gives it ends within them: E bytes do.
+  PointerValue ownSize(unsigned Param, const Term &E) {
+    auto [It, New] = CarriedSizes.try_emplace(
+        Param, unsigned(NumRegs + 1 + NameBlock.size()));
+    if (New)
+      NameBlock.push_back(~0u);
+    const llvm::APInt None(ProofBits, 0), One(ProofBits, 1),
+        Most(ProofBits, SafeCLargestObjectBytes);
+    le(*S, E, Term(It->second), None);
+    le(*S, Term(It->second), Term(Most), None);
+    return PointerValue{
+        exactly(None), One, {}, ScaledTerm{It->second}, std::nullopt};
   }
   /// A held byte that is not 0 is not the 0 its ZeroPlace counts to.
   bool passNonzeroBytes(State &St) {
@@ -8663,6 +8840,7 @@ private:
       const Term &O = At->Offset.Base, &E = Held->second;
       if (!provesAtMost(St, O, E, -(At->Offset.Shift + One)))
         continue;
+      addThresholds(Cmp::Le, O, E, -(At->Offset.Shift + Two));
       if (!le(St, O, E, -(At->Offset.Shift + Two)))
         return false;
     }
@@ -8686,7 +8864,8 @@ private:
            provesAtMost(*S, Held->second, Size->Base, Size->Shift);
   }
   void inst(const Store &I) {
-    const Reach E = reachOf(I);
+    Reach E = reachOf(I);
+    E.Stored = spanOf(I);
     storedByComparison(I);
     storesElement(I, E);
     apply(E);
@@ -9183,12 +9362,11 @@ private:
       auto End = P ? EndOf.find(P->Id) : EndOf.end();
       if (Var && Pos && atStart(Pos->Bounds) && End != EndOf.end())
         S->CallZeros.insert_or_assign(
-            ZeroUnless{Pos->Zero.Origin, negation(Test.Kind), *Var},
-            End->second);
+            ZeroUnless{Pos->Origin, negation(Test.Kind), *Var}, End->second);
       return;
     }
     if (const auto *T = std::get_if<Terminated>(&Fact)) {
-      holdsZeroFrom(T->Pointer, Ghosts.at(&Fact));
+      holdsZeroFrom(*T, Ghosts.at(&Fact));
       return;
     }
     if (const auto *B = std::get_if<NotBelow>(&Fact)) {
@@ -9256,10 +9434,21 @@ private:
       return;
     }
   }
+  /// The pointer a string is converted to has exactly the bytes that Is states.
+  void endsAfterString(const Cond &Is) {
+    const auto *In = std::get_if<InBounds>(&Is);
+    if (!MovesZeros || !In || !std::holds_alternative<Reg>(In->Size))
+      return;
+    if (const std::optional<Term> Bytes = term(In->Size))
+      EndOf.insert_or_assign(std::get<Reg>(In->Pointer).Id, *Bytes);
+  }
   void inst(const Assume &I) {
     const auto *C = std::get_if<Compare>(&I.Fact);
-    if (!C)
+    if (!C) {
+      if (I.Why == AssumeSource::StringLength)
+        endsAfterString(I.Fact);
       return holds(I.Fact);
+    }
     std::optional<Term> X = term(C->LHS), Y = term(C->RHS);
     if (!C->Type->isIntegralOrEnumerationType()) {
       std::optional<unsigned> Var =
@@ -9321,8 +9510,7 @@ private:
     const auto *Bytes = N ? std::get_if<llvm::APInt>(&*N) : nullptr;
     const std::optional<Position> At =
         S && P && Bytes ? positionOf(*S, *P) : std::nullopt;
-    const auto Of =
-        At ? CarriedSizes.find(At->Zero.Origin) : CarriedSizes.end();
+    const auto Of = At ? CarriedSizes.find(At->Origin) : CarriedSizes.end();
     if (Of == CarriedSizes.end())
       return false;
     if (!le(*S, Term(llvm::APInt(ProofBits, 0)), At->Offset.Base,
@@ -10562,7 +10750,7 @@ private:
         continue;
       const ScaledTerm &Offset = Named->OffsetTerms.front();
       auto End = Named->Origin && Offset.K == 1
-                     ? J.Cells.find(ZeroPlace{*Named->Origin})
+                     ? J.Cells.find(zeroPlace(*Named->Origin))
                      : J.Cells.end();
       if (End != J.Cells.end()) {
         const auto *E = std::get_if<unsigned>(&End->second);
@@ -13219,7 +13407,7 @@ private:
     const std::optional<Measured> Size =
         measured(St, At->Bounds, Measure::Size, llvm::APInt(ProofBits, 1));
     return Size && llvm::any_of(St.CallZeros, [&](const auto &Z) {
-             return Z.first.Origin == At->Zero.Origin && wrote(St, Z.first) &&
+             return Z.first.Origin == At->Origin && wrote(St, Z.first) &&
                     provesAtMost(St, Z.second, Size->Base, Size->Shift);
            });
   }
@@ -13332,8 +13520,9 @@ private:
     if (const auto *Sum = std::get_if<NoWrap>(&C))
       return S && doesNotWrap(*Sum);
     if (const auto *T = std::get_if<Terminated>(&C))
-      return S && (terminatedByCall(*S, T->Pointer) ||
-                   endsAtHeldZero(T->Pointer) || endsAtZero(T->Pointer));
+      return S && (!T->Before || startsBefore(*T->Before)) &&
+             (terminatedByCall(*S, T->Pointer) || endsAtHeldZero(T->Pointer) ||
+              endsAtZero(T->Pointer));
     if (const auto *All = std::get_if<Segment>(&C)) {
       const std::optional<SegmentFact> G = S ? segmentFact(*All) : std::nullopt;
       return G && provesSegment(*S, *G);

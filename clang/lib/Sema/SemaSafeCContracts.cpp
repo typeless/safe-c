@@ -87,9 +87,25 @@ struct CExtra {
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
   llvm::SmallVector<ElementRange, 1> WritesRanges;
-  llvm::SmallVector<CLeaf, 2> RangeUses;
+  llvm::SmallVector<CLeaf, 2> SumUses;
 };
 } // namespace
+
+safec::OffsetPointer safec::offsetPointer(const Expr *E) {
+  OffsetPointer Of;
+  for (;;) {
+    E = E->IgnoreParenImpCasts();
+    const auto *BO = dyn_cast<BinaryOperator>(E);
+    if (!BO || !BO->isAdditiveOp() || !BO->getType()->isPointerType()) {
+      Of.Pointer = E;
+      return Of;
+    }
+    const bool Right = BO->getRHS()->getType()->isPointerType();
+    Of.Offsets.push_back(
+        {Right ? BO->getLHS() : BO->getRHS(), BO->getOpcode() == BO_Add});
+    E = Right ? BO->getRHS() : BO->getLHS();
+  }
+}
 
 std::optional<CRange> safec::comparedRange(const Expr *E) {
   const auto *BO = dyn_cast<BinaryOperator>(E->IgnoreParenImpCasts());
@@ -148,7 +164,7 @@ public:
   llvm::SmallVector<unsigned, 2> Writes, WritesZero;
   llvm::SmallVector<WrittenPlace, 1> WritesGlobals;
   llvm::SmallVector<ElementRange, 1> WritesRanges;
-  llvm::SmallVector<CLeaf, 2> RangeUses;
+  llvm::SmallVector<CLeaf, 2> SumUses;
   llvm::SmallVector<CRange, 1> Ranges;
   CondReader(const ASTContext &Ctx, SafeCContractKind K, ContractOwner Owner)
       : Ctx(Ctx), K(K), Owner(Owner) {}
@@ -306,20 +322,36 @@ public:
   }
   bool readTerminated(const CallExpr *CE) {
     auto P = protoOf(Owner);
-    if (K == SafeCContractKind::Invariant || !P || CE->getNumArgs() != 1 ||
+    if (K == SafeCContractKind::Invariant || CE->getNumArgs() != 1 ||
+        (K != SafeCContractKind::Loop && !P) ||
         (K == SafeCContractKind::Post && P->Ret->isVoidType()))
       return fail(CE, CErr::Form);
-    auto L = name(CE->getArg(0));
+    const auto Of = offsetPointer(CE->getArg(0));
+    for (const auto &[Offset, Added] : Of.Offsets)
+      if (!sum(Offset))
+        return false;
+    if (!Of.Offsets.empty() && P && !P->Ret->isIntegralOrEnumerationType() &&
+        llvm::is_contained(SumUses, CLeaf{CLeaf::Result, 0, nullptr}))
+      return fail(CE, CErr::Form);
+    if (K == SafeCContractKind::Loop) {
+      const auto *DRE = dyn_cast<DeclRefExpr>(Of.Pointer);
+      const auto *VD = DRE ? dyn_cast<VarDecl>(DRE->getDecl()) : nullptr;
+      if (!VD || !VD->hasLocalStorage() || !pointsToBytes(VD->getType()))
+        return fail(CE, CErr::Form);
+      return !VD->getType().isVolatileQualified() || fail(CE, CErr::Volatile);
+    }
+    auto L = name(Of.Pointer);
     if (!L)
       return false;
-    if (L->K != CLeaf::Param && L->K != CLeaf::Result)
-      return fail(CE, CErr::Form);
-    QualType T = L->K == CLeaf::Result ? P->Ret : P->ParamTypes[L->Idx];
-    if (!T->isPointerType() || T->getPointeeType()->isIncompleteType() ||
-        Ctx.getTypeSizeInChars(T->getPointeeType()).getQuantity() != 1)
+    if ((L->K != CLeaf::Param && L->K != CLeaf::Result) ||
+        !pointsToBytes(L->K == CLeaf::Result ? P->Ret : P->ParamTypes[L->Idx]))
       return fail(CE, CErr::Form);
     (Guarded ? TerminatedIfNonZero : Terminated).push_back(*L);
     return true;
+  }
+  bool pointsToBytes(QualType T) const {
+    return T->isPointerType() && !T->getPointeeType()->isIncompleteType() &&
+           Ctx.getTypeSizeInChars(T->getPointeeType()).getQuantity() == 1;
   }
 
   std::optional<CLeaf> leaf(const Expr *E) {
@@ -414,7 +446,7 @@ private:
     if (!lin(E, 1, L, KA) || !fewFactors(E, L))
       return false;
     for (const auto &Part : L)
-      RangeUses.push_back(Part.first);
+      SumUses.push_back(Part.first);
     return true;
   }
   /// R is a range of the elements an _Invariant bounds in an array field of
@@ -447,7 +479,7 @@ private:
         N && (*N == NullabilityKind::Nullable ||
               *N == NullabilityKind::NullableResult))
       return fail(R.At, CErr::MayBeNull);
-    RangeUses.push_back(*L);
+    SumUses.push_back(*L);
     return sum(R.Lo) && sum(R.Hi);
   }
 
@@ -684,7 +716,7 @@ static bool readContracts(const ASTContext &Ctx, SafeCContractKind K,
       Extra->WritesZero.append(R.WritesZero);
       Extra->WritesGlobals.append(R.WritesGlobals);
       Extra->WritesRanges.append(R.WritesRanges);
-      Extra->RangeUses.append(R.RangeUses);
+      Extra->SumUses.append(R.SumUses);
     }
   }
   if (Extra) {
@@ -740,7 +772,7 @@ FnContracts safec::readFnContracts(const ASTContext &Ctx, ContractOwner Owner) {
     C.WritesZero = X.WritesZero;
     C.WritesGlobals = X.WritesGlobals;
     C.WritesRanges = X.WritesRanges;
-    C.PostRangeUses = X.RangeUses;
+    C.PostSumUses = X.SumUses;
   } else {
     C.Post.clear();
     C.PostTerminated.clear();
@@ -1052,7 +1084,7 @@ safec::renderCond(const ASTContext &Ctx, const Expr *E, ContractOwner Owner,
         isa<ArraySubscriptExpr, MemberExpr>(E) ||
         (isa<UnaryOperator>(E) &&
          cast<UnaryOperator>(E)->getOpcode() == UO_Deref))
-      if (auto L = R.leaf(E)) {
+      if (auto L = E->getType()->isPointerType() ? R.name(E) : R.leaf(E)) {
         std::string T = Leaf(*L);
         std::string Plain = T;
         for (size_t P; (P = Plain.find("->")) != std::string::npos;)
@@ -1826,7 +1858,7 @@ clang::safeCPostParamWrites(const ASTContext &Ctx, const FunctionDecl *FD) {
     Name(L);
   for (const CLeaf &L : C.PostTerminatedIfNonZero)
     Name(L);
-  for (const CLeaf &L : C.PostRangeUses)
+  for (const CLeaf &L : C.PostSumUses)
     Name(L);
   for (const CCond *Said : {&C.Post, &C.PostIfNonZero})
     for (const CCmp &Cmp : *Said)
