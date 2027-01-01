@@ -18,7 +18,7 @@ struct json_object_t {
     size_t         count;
     size_t         item_capacity;
     size_t         cell_capacity;
-} _Invariant(count <= item_capacity);
+} _Invariant(count <= item_capacity && cell_capacity >= 0);
 
 struct json_array_t {
     JSON_Value  * _Unchecked _Nullable wrapping_value;

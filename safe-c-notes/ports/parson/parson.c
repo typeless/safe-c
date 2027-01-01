@@ -298,7 +298,7 @@ static JSON_Chars json_value_get_chars(const JSON_Value *_Nullable value);
 /* Parser */
 static JSON_Status   skip_quotes(JSON_Reader *reader, size_t *length _Noescape);
 static JSON_Status   parse_utf16(JSON_Reader *reader, char *__counted_by(output_size) output, size_t output_size, size_t *output_pos);
-static char *_Owned _Nullable __bidi_indexable process_string(const char *input _Noescape, size_t input_len, size_t *output_len _Noescape);
+static char *_Owned _Nullable __counted_by_or_null(*output_size) process_string(const char *input _Noescape, size_t input_len, size_t *output_size _Noescape);
 static JSON_Status get_quoted_key(JSON_Reader *reader, JSON_Name *out);
 static JSON_Status parse_object_value(JSON_Reader *reader, size_t nesting, JSON_Slot *out);
 static JSON_Status parse_array_value(JSON_Reader *reader, size_t nesting, JSON_Slot *out);
@@ -948,7 +948,7 @@ static JSON_Status parse_utf16(JSON_Reader *reader, char *__counted_by(output_si
 
 /* Copies and processes passed string up to supplied length.
 Example: "\u006Corem ipsum" -> lorem ipsum */
-static char *_Owned _Nullable __bidi_indexable process_string(const char *input _Noescape, size_t input_len, size_t *output_len _Noescape) {
+static char *_Owned _Nullable __counted_by_or_null(*output_size) process_string(const char *input _Noescape, size_t input_len, size_t *output_size _Noescape) {
     JSON_Reader unprocessed = { input };
     size_t initial_size = (input_len + 1) * sizeof(char);
     size_t final_size = 0;
@@ -999,8 +999,8 @@ static char *_Owned _Nullable __bidi_indexable process_string(const char *input 
         goto error;
     }
     memcpy(resized_output, output, final_size);
-    *output_len = final_size - 1;
     parson_free(output);
+    *output_size = final_size;
     return resized_output;
 error:
     parson_free(output);
@@ -1019,22 +1019,22 @@ static JSON_Status parsed(JSON_Slot *out, JSON_Value *_Owned _Nullable value) {
 static JSON_Status get_quoted_key(JSON_Reader *reader, JSON_Name *out) {
     const char *string_start = reader->p;
     size_t input_string_len = 0;
-    size_t length = 0;
+    size_t size = 0;
     char *_Nullable _Owned key = NULL;
     if (skip_quotes(reader, &input_string_len) != JSONSuccess) {
         return JSONFailure;
     }
     string_start++; /* skips the quote */
-    key = process_string(string_start, input_string_len, &length);
+    key = process_string(string_start, input_string_len, &size);
     if (key == NULL) {
         return JSONFailure;
     }
-    if (memchr(key, '\0', length) != NULL) {
+    if (memchr(key, '\0', size - 1) != NULL) {
         parson_free(key);
         return JSONFailure;
     }
     release_string(_Take(out->chars)); /* (empty here; this says so) */
-    out->chars = end_string(key, length);
+    out->chars = end_string(key, size - 1);
     return JSONSuccess;
 }
 
@@ -1194,17 +1194,17 @@ static JSON_Status parse_array_value(JSON_Reader *reader, size_t nesting, JSON_S
 static JSON_Status parse_string_value(JSON_Reader *reader, JSON_Slot *out) {
     const char *string_start = reader->p;
     size_t input_string_len = 0;
-    size_t new_string_len = 0;
+    size_t new_string_size = 0;
     char *_Nullable _Owned new_string = NULL;
     if (skip_quotes(reader, &input_string_len) != JSONSuccess) {
         return JSONFailure;
     }
     string_start++; /* skips the quote */
-    new_string = process_string(string_start, input_string_len, &new_string_len);
+    new_string = process_string(string_start, input_string_len, &new_string_size);
     if (new_string == NULL) {
         return JSONFailure;
     }
-    return parsed(out, json_value_init_string_no_copy(new_string, new_string_len + 1));
+    return parsed(out, json_value_init_string_no_copy(new_string, new_string_size));
 }
 
 static JSON_Status parse_boolean_value(JSON_Reader *reader, JSON_Slot *out) {
